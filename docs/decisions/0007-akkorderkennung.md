@@ -58,3 +58,15 @@ Schritt 5 soll über der Klaviatur den Akkord zeigen, der gerade klingt, und den
 - Die ungeglättete Folge bleibt über `per_beat` erreichbar (Tests, Vergleich).
 - Die Regeln hängen an der Taktart **der Datei**. „Queen - Bohemian Rhapsody.mid“ deklariert 2/4 (das Original steht in 4/4): Dort ist jeder zweite Schlag ein Schlag 1, und ein halber Takt ist ein Schlag. Die Glättung greift hier also schwächer (254 → 192 Wechsel, im 4/4-Solo 66 → 24).
 
+## Nachtrag 2: Regeln in Schlägen, unabhängig von der Taktart (2026-12-18)
+**Anlass:** „Queen - Bohemian Rhapsody.mid“ ist als 2/4 notiert. Mit den Regeln aus Nachtrag 1 war dort jeder zweite Schlag ein Schlag 1, und ein halber Takt nur ein Schlag: kaum Glättung (254 → 192 Wechsel), während das 4/4-Solo ruhig wurde (66 → 24).
+
+**Entscheidung** (weiterhin in Schlägen, nicht in Sekunden, damit das Tempo keine Rolle spielt):
+- Neuer Akkord: ≥ 2 Schläge in Folge **oder** Beginn auf Schlag 1, die Schlag-1-Ausnahme aber **nur in Takten mit ≥ 3 Schlägen**.
+- Gleicher Grundton (nur Erweiterung oder Bass anders): ≥ **max(2 Schläge, halber Takt)**.
+- Damit verhalten sich 2/4 und 4/4 gleich, 3/4 bleibt wie bisher. **6/8 zählt in punktierten Vierteln (2 Schläge pro Takt) und verhält sich deshalb wie 2/4**, nicht wie bisher. Gewollt: Ein 6/8-Takt hat dasselbe Problem wie 2/4.
+
+**Ergebnis:** Queen-Datei 192 → 81 Wechsel (ungeglättet 254), Solo (4/4) unverändert 24.
+
+**Folge:** Wechselt die Harmonie mehrere Schläge lang **jeden Schlag** (z. B. chromatische Folgen), gilt keiner dieser Akkorde, und der letzte angenommene bleibt stehen. In der Queen-Datei steht dadurch Esm von T17 bis T25 (2/4-Takte), obwohl ab T19 As, As7, H, B, A … klingen.
+

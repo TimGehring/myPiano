@@ -325,10 +325,18 @@ fn per_beat_chords(notes: &[Sounding], beats: &[BeatMark]) -> Vec<BeatChord> {
     out
 }
 
-/// Glättung (siehe [[0007-akkorderkennung]], Nachtrag): Ein Lauf gleicher Schläge mit anderem
-/// Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 beginnt;
-/// bei gleichem Grundton (nur Erweiterung oder Bass anders) erst ab einem halben Takt. Sonst
-/// bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein Akkord.
+/// Mindestlänge eines neuen Akkords in Schlägen (Ausnahme: Schlag 1 in Takten ab
+/// [`DOWNBEAT_MIN_PER_BAR`] Schlägen).
+const MIN_RUN_BEATS: usize = 2;
+/// Ab so vielen Schlägen pro Takt darf ein neuer Akkord schon auf Schlag 1 allein gelten. In
+/// 2er-Takten (2/4, 6/8 in punktierten Vierteln) wäre sonst jeder zweite Schlag eine Ausnahme.
+const DOWNBEAT_MIN_PER_BAR: u32 = 3;
+
+/// Glättung (siehe [[0007-akkorderkennung]], Nachträge): Ein Lauf gleicher Schläge mit anderem
+/// Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 eines Takts
+/// mit ≥ 3 Schlägen beginnt; bei gleichem Grundton (nur Erweiterung oder Bass anders) erst ab
+/// max(2 Schläge, halber Takt). Sonst bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein
+/// Akkord. Alles in Schlägen, nie in Sekunden (unabhängig vom Tempo).
 fn stabilize(beats: &[BeatChord]) -> Vec<BeatChord> {
     let mut out = Vec::with_capacity(beats.len());
     let mut shown: Option<Chord> = None;
@@ -342,9 +350,9 @@ fn stabilize(beats: &[BeatChord]) -> Vec<BeatChord> {
         let accept = match (shown, first.chord) {
             (now, next) if now == next => true,
             (Some(now), Some(next)) if now.root == next.root => {
-                len as u32 >= first.per_bar.div_ceil(2)
+                len >= MIN_RUN_BEATS.max(first.per_bar.div_ceil(2) as usize)
             }
-            _ => len >= 2 || first.beat == 1,
+            _ => len >= MIN_RUN_BEATS || (first.beat == 1 && first.per_bar >= DOWNBEAT_MIN_PER_BAR),
         };
         if accept {
             shown = first.chord;
@@ -721,6 +729,45 @@ mod tests {
         // Am Songanfang: ein Ein-Schlag-Akkord mitten im Takt erscheint nicht.
         let t = timeline_of(&[(C, 1.0, 2.0)], &seconds(4), 4);
         assert!(spans(&t).is_empty());
+    }
+
+    /// 2er-Takte (2/4, 6/8 in punktierten Vierteln) sind so ruhig wie 4/4: Schlag 1 allein
+    /// reicht nicht, ein Erweiterungswechsel braucht 2 Schläge, nicht nur einen halben Takt.
+    #[test]
+    fn two_beat_bars_are_as_calm_as_four_four() {
+        // Ein Schlag F auf Schlag 1 von Takt 2: gilt in 4/4, in 2/4 nicht.
+        let chords = [(C, 0.0, 2.0), (F, 2.0, 3.0), (G, 3.0, 4.0), (C, 4.0, 6.0)];
+        let t = timeline_of(&chords, &seconds(6), 2);
+        assert_eq!(spans(&t), [(0.0, 6.0, "C")]);
+        // Zwei Schläge reichen auch in 2/4, egal wo.
+        let t = timeline_of(&[(C, 0.0, 3.0), (AM, 3.0, 5.0)], &seconds(5), 2);
+        assert_eq!(spans(&t), [(0.0, 3.0, "C"), (3.0, 5.0, "Am")]);
+        // As → As7 für einen Schlag (= halber 2/4-Takt): reicht nicht, zwei Schläge schon.
+        let t = timeline_of(
+            &[(AS, 0.0, 2.0), (AS7, 2.0, 3.0), (AS, 3.0, 4.0)],
+            &seconds(4),
+            2,
+        );
+        assert_eq!(spans(&t), [(0.0, 4.0, "As")]);
+        let t = timeline_of(&[(AS, 0.0, 2.0), (AS7, 2.0, 4.0)], &seconds(4), 2);
+        assert_eq!(spans(&t), [(0.0, 2.0, "As"), (2.0, 4.0, "As7")]);
+        // Eine Lücke von einem Schlag auf Schlag 1 macht die Anzeige nicht leer.
+        let t = timeline_of(&[(C, 0.0, 2.0), (C, 3.0, 4.0)], &seconds(4), 2);
+        assert_eq!(spans(&t), [(0.0, 4.0, "C")]);
+    }
+
+    /// 3/4 bleibt wie bisher: Schlag 1 allein reicht, ein Erweiterungswechsel braucht 2 Schläge.
+    #[test]
+    fn three_four_keeps_the_downbeat_exception() {
+        let t = timeline_of(
+            &[(C, 0.0, 3.0), (F, 3.0, 4.0), (G, 4.0, 6.0)],
+            &seconds(6),
+            3,
+        );
+        assert_eq!(
+            spans(&t),
+            [(0.0, 3.0, "C"), (3.0, 4.0, "F"), (4.0, 6.0, "G")]
+        );
     }
 
     /// Ungeglättet bleibt jeder Schlag sichtbar (zum Vergleich und für Tests der Erkennung).
