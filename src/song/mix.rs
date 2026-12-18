@@ -266,6 +266,7 @@ mod tests {
             voices: voices(&[(0, None, 70.0, 2), (1, None, 36.0, 1)]),
             notes: vec![note(62, 0), note(79, 0), note(30, 1)],
             controls: Vec::new(),
+            beats: Vec::new(),
             duration_s: 1.0,
         };
         let r = visible_range(&song, &[S, H]);

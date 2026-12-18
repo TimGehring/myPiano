@@ -8,8 +8,9 @@
 use rune::tok::{self, type_};
 use rune::{Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
-use crate::keys::{KeyLayout, NOTE_NAMES, is_black, note_label};
+use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
+use crate::theory::{note_label, note_name};
 use crate::{MIDI_EXTENSIONS, State};
 
 const PADDING: f32 = 20.0;
@@ -17,6 +18,11 @@ const GAP: f32 = 12.0;
 const CONTROLS_H: f32 = 36.0;
 const MAX_WHITE_KEY_W: f32 = 56.0;
 const MIN_ROLL_H: f32 = 120.0;
+/// Höhe der Akkordleiste zwischen Roll und Klaviatur.
+const CHORD_H: f32 = 40.0;
+/// Schriftgröße des aktuellen und des nächsten Akkords.
+const CHORD_FONT: f32 = 30.0;
+const NEXT_CHORD_FONT: f32 = 20.0;
 /// Notennamen nur, wenn der Balken groß genug für ein Label ist.
 const NAME_MIN_W: f32 = 14.0;
 const NAME_MIN_H: f32 = 16.0;
@@ -93,16 +99,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let stage_w = (win_w - 2.0 * PADDING - sidebar_w).max(200.0);
     let layout = KeyLayout::fit(s.timeline.range, stage_w, MAX_WHITE_KEY_W);
     let white_h = (layout.white_w * 5.0).clamp(80.0, 150.0);
-    let roll_h = (win_h - 2.0 * PADDING - CONTROLS_H - white_h - 2.0 * GAP).max(MIN_ROLL_H);
+    let roll_h =
+        (win_h - 2.0 * PADDING - CONTROLS_H - CHORD_H - white_h - 3.0 * GAP).max(MIN_ROLL_H);
     let stage = col()
         .w(stage_w)
         .gap(GAP)
         .items_center()
         .child(note_roll(s, &layout, roll_h))
+        .child(chord_bar(s, layout.width()))
         .child(keyboard(s, &layout, white_h));
     let mut main = row().gap(GAP);
     if s.show_voices {
-        main = main.child(voice_panel(s, roll_h + GAP + white_h));
+        main = main.child(voice_panel(s, roll_h + CHORD_H + 2.0 * GAP + white_h));
     }
     col()
         .w_full()
@@ -234,7 +242,7 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
             .fill(Color::srgb(fill));
         if s.show_note_names && width >= NAME_MIN_W && height >= NAME_MIN_H {
             bar = bar.center().child(
-                text(NOTE_NAMES[(note.midi % 12) as usize])
+                text(note_name(note.midi))
                     .font(type_::LABEL)
                     .color(Color::srgb(label_rgb(fill))),
             );
@@ -266,6 +274,38 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
         }
     }
     roll.child(stack)
+}
+
+/// Akkordleiste über der Klaviatur: aktueller Akkord groß, der nächste blass daneben. Beide
+/// Texte sind `LiveText` und werden von der Display-Clock gesetzt (kein View-Rebuild).
+/// `live_text_reflow`, weil `live_text` nur in die beim Aufbau gemessene Box malt (Starttext ""
+/// = Breite 0); `instant_changes`, damit der nächste Akkord nicht animiert nachrutscht.
+fn chord_bar(s: &State, width: f32) -> El {
+    let t = tok::theme(true);
+    row()
+        .key("chord-bar")
+        .w(width)
+        .h(CHORD_H)
+        .gap(16.0)
+        .px(4.0)
+        .center_y()
+        .child(
+            text("")
+                .key("chord")
+                .font(TextStyle::new(CHORD_FONT, 650.0))
+                .color(t.text)
+                .instant_changes()
+                .live_text_reflow(&s.live.chord),
+        )
+        .child(
+            text("")
+                .key("next-chord")
+                .font(TextStyle::new(NEXT_CHORD_FONT, 500.0))
+                .color(t.text_secondary)
+                .opacity(0.6)
+                .instant_changes()
+                .live_text_reflow(&s.live.next_chord),
+        )
 }
 
 /// Seitenleiste: Songtitel, Presets, Liste der Stimmen mit Farbpunkt, Name, Notenanzahl und den

@@ -9,6 +9,8 @@
 //!   Klaviatur), danach zwei überlappende C4. NoteOffs als NoteOn mit Velocity 0.
 //! - Spur 2 „Begleitung“: 6 Basstöne unterhalb von C4, echte NoteOffs.
 //! - Spur 3 ohne Namen: ein G4.
+//! - Spur 4 „Akkorde“ (Kanal 4): ab Tick 9600 (16,0 s, 60 BPM) je eine Halbe C – Am – F – G7
+//!   in enger Lage um C3, endet bei 24,0 s. Für die Akkorderkennung (`theory::chords`).
 //!
 //! Inhalt von `test-format0.mid`: eine Spur „Testsong“ mit vier Kanälen (120 BPM):
 //! - Kanal 1, Programm 0 (Flügel): 4 Viertel C4 E4 G4 C5
@@ -156,8 +158,29 @@ fn main() -> std::io::Result<()> {
 
     let unnamed = vec![note_on(5760, 2, 67, 60), note_off(6720, 2, 67)];
 
+    let mut chords = vec![name("Akkorde")];
+    let progression: [&[u8]; 4] = [
+        &[48, 52, 55],     // C:  C3 E3 G3
+        &[45, 48, 52],     // Am: A2 C3 E3
+        &[41, 45, 48],     // F:  F2 A2 C3
+        &[43, 47, 50, 53], // G7: G2 H2 D3 F3
+    ];
+    for (i, keys) in progression.into_iter().enumerate() {
+        let start = 9600 + 960 * i as u32;
+        for &key in keys {
+            chords.push(note_on(start, 3, key, 75));
+            chords.push(note_off(start + 960, 3, key));
+        }
+    }
+
     let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(480.into())));
-    smf.tracks = vec![track(conductor), track(melody), track(bass), track(unnamed)];
+    smf.tracks = vec![
+        track(conductor),
+        track(melody),
+        track(bass),
+        track(unnamed),
+        track(chords),
+    ];
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
     smf.save(path)?;
     println!("geschrieben: {path}");

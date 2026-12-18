@@ -8,22 +8,8 @@ pub const HIGHEST_MIDI: u8 = 108;
 /// Schwarze Tasten sind so breit wie dieser Anteil einer weißen Taste.
 const BLACK_WIDTH_RATIO: f32 = 0.6;
 
-/// German note names (H instead of B), indexed by pitch class.
-pub const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
-];
-
 pub fn is_black(midi: u8) -> bool {
     matches!(midi % 12, 1 | 3 | 6 | 8 | 10)
-}
-
-/// Note name with octave in scientific pitch notation, e.g. `C4` for MIDI 60.
-pub fn note_label(midi: u8) -> String {
-    format!(
-        "{}{}",
-        NOTE_NAMES[(midi % 12) as usize],
-        i32::from(midi) / 12 - 1
-    )
 }
 
 /// Index of the white key at or directly left of `midi`, counted from MIDI 0.
@@ -193,12 +179,5 @@ mod tests {
         assert_eq!(l.key_x(23), 10.0); // H0
         assert_eq!(l.key_x(24), 20.0); // C1
         assert_eq!(l.key_x(108), 510.0); // C8
-    }
-
-    #[test]
-    fn german_labels() {
-        assert_eq!(note_label(60), "C4");
-        assert_eq!(note_label(71), "H4");
-        assert_eq!(note_label(21), "A0");
     }
 }

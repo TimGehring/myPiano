@@ -15,6 +15,7 @@ use crate::keys::KeyRange;
 use crate::playback::Clock;
 use crate::song::Song;
 use crate::song::mix::VoiceMix;
+use crate::theory::chords::ChordTimeline;
 
 /// Takt des Display-Clock-Threads während der Wiedergabe.
 const TICK: Duration = Duration::from_micros(8_333); // ~120 Hz
@@ -38,6 +39,8 @@ pub struct Timeline {
     pub range: KeyRange,
     pub duration_s: f64,
     pub px_per_s: f32,
+    /// Akkorde des ganzen Songs (alle Stimmen, unabhängig von der Sichtbarkeit), geteilt.
+    pub chords: Arc<ChordTimeline>,
 }
 
 /// Live-Werte für eine Position, berechnet von [`Timeline::frame`].
@@ -52,6 +55,10 @@ pub struct Frame {
     pub key_color: Vec<Color>,
     /// Ganze Sekunden der Position, für die Zeitanzeige.
     pub whole_seconds: u32,
+    /// Akkord an der Position (Name aus der Zeitleiste, geklont ohne Allokation).
+    pub chord: Option<Arc<str>>,
+    /// Der nächste Akkord danach.
+    pub next_chord: Option<Arc<str>>,
 }
 
 /// Glow-Farbe, solange eine Taste noch nie geleuchtet hat.
@@ -64,10 +71,12 @@ pub const DEFAULT_GLOW: Color = Color {
 
 impl Timeline {
     /// Nur Noten sichtbarer Stimmen (`mix`; fehlt eine Stimme darin, gilt sie als sichtbar).
-    /// `voice_color` liefert die Glow-Farbe einer Stimme.
+    /// `voice_color` liefert die Glow-Farbe einer Stimme. `chords` hängt nicht an `mix` und wird
+    /// nur geteilt (einmal pro Song berechnet, siehe [`Song::chords`]).
     pub fn new(
         song: &Song,
         mix: &[VoiceMix],
+        chords: Arc<ChordTimeline>,
         range: KeyRange,
         px_per_s: f32,
         voice_color: impl Fn(usize) -> Color,
@@ -91,6 +100,7 @@ impl Timeline {
             range,
             duration_s: song.duration_s,
             px_per_s,
+            chords,
         }
     }
 
@@ -101,6 +111,8 @@ impl Timeline {
             key_glow: vec![0.0; self.range.len()],
             key_color: vec![DEFAULT_GLOW; self.range.len()],
             whole_seconds: 0,
+            chord: None,
+            next_chord: None,
         }
     }
 
@@ -114,6 +126,9 @@ impl Timeline {
     pub fn frame_into(&self, pos: f64, frame: &mut Frame) {
         frame.roll_offset = [0.0, (pos * f64::from(self.px_per_s)) as f32];
         frame.whole_seconds = pos.max(0.0) as u32;
+        let (chord, next) = self.chords.at(pos);
+        frame.chord = chord.map(|c| c.name.clone());
+        frame.next_chord = next.map(|c| c.name.clone());
         frame.key_glow.fill(0.0);
         // Nur Noten mit start ∈ [pos − max_duration, pos] können gerade klingen.
         let upto = self.notes.partition_point(|n| n.start <= pos);
@@ -141,7 +156,33 @@ pub struct LiveTargets {
     pub key_glow: Vec<Live<f32>>,
     pub key_color: Vec<Live<Color>>,
     pub time: LiveText,
+    /// Aktueller Akkord (leer, wenn keiner erkannt ist).
+    pub chord: LiveText,
+    /// Nächster Akkord, blass daneben.
+    pub next_chord: LiveText,
     total: String,
+    /// Leerer Text, einmal angelegt (Setzen ohne Allokation).
+    blank: Arc<str>,
+}
+
+/// Was [`LiveTargets::show`] zuletzt gesetzt hat, damit Texte nur bei Änderungen neu gesetzt
+/// (und die Zeit nur dann formatiert) wird. `default()` = noch nichts gesetzt.
+#[derive(Debug, Default)]
+pub struct ShowCache {
+    seconds: Option<u32>,
+    chords: Option<ChordNames>,
+}
+
+/// Aktueller und nächster Akkordname, wie zuletzt gesetzt.
+type ChordNames = (Option<Arc<str>>, Option<Arc<str>>);
+
+/// Gleicher Name? Zeiger genügt meist (dieselbe Spanne), sonst Inhalt.
+fn same_name(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl LiveTargets {
@@ -154,13 +195,16 @@ impl LiveTargets {
                 .map(|_| Live::new(DEFAULT_GLOW))
                 .collect(),
             time: LiveText::new(format!("{} / {total}", format_time(0))),
+            chord: LiveText::new(""),
+            next_chord: LiveText::new(""),
             total,
+            blank: Arc::from(""),
         }
     }
 
     /// Setzt alle Live-Werte auf `frame`. `Live::set` weckt das Fenster nur bei Änderungen.
-    /// `last_seconds` vermeidet, dass die Zeitanzeige jeden Tick neu formatiert wird.
-    pub fn show(&self, frame: &Frame, last_seconds: &mut Option<u32>) {
+    /// `cache` vermeidet, dass Zeit und Akkorde jeden Tick neu gesetzt werden.
+    pub fn show(&self, frame: &Frame, cache: &mut ShowCache) {
         self.roll_offset.set(frame.roll_offset);
         for (live, &glow) in self.key_glow.iter().zip(&frame.key_glow) {
             live.set(glow);
@@ -168,13 +212,22 @@ impl LiveTargets {
         for (live, &color) in self.key_color.iter().zip(&frame.key_color) {
             live.set(color);
         }
-        if *last_seconds != Some(frame.whole_seconds) {
-            *last_seconds = Some(frame.whole_seconds);
+        if cache.seconds != Some(frame.whole_seconds) {
+            cache.seconds = Some(frame.whole_seconds);
             self.time.set(format!(
                 "{} / {}",
                 format_time(frame.whole_seconds),
                 self.total
             ));
+        }
+        let changed = cache.chords.as_ref().is_none_or(|(chord, next)| {
+            !same_name(chord, &frame.chord) || !same_name(next, &frame.next_chord)
+        });
+        if changed {
+            let text = |name: &Option<Arc<str>>| name.clone().unwrap_or_else(|| self.blank.clone());
+            self.chord.set(text(&frame.chord));
+            self.next_chord.set(text(&frame.next_chord));
+            cache.chords = Some((frame.chord.clone(), frame.next_chord.clone()));
         }
     }
 }
@@ -217,20 +270,20 @@ impl DisplayClock {
                 let current = || slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let mut now = current();
                 let mut frame = now.timeline.empty_frame();
-                let mut last_seconds = None;
+                let mut cache = ShowCache::default();
                 loop {
                     // Pro Tick ein `Arc`-Klon; nur bei einem neuen `Shown` wird allokiert.
                     let next = current();
                     if !Arc::ptr_eq(&next, &now) {
                         now = next;
                         frame = now.timeline.empty_frame();
-                        last_seconds = None;
+                        cache = ShowCache::default();
                     }
                     if stop_at_end(clock.as_ref(), now.timeline.duration_s) {
                         rebuild();
                     }
                     now.timeline.frame_into(clock.position(), &mut frame);
-                    now.targets.show(&frame, &mut last_seconds);
+                    now.targets.show(&frame, &mut cache);
                     if clock.is_playing() {
                         thread::sleep(TICK);
                     } else {
@@ -280,6 +333,7 @@ mod tests {
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
             controls: Vec::new(),
+            beats: Vec::new(),
         }
     }
 
@@ -293,7 +347,14 @@ mod tests {
     fn timeline() -> Timeline {
         // C4 lange ab 0 s, E4 kurz ab 1 s, G4 ab 2 s
         let s = song(&[(60, 0.0, 3.0), (64, 1.0, 0.5), (67, 2.0, 1.0)]);
-        Timeline::new(&s, &[], KeyRange::for_notes([60, 64, 67]), 100.0, |_| RED)
+        Timeline::new(
+            &s,
+            &[],
+            Arc::new(s.chords()),
+            KeyRange::for_notes([60, 64, 67]),
+            100.0,
+            |_| RED,
+        )
     }
 
     fn lit(t: &Timeline, pos: f64) -> Vec<u8> {
@@ -330,6 +391,7 @@ mod tests {
         let t = Timeline::new(
             &song(&notes),
             &[],
+            Arc::default(),
             KeyRange::for_notes([48, 72]),
             100.0,
             |_| RED,
@@ -347,7 +409,14 @@ mod tests {
         s.voices = (0..3).map(|i| Voice::for_test(i, 0, 1)).collect();
         let colors = [RED, DEFAULT_GLOW, Color::WHITE];
         let mix = [VoiceMix::SHOWN, VoiceMix::SHOWN, VoiceMix::HEARD];
-        let t = Timeline::new(&s, &mix, KeyRange::for_notes([60]), 100.0, |v| colors[v]);
+        let t = Timeline::new(
+            &s,
+            &mix,
+            Arc::default(),
+            KeyRange::for_notes([60]),
+            100.0,
+            |v| colors[v],
+        );
         assert_eq!(lit(&t, 0.2), [60], "Stimme 2 (E4) ist ausgeblendet");
         let c4 = t.range.index(60).unwrap();
         assert_eq!(t.frame(0.2).key_color[c4], RED);
@@ -381,11 +450,58 @@ mod tests {
     fn live_targets_receive_the_frame() {
         let t = timeline();
         let live = LiveTargets::new(&t);
-        let mut last = None;
-        live.show(&t.frame(1.2), &mut last);
+        let mut cache = ShowCache::default();
+        live.show(&t.frame(1.2), &mut cache);
         assert_eq!(live.roll_offset.get(), [0.0, 120.0]);
         assert_eq!(live.key_glow[t.range.index(64).unwrap()].get(), 1.0);
         assert_eq!(live.key_glow[t.range.index(67).unwrap()].get(), 0.0);
         assert_eq!(&*live.time.get(), "0:01 / 0:03");
+    }
+
+    /// Akkorde kommen aus der Zeitleiste, auch von ausgeblendeten Stimmen.
+    #[test]
+    fn chords_follow_the_position_independent_of_visibility() {
+        // C-Dur 0–1 s, Am 1–2 s, Schlagraster 0,5 s; Stimme 1 (Begleitung) ist ausgeblendet.
+        let mut s = song(&[
+            (72, 0.0, 2.0),
+            (48, 0.0, 1.0),
+            (52, 0.0, 1.0),
+            (55, 0.0, 1.0),
+            (45, 1.0, 1.0),
+            (48, 1.0, 1.0),
+            (52, 1.0, 1.0),
+        ]);
+        for n in s.notes.iter_mut().skip(1) {
+            n.voice = 1;
+        }
+        s.voices = vec![Voice::for_test(0, 0, 1), Voice::for_test(1, 0, 6)];
+        s.beats = crate::song::Beat::regular(0.5, 4, s.duration_s);
+        let mix = [VoiceMix::SHOWN, VoiceMix::HEARD];
+        let t = Timeline::new(
+            &s,
+            &mix,
+            Arc::new(s.chords()),
+            KeyRange::for_notes([72]),
+            100.0,
+            |_| RED,
+        );
+        let names = |pos| {
+            let f = t.frame(pos);
+            (
+                f.chord.as_deref().map(str::to_owned),
+                f.next_chord.as_deref().map(str::to_owned),
+            )
+        };
+        assert_eq!(names(0.2), (Some("C".into()), Some("Am".into())));
+        assert_eq!(names(1.5), (Some("Am".into()), None));
+
+        let live = LiveTargets::new(&t);
+        let mut cache = ShowCache::default();
+        live.show(&t.frame(0.2), &mut cache);
+        assert_eq!((&*live.chord.get(), &*live.next_chord.get()), ("C", "Am"));
+        live.show(&t.frame(1.5), &mut cache);
+        assert_eq!((&*live.chord.get(), &*live.next_chord.get()), ("Am", ""));
+        live.show(&t.frame(2.5), &mut cache);
+        assert_eq!((&*live.chord.get(), &*live.next_chord.get()), ("", ""));
     }
 }

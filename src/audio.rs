@@ -515,6 +515,7 @@ mod tests {
             duration_s: 2.0,
             notes,
             controls: Vec::new(),
+            beats: Vec::new(),
         }
     }
 

@@ -15,8 +15,12 @@ use std::path::Path;
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
+use crate::theory::chords::{ChordTimeline, Sounding};
+
 /// MIDI-Standard, wenn eine Datei kein Tempo setzt: 120 BPM.
 const DEFAULT_US_PER_BEAT: u32 = 500_000;
+/// Schlagraster für SMPTE-Dateien (ohne Viertel): 0,5 s, wie 120 BPM.
+const TIMECODE_BEAT_S: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
@@ -105,8 +109,40 @@ pub struct Song {
     pub notes: Vec<Note>,
     /// Sortiert nach `time_s` (stabil: Reihenfolge innerhalb einer Spur bleibt).
     pub controls: Vec<ControlEvent>,
+    /// Schlagraster: Beginn jedes Schlags, bis zur ersten Schlaggrenze ≥ `duration_s`
+    /// (aufeinanderfolgende Einträge bilden die Fenster der Akkorderkennung). Leer ohne Noten.
+    pub beats: Vec<Beat>,
     /// Ende der letzten Note.
     pub duration_s: f64,
+}
+
+/// Ein Schlag im Takt (siehe [[0007-akkorderkennung]]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beat {
+    /// Beginn in Song-Sekunden.
+    pub time_s: f64,
+    /// Takt ab 1 (Takt 1 beginnt bei Tick 0, Auftakte werden nicht erkannt).
+    pub bar: u32,
+    /// Schlag im Takt ab 1.
+    pub beat: u32,
+}
+
+impl Beat {
+    /// Gleichmäßiges Raster: alle `interval_s` ein Schlag, `per_bar` Schläge pro Takt, bis zur
+    /// ersten Grenze ≥ `duration_s`.
+    pub fn regular(interval_s: f64, per_bar: u32, duration_s: f64) -> Vec<Beat> {
+        if duration_s <= 0.0 || interval_s <= 0.0 {
+            return Vec::new();
+        }
+        let count = (duration_s / interval_s).ceil() as u32;
+        (0..=count)
+            .map(|i| Beat {
+                time_s: f64::from(i) * interval_s,
+                bar: i / per_bar + 1,
+                beat: i % per_bar + 1,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -141,6 +177,7 @@ impl Song {
     /// Format 2 (sequenzielle Spuren) ist selten und wird ebenfalls parallel gelesen.
     pub fn from_smf(smf: &Smf) -> Song {
         let tempo = TempoMap::from_smf(smf);
+        let meters = meters_of(smf);
         let mut voices = Vec::new();
         let mut voice_tracks = Vec::new(); // pro Stimme: (Spurname, Stimmen in dieser Spur)
         let mut notes = Vec::new();
@@ -280,12 +317,34 @@ impl Song {
                 kind,
             })
             .collect();
+        let beats = match smf.header.timing {
+            Timing::Metrical(tpb) => beat_grid(&tempo, tpb.as_int(), &meters, duration_s),
+            Timing::Timecode(..) => Beat::regular(TIMECODE_BEAT_S, 4, duration_s),
+        };
         Song {
             voices,
             notes,
             controls,
+            beats,
             duration_s,
         }
+    }
+
+    /// Akkord-Zeitleiste aus allen Stimmen außer Schlagzeug, unabhängig von der Sichtbarkeit,
+    /// ein Fenster pro Schlag.
+    pub fn chords(&self) -> ChordTimeline {
+        let notes: Vec<Sounding> = self
+            .notes
+            .iter()
+            .filter(|n| n.channel != DRUM_CHANNEL)
+            .map(|n| Sounding {
+                midi: n.midi,
+                start: n.start_s,
+                end: n.end_s(),
+            })
+            .collect();
+        let beats: Vec<f64> = self.beats.iter().map(|b| b.time_s).collect();
+        ChordTimeline::build(&notes, &beats)
     }
 
     /// Ein leerer Song (z. B. wenn eine Datei nicht lesbar ist).
@@ -294,6 +353,7 @@ impl Song {
             voices: Vec::new(),
             notes: Vec::new(),
             controls: Vec::new(),
+            beats: Vec::new(),
             duration_s: 0.0,
         }
     }
@@ -313,6 +373,7 @@ impl Song {
                 channel: 0,
             })
             .collect();
+        let duration_s = notes.iter().map(Note::end_s).fold(0.0, f64::max);
         Song {
             voices: vec![Voice {
                 track: 0,
@@ -322,7 +383,8 @@ impl Song {
                 note_count: notes.len(),
                 mean_pitch: 80.0,
             }],
-            duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
+            beats: Beat::regular(1.0, 4, duration_s),
+            duration_s,
             notes,
             controls: vec![ControlEvent {
                 time_s: 0.0,
@@ -512,6 +574,100 @@ impl TempoMap {
 
 fn seconds_in(ticks: u64, us_per_beat: u32, ticks_per_beat: f64) -> f64 {
     ticks as f64 / ticks_per_beat * f64::from(us_per_beat) / 1_000_000.0
+}
+
+/// Taktart ab einem Tick: Zähler und Nenner als Zweierpotenz (wie in MIDI: 2 = Viertel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meter {
+    pub tick: u64,
+    pub numerator: u8,
+    pub denominator_pow: u8,
+}
+
+impl Meter {
+    /// Schlaglänge in Ticks und Schläge pro Takt. Schlag = Nenner; zusammengesetzte Takte
+    /// (6/8, 9/8, 12/8, …) zählen in punktierten Schlägen (drei Nenner-Einheiten).
+    fn beat(&self, ticks_per_quarter: u16) -> (u64, u32) {
+        let unit = (u64::from(ticks_per_quarter) * 4) >> self.denominator_pow.min(6);
+        let numerator = u32::from(self.numerator.max(1));
+        if self.denominator_pow >= 3 && numerator > 3 && numerator.is_multiple_of(3) {
+            (unit * 3, numerator / 3)
+        } else {
+            (unit, numerator)
+        }
+    }
+}
+
+/// Alle Time-Signature-Events der Datei, nach Tick sortiert (stabil).
+fn meters_of(smf: &Smf) -> Vec<Meter> {
+    let mut meters = Vec::new();
+    for events in &smf.tracks {
+        let mut tick = 0u64;
+        for event in events {
+            tick += u64::from(event.delta.as_int());
+            if let TrackEventKind::Meta(MetaMessage::TimeSignature(numerator, pow, _, _)) =
+                event.kind
+            {
+                meters.push(Meter {
+                    tick,
+                    numerator,
+                    denominator_pow: pow,
+                });
+            }
+        }
+    }
+    meters.sort_by_key(|m| m.tick);
+    meters
+}
+
+/// Schlagraster über die Tempo-Map, bis zur ersten Schlaggrenze ≥ `duration_s`. Ohne Taktart
+/// gilt 4/4. Eine neue Taktart beginnt an ihrem Tick einen neuen Takt; ein angebrochener
+/// Schlag davor endet dort.
+pub fn beat_grid(
+    tempo: &TempoMap,
+    ticks_per_quarter: u16,
+    meters: &[Meter],
+    duration_s: f64,
+) -> Vec<Beat> {
+    if duration_s <= 0.0 {
+        return Vec::new();
+    }
+    let mut segments = vec![Meter {
+        tick: 0,
+        numerator: 4,
+        denominator_pow: 2,
+    }];
+    for &m in meters {
+        match segments.last_mut() {
+            Some(last) if last.tick == m.tick => *last = m, // am selben Tick gewinnt das letzte
+            _ => segments.push(m),
+        }
+    }
+    let mut beats = Vec::new();
+    let mut bar = 0;
+    for (i, meter) in segments.iter().enumerate() {
+        let (step, per_bar) = meter.beat(ticks_per_quarter.max(1));
+        let until = segments.get(i + 1).map(|m| m.tick);
+        let mut tick = meter.tick;
+        let mut beat = 0;
+        while until.is_none_or(|u| tick < u) {
+            if beat % per_bar == 0 {
+                bar += 1;
+            }
+            let time_s = tempo.seconds(tick);
+            beats.push(Beat {
+                time_s,
+                bar,
+                beat: beat % per_bar + 1,
+            });
+            if time_s >= duration_s {
+                return beats;
+            }
+            beat += 1;
+            tick += step.max(1);
+        }
+    }
+    beats
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -775,14 +931,15 @@ mod tests {
 
         // Spur 0 (Tempo) hat keine Noten und keine Stimme.
         let names: Vec<_> = song.voices.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, vec!["Melodie", "Begleitung", "Stimme 3"]);
+        assert_eq!(names, vec!["Melodie", "Begleitung", "Stimme 3", "Akkorde"]);
         let origin: Vec<_> = song.voices.iter().map(|v| (v.track, v.channel)).collect();
-        assert_eq!(origin, vec![(1, 0), (2, 1), (3, 2)]);
+        assert_eq!(origin, vec![(1, 0), (2, 1), (3, 2), (4, 3)]);
         let counts: Vec<_> = song.voices.iter().map(|v| v.note_count).collect();
-        assert_eq!(counts, vec![17, 6, 1]);
+        assert_eq!(counts, vec![17, 6, 1, 13]);
         assert!(song.voices.iter().all(|v| v.program.is_none()));
         assert_eq!(song.voices[2].mean_pitch, 67.0);
-        assert_eq!(song.notes.len(), 24);
+        assert_eq!(song.notes.len(), 37);
+        assert!(close(song.duration_s, 24.0));
 
         let melody: Vec<_> = song.notes.iter().filter(|n| n.voice == 0).collect();
         // Erste Note: C4 auf Schlag 2 (120 BPM).
@@ -1022,5 +1179,116 @@ mod tests {
         assert_eq!(song.notes[0].midi, 84);
         assert_eq!(song.notes[1].midi, 79);
         assert_eq!(song.controls[0].kind, ControlKind::Program(115));
+        assert_eq!(song.beats.len(), 9, "ein Schlag pro Sekunde bis 8 s");
+    }
+
+    /// Schlagraster von test.mid (4/4 ohne Taktangabe): 120 BPM bis 4 s, dann 60 BPM.
+    #[test]
+    fn beats_follow_the_tempo_map() {
+        let song = Song::load(TEST_MID).expect("test.mid lesbar");
+        let times: Vec<f64> = song.beats.iter().map(|b| b.time_s).collect();
+        // 8 Schläge à 0,5 s, danach 1 s pro Schlag bis 24 s.
+        let mut expected: Vec<f64> = (0..8).map(|i| f64::from(i) * 0.5).collect();
+        expected.extend((4..=24).map(f64::from));
+        assert_eq!(times.len(), expected.len());
+        assert!(
+            times.iter().zip(&expected).all(|(a, b)| close(*a, *b)),
+            "{times:?}"
+        );
+        let bb = |i: usize| (song.beats[i].bar, song.beats[i].beat);
+        assert_eq!(bb(0), (1, 1));
+        assert_eq!(bb(3), (1, 4));
+        assert_eq!(bb(4), (2, 1));
+        assert_eq!(bb(8), (3, 1)); // 4,0 s
+        assert_eq!(bb(20), (6, 1)); // 16,0 s
+    }
+
+    /// Taktarten: Nenner zählt (3/4, 2/2), 6/8 in punktierten Vierteln, Wechsel beginnt einen Takt.
+    #[test]
+    fn beats_follow_the_meter() {
+        let tempo = TempoMap::metrical(480, &[]); // 120 BPM: Viertel = 0,5 s
+        let meter = |tick, numerator, denominator_pow| Meter {
+            tick,
+            numerator,
+            denominator_pow,
+        };
+        let grid = |meters: &[Meter], dur| -> Vec<(f64, u32, u32)> {
+            beat_grid(&tempo, 480, meters, dur)
+                .iter()
+                .map(|b| (b.time_s, b.bar, b.beat))
+                .collect()
+        };
+        assert_eq!(
+            grid(&[meter(0, 3, 2)], 2.0),
+            [
+                (0.0, 1, 1),
+                (0.5, 1, 2),
+                (1.0, 1, 3),
+                (1.5, 2, 1),
+                (2.0, 2, 2)
+            ]
+        );
+        assert_eq!(
+            grid(&[meter(0, 2, 1)], 2.0),
+            [(0.0, 1, 1), (1.0, 1, 2), (2.0, 2, 1)]
+        );
+        assert_eq!(
+            grid(&[meter(0, 6, 3)], 1.5),
+            [(0.0, 1, 1), (0.75, 1, 2), (1.5, 2, 1)]
+        );
+        // 3/4 für einen Takt, dann 2/4 ab Tick 1440 (1,5 s).
+        assert_eq!(
+            grid(&[meter(0, 3, 2), meter(1440, 2, 2)], 2.5),
+            [
+                (0.0, 1, 1),
+                (0.5, 1, 2),
+                (1.0, 1, 3),
+                (1.5, 2, 1),
+                (2.0, 2, 2),
+                (2.5, 3, 1)
+            ]
+        );
+        assert!(grid(&[], 0.0).is_empty());
+    }
+
+    /// Die Akkordfolge am Ende von test.mid, exakt; davor klingen nie drei Tonklassen.
+    #[test]
+    fn chords_of_test_mid() {
+        let song = Song::load(TEST_MID).expect("test.mid lesbar");
+        let chords = song.chords();
+        let spans: Vec<(f64, f64, &str)> = chords
+            .spans
+            .iter()
+            .map(|s| (s.start, s.end, &*s.name))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (16.0, 18.0, "C"),
+                (18.0, 20.0, "Am"),
+                (20.0, 22.0, "F"),
+                (22.0, 24.0, "G7")
+            ]
+        );
+    }
+
+    /// Schlagzeug zählt nicht mit: C und E plus ein „G“ auf Kanal 10 sind kein C-Dur.
+    #[test]
+    fn drums_do_not_count_for_chords() {
+        let note = |midi, channel| Note {
+            midi,
+            start_s: 0.0,
+            duration_s: 1.0,
+            velocity: 100,
+            voice: 0,
+            channel,
+        };
+        let mut song = Song::empty();
+        song.notes = vec![note(48, 0), note(52, 0), note(55, DRUM_CHANNEL)];
+        song.duration_s = 1.0;
+        song.beats = Beat::regular(0.5, 4, 1.0);
+        assert!(song.chords().spans.is_empty());
+        song.notes[2].channel = 1;
+        assert_eq!(&*song.chords().spans[0].name, "C");
     }
 }

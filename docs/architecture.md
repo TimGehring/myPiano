@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 4 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]].
+> Stand: 18.12.2026, Schritt 1 bis 5 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -99,27 +99,54 @@ Begründung und Alternativen: [[0006-stimmen-spurwahl]].
 - Jede Taste hat eine Glow-Ebene mit `.live_opacity(&key_glow[i])` (`Live<f32>`) und `.live_fill(&key_color[i])` (`Live<Color>`, Farbe der Stimme). Die Display-Clock setzt sie nur, wenn sich der Wert ändert. Optional `.smooth(Spring)` für weiches Ausklingen.
 
 ### Akkordname
-- `LiveText`, wird von der Display-Clock gesetzt, wenn sich die Menge der klingenden Noten ändert.
+- Leiste zwischen Roll und Klaviatur: aktueller Akkord groß, der nächste blass daneben. Beide `LiveText`, gesetzt von der Display-Clock aus der vorab berechneten Akkord-Zeitleiste (siehe *Notennamen & Akkorde*).
+
+## Notennamen & Akkorde
+Begründung und Alternativen: [[0007-akkorderkennung]].
+
+### Namen (`theory`)
+- **Eine** Tabelle für Tasten, Notenbalken und Akkorde: `C, C#, D, Es, E, F, F#, G, As, A, B, H` (B = Bb). `theory::pitch_class_name(pc)`, `theory::note_label(midi)` (mit Oktave, `C4` = MIDI 60).
+- Tasten: nur C mit Oktave (bei 88 Tasten ist nur dort Platz). Balken: Name ohne Oktave, wenn der Balken groß genug ist.
+
+### Schlagraster (`song`)
+- `Song::beats: Vec<Beat { time_s, bar, beat }>`: Beginn jedes Schlags in Song-Sekunden (über die Tempo-Map), Takt und Schlag ab 1. Das Raster reicht über das Songende hinaus bis zur ersten Schlaggrenze ≥ `duration_s`, sodass aufeinanderfolgende Einträge die Fenster bilden.
+- Schlag = Nenner der Taktart (Time-Signature-Meta, ohne Angabe 4/4). 6/8, 9/8, 12/8 zählen in punktierten Vierteln. Eine neue Taktart beginnt an ihrem Tick einen neuen Takt.
+- SMPTE-Zeitbasis: Raster von 0,5 s, 4 Schläge pro Takt.
+
+### Erkennung (`theory::chords`, rein)
+- `Chord { root, kind, bass }`, `ChordKind` = Dur, m, dim, aug, sus2, sus4, 7, maj7, m7, m7b5, dim7, 6. Name: Grundton + Suffix (`""`, `m`, `dim`, `aug`, `sus2`, `sus4`, `7`, `maj7`, `m7`, `m7b5`, `dim7`, `6`), Umkehrung als `/Bass`, z. B. `C/E`, `Am7/G`.
+- `chord_in(notes, from, to)`: Profil des Fensters (pro Tonklasse Klingdauer / Fensterlänge, auf 1 gekappt), dann `recognize(&Profile)`:
+  1. Vorhanden = ≥ 20 % des Fensters. Weniger als 3 vorhandene Tonklassen → kein Akkord.
+  2. Jede Schablone auf jedem Grundton: `Σ Gewicht innen − Σ Gewicht außen − 0,1 × fehlend + 0,05 (Grundton = Bass)`, Gewichte normiert auf Summe 1. Fehlen darf nur die Quinte eines Vierklangs.
+  3. Bester Wert < 0,4 → kein Akkord. Gleichstand: einfacherer Typ, dann tieferer Grundton.
+  4. Bass = tiefste Note mit ≥ 20 % Klingdauer. Schrägstrich nur, wenn er ein Akkordton ≠ Grundton ist.
+- `ChordTimeline::build(notes, beats)`: ein Fenster pro Schlag, alle Stimmen außer Schlagzeug, Sichtbarkeit egal. Gleiche Nachbarn werden zusammengelegt, Fenster ohne Akkord fallen weg (Lücken). Ergebnis: `spans: Vec<ChordSpan { start, end, chord, name: Arc<str> }>`, sortiert, ohne Überlappung.
+- `ChordTimeline::at(pos) -> (aktuell, nächster)`: Binärsuche. Aktuell = Spanne mit `start ≤ pos < end`, nächster = erste Spanne mit `start > pos`.
+- Gebaut einmal pro Song (`Song::chords`, in `State::new` und beim Öffnen), geteilt als `Arc` in jeder `Timeline`. Ein Sichtbarkeits-Schalter rechnet sie nicht neu.
+- `--chords` druckt die Zeitleiste beim Laden (Takt:Schlag, Sekunde, Name), zum Vergleich mit den Noten.
+
+### Anzeige
+- `Frame` trägt `chord` und `next_chord` als `Option<Arc<str>>` (Klon aus der Zeitleiste, keine Allokation). `LiveTargets::show` setzt die beiden `LiveText` nur, wenn sich der Name ändert (`ShowCache`, Vergleich per Zeiger). Die View bindet sie einmal; während der Wiedergabe läuft `view()` weiter nicht.
 
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { voices, notes, controls, duration_s }`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys` |
-| `theory` | Notennamen (deutsch, H), Akkorderkennung aus Tonhöhenmenge | – |
-| `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite), Notennamen | – |
+| `song` | `Song { voices, notes, controls, beats, duration_s }`, `Beat { time_s, bar, beat }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
+| `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `ChordTimeline` | – |
+| `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite) | – |
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
-| `display_clock` | `Timeline` (nur sichtbare Stimmen) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele) | `rune::Live` |
-| `ui` | `controls` (Öffnen…, Stimmen, Play, Zurück, Tempo, Notennamen), `voice_panel` (Seitenleiste: Presets, Stimmenliste mit Farbpunkt, Name, Notenanzahl, Schaltern „Sehen“/„Hören“), `note_roll` (Farbe pro Stimme aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast, Hinweise), `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit` |
+| `display_clock` | `Timeline` (nur sichtbare Stimmen, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele) | `rune::Live` |
+| `ui` | `controls` (Öffnen…, Stimmen, Play, Zurück, Tempo, Notennamen), `chord_bar` (aktueller und nächster Akkord), `voice_panel` (Seitenleiste: Presets, Stimmenliste mit Farbpunkt, Name, Notenanzahl, Schaltern „Sehen“/„Hören“), `note_roll` (Farbe pro Stimme aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast, Hinweise), `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit` |
 
 ## Headless & Tests
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
 - `Clock` als Trait: `AudioClock` (mit Ton), `WallClock` (ohne Ton) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle. Die `AudioClock` wird mit Fake-Uhr und Fake-Synth getestet (`audio::tests`), ohne Soundkarte.
-- Scenes: `later` (pausiert bei 2 s), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
+- Scenes: `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
 - **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße und Latenz. Klick und Aufleuchten der Taste müssen zusammenfallen.
 - Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein. `toggling_a_voice_while_playing_keeps_the_position` prüft, dass ein Schalter die Uhr nicht anfasst und die neue Roll sofort an der Position steht.
-- Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).
+- Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes, am Ende eine Akkordfolge C – Am – F – G7) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).
 - Noten außerhalb von A0–C8 haben keine Taste und werden (mit Log-Zeile) nicht gezeichnet; alle anderen liegen im Bereich, weil er aus den Noten folgt.
 
 ## Offene Punkte

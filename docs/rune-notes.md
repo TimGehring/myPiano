@@ -149,6 +149,13 @@ Werkzeuge zum Nachzählen: `tools/blank-window/` (README dort). Befund mit `16f6
 ### Messung Schritt 4: Schalter während der Wiedergabe
 Release, Test-Runtime, 960×700 pt, Scale 2, Bohemian Rhapsody: Preset „Alles“ (4810 sichtbare Noten) → Frame mit View-Rebuild 4,5–6,1 ms, nächster Frame 2,0 ms; „Nur Klavier“ (1920 Noten) → 3,0 ms, dann 0,9 ms. Zustand (Timeline, Roll-Noten, Live-Ziele) neu bauen: 0,1–0,2 ms. Im echten Fenster läuft die Roll beim Schalten nahtlos weiter (Inspect: Bass bei 0:19 eingeblendet, Anzeige 1 s später 0:21).
 
+## Notennamen & Akkorde (Schritt 5)
+- **`live_text` malt nur in die Box, die beim View-Aufbau gemessen wurde** (`rune-el/src/el/text/effects.rs`): `text("00:00")` reserviert die Größe des Platzhalters, Überlauf wird abgeschnitten. Mit Starttext `""` ist die Box 0 breit, und der Live-Text ist **unsichtbar**, obwohl `LiveText::get()` den richtigen Wert hat. Tests auf `get()` fangen das nicht, nur ein Snapshot.
+  - Lösung bei wechselnder Breite: **`.live_text_reflow(&lt)`**. Misst bei jeder Änderung neu, deren Größe oder Grundlinie sich ändert, und legt das Layout neu aus, ohne `view()`. Verschobene Nachbarn animieren dabei auf ihrer Layout-Feder; `.instant_changes()` (oder `LiveText::set_instant`) lässt sie in einem Frame landen.
+  - Alternative: feste Größe `.size(w, h)` oder ein Platzhalter in Maximalbreite.
+- `LiveText::set` nimmt `Into<Arc<str>>`: Ein fertiges `Arc<str>` (bei uns der Akkordname aus der Zeitleiste) wird ohne Allokation übernommen.
+- `TextStyle::new(size, weight)` für große Texte außerhalb der `type_`-Stufen; `.opacity(f)` auf Text funktioniert.
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

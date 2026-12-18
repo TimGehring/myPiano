@@ -1,14 +1,16 @@
-//! myPiano – Schritt 4: Spurwahl.
+//! myPiano – Schritt 5: Notennamen & Akkorde.
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
-//! Master-Clock (siehe `audio`). Songs öffnen per Button „Öffnen…“ oder Drag-and-drop.
+//! Master-Clock (siehe `audio`). Songs öffnen per Button „Öffnen…“ oder Drag-and-drop. Über der
+//! Klaviatur stehen der aktuelle und der nächste Akkord (vorab pro Schlag erkannt, `theory`).
 //!
 //! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
 //! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
 //!   `~/Library/Application Support/myPiano/soundfonts/`. Geladen wird im Hintergrund („Lädt
 //!   Klänge…“), bis dahin und ohne SoundFont läuft die App stumm mit der Wanduhr
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
+//! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio)
 
 #![forbid(unsafe_code)]
@@ -18,6 +20,7 @@ mod display_clock;
 mod keys;
 mod playback;
 mod song;
+mod theory;
 mod ui;
 
 use std::cell::Cell;
@@ -27,9 +30,10 @@ use std::time::Duration;
 
 use rune::{AppSpec, Key, KeyEvent, Tx, Waker};
 
-use display_clock::{DisplayClock, LiveTargets, Shown, Timeline};
+use display_clock::{DisplayClock, LiveTargets, ShowCache, Shown, Timeline};
 use playback::{Clock, SwitchClock, VirtualClock, WallClock};
 use song::mix::{self, Preset, VoiceMix};
+use theory::chords::ChordTimeline;
 
 /// Vertikaler Maßstab der Notenrolle.
 const PX_PER_SECOND: f32 = 110.0;
@@ -72,6 +76,8 @@ pub struct State {
     pub song_title: String,
     /// Pro Stimme: sichtbar und hörbar (Index = `song.voices`).
     pub mix: Vec<VoiceMix>,
+    /// Akkord-Zeitleiste des Songs, einmal beim Laden berechnet (unabhängig von `mix`).
+    pub chords: Arc<ChordTimeline>,
     /// Noten der sichtbaren Stimmen, wie die Roll sie zeichnet.
     pub notes: Arc<Vec<RollNote>>,
     pub timeline: Arc<Timeline>,
@@ -104,9 +110,13 @@ fn voice_color(voice: usize) -> rune::Color {
 }
 
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
-fn build_view_data(song: &song::Song, mix: &[VoiceMix]) -> (Arc<Timeline>, Arc<Vec<RollNote>>) {
+fn build_view_data(
+    song: &song::Song,
+    mix: &[VoiceMix],
+    chords: &Arc<ChordTimeline>,
+) -> (Arc<Timeline>, Arc<Vec<RollNote>>) {
     let range = mix::visible_range(song, mix);
-    let timeline = Timeline::new(song, mix, range, PX_PER_SECOND, voice_color);
+    let timeline = Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND, voice_color);
     let visible = |n: &&song::Note| mix.get(n.voice).is_some_and(|m| m.visible);
     // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
     // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.
@@ -134,6 +144,33 @@ fn build_view_data(song: &song::Song, mix: &[VoiceMix]) -> (Arc<Timeline>, Arc<V
     (Arc::new(timeline), Arc::new(notes))
 }
 
+/// Akkord-Zeitleiste eines Songs. Mit `--chords` zusätzlich als Liste auf stderr (Takt:Schlag,
+/// Sekunde, Name), zum Vergleich mit den Noten.
+fn song_chords(song: &song::Song) -> ChordTimeline {
+    let chords = song.chords();
+    if has_flag("--chords") {
+        eprint!("{}", chord_listing(song, &chords));
+    }
+    chords
+}
+
+/// Lesbare Liste der Akkorde mit Takt und Schlag ihres Beginns.
+fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String {
+    let mut out = format!("{} Akkordwechsel\n", chords.spans.len());
+    for span in &chords.spans {
+        let i = song.beats.partition_point(|b| b.time_s < span.start - 1e-9);
+        let at = song
+            .beats
+            .get(i)
+            .map_or("?".to_string(), |b| format!("{}:{}", b.bar, b.beat));
+        out.push_str(&format!(
+            "  T{at:<7} {:>7.2} s  {}\n",
+            span.start, span.name
+        ));
+    }
+    out
+}
+
 fn title_of(path: &Path) -> String {
     path.file_stem()
         .map_or_else(|| "Song".into(), |s| s.to_string_lossy().into_owned())
@@ -145,7 +182,8 @@ impl State {
     fn new(song: song::Song, title: String, headless: bool) -> State {
         let song = Arc::new(song);
         let mix = mix::suggest_mix(&song.voices);
-        let (timeline, notes) = build_view_data(&song, &mix);
+        let chords = Arc::new(song_chords(&song));
+        let (timeline, notes) = build_view_data(&song, &mix, &chords);
         let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
             let clock = Arc::new(VirtualClock::new());
             (clock.clone(), Driver::Virtual(clock), None)
@@ -161,6 +199,7 @@ impl State {
             song,
             song_title: title,
             mix,
+            chords,
             notes,
             live: LiveTargets::new(&timeline),
             timeline,
@@ -195,7 +234,7 @@ impl State {
     /// Setzt die Live-Werte direkt für die aktuelle Position (ohne Thread).
     fn show_now(&self) {
         let frame = self.timeline.frame(self.clock.position());
-        self.live.show(&frame, &mut None);
+        self.live.show(&frame, &mut ShowCache::default());
     }
 
     pub fn toggle_play(&mut self) {
@@ -264,11 +303,14 @@ impl State {
 
     /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.
     fn rebuild_view_data(&mut self) {
-        let (timeline, notes) = build_view_data(&self.song, &self.mix);
+        let (timeline, notes) = build_view_data(&self.song, &self.mix, &self.chords);
         let live = LiveTargets::new(&timeline);
         // Sofort auf die aktuelle Position, bevor die View die neuen Werte bindet: sonst stünde
         // die Roll einen Frame lang bei 0.
-        live.show(&timeline.frame(self.clock.position()), &mut None);
+        live.show(
+            &timeline.frame(self.clock.position()),
+            &mut ShowCache::default(),
+        );
         self.timeline = timeline;
         self.notes = notes;
         self.live = live;
@@ -307,6 +349,7 @@ impl State {
         self.song_title = title;
         self.song_notice = None;
         self.mix = mix::suggest_mix(&self.song.voices);
+        self.chords = Arc::new(song_chords(&self.song));
         if let Driver::Threaded { switch, .. } = &self.driver {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
@@ -533,6 +576,8 @@ fn main() {
     let spec = AppSpec::<State> {
         scenes: &[
             ("later", |s| s.seek(2.0)),
+            // test.mid: mitten in C-Dur, Am als Nächstes (mit `--song` ein anderer Song bei 17 s).
+            ("chords", |s| s.seek(17.0)),
             // Wie ohne SoundFont (headless gibt es nie Audio, nur der Hinweis ist zu sehen).
             ("no-audio", |s| {
                 s.audio_notice = Some(
@@ -581,14 +626,19 @@ mod tests {
         let mut s = test_state();
         assert_eq!(
             s.mix,
-            vec![VoiceMix::SHOWN, VoiceMix::HEARD, VoiceMix::HEARD]
+            vec![
+                VoiceMix::SHOWN,
+                VoiceMix::HEARD,
+                VoiceMix::HEARD,
+                VoiceMix::HEARD
+            ]
         );
         assert!(s.notes.iter().all(|n| n.voice == 0));
         assert_eq!((s.timeline.range.first, s.timeline.range.last), (60, 95));
 
         s.apply_preset(Preset::All);
         assert!(s.notes.iter().all(|n| s.timeline.range.contains(n.midi)));
-        assert_eq!(s.notes.len(), 24);
+        assert_eq!(s.notes.len(), 37);
         // Bass unterhalb von C4 und C6 oberhalb von H5 sind jetzt dabei.
         assert!(s.timeline.range.first < 60 && s.timeline.range.last > 83);
         assert_eq!(s.live.key_glow.len(), s.timeline.range.len());
@@ -633,7 +683,7 @@ mod tests {
         click(&mut rt, "preset-piano"); // kein Klavier: Melodie
         assert_eq!(
             rt.state.mix,
-            vec![VoiceMix::SHOWN, VoiceMix::OFF, VoiceMix::OFF]
+            vec![VoiceMix::SHOWN, VoiceMix::OFF, VoiceMix::OFF, VoiceMix::OFF]
         );
         click(&mut rt, "voices-toggle");
         assert!(rt.find("voices").is_none(), "Seitenleiste eingeklappt");
@@ -712,6 +762,52 @@ mod tests {
         let pos = rt.state.clock.position();
         assert!((pos - 2.0).abs() < 0.05, "position {pos}");
         assert!(rt.state.live.roll_offset.get()[1] > 200.0);
+    }
+
+    /// Über einen Akkordwechsel spielen (C → Am bei 18 s in test.mid): Die Texte wechseln über
+    /// die Live-Bindings, `view()` läuft nicht. Die Akkorde kommen aus der ausgeblendeten Stimme
+    /// „Akkorde“.
+    #[test]
+    fn chords_change_during_playback_without_rebuilding_the_view() {
+        let mut rt = runtime();
+        assert!(!rt.state.mix[3].visible, "Akkord-Stimme ist ausgeblendet");
+        assert!(rt.find("chord").is_some() && rt.find("next-chord").is_some());
+        assert_eq!(&*rt.state.live.chord.get(), "");
+        assert_eq!(
+            &*rt.state.live.next_chord.get(),
+            "C",
+            "vorab der erste Akkord"
+        );
+
+        rt.update(|s, _| s.seek(17.5));
+        rt.frame(0.0);
+        assert_eq!(&*rt.state.live.chord.get(), "C");
+        assert_eq!(&*rt.state.live.next_chord.get(), "Am");
+        rt.state.toggle_play();
+        rt.frame(1.0 / 120.0);
+        let builds = rt.state.view_builds.get();
+        for _ in 0..120 {
+            rt.frame(1.0 / 120.0);
+        }
+        assert!(rt.state.clock.position() > 18.0);
+        assert_eq!(&*rt.state.live.chord.get(), "Am");
+        assert_eq!(&*rt.state.live.next_chord.get(), "F");
+        assert_eq!(
+            rt.state.view_builds.get(),
+            builds,
+            "view ran during playback"
+        );
+    }
+
+    /// Ein Sichtbarkeits-Schalter rechnet die Akkorde nicht neu (geteilt, unabhängig von `mix`).
+    #[test]
+    fn toggling_visibility_keeps_the_chord_timeline() {
+        let mut s = test_state();
+        let before = s.chords.clone();
+        s.apply_preset(Preset::All);
+        assert!(Arc::ptr_eq(&before, &s.chords));
+        assert!(Arc::ptr_eq(&before, &s.timeline.chords));
+        assert_eq!(s.chords.spans.len(), 4);
     }
 
     #[test]

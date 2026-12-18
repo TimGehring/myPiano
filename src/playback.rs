@@ -759,6 +759,7 @@ mod tests {
                     kind,
                 })
                 .collect(),
+            beats: Vec::new(),
         }
     }
 
