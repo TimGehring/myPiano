@@ -1,0 +1,21 @@
+[package]
+name = "my-piano"
+version = "0.1.0"
+edition = "2024"
+description = "myPiano – Songs als Falling-Notes-Klavierübungen"
+publish = false
+
+[[bin]]
+name = "mypiano"
+path = "src/main.rs"
+
+[dependencies]
+# Rune ist pre-release: immer eine feste rev vom dev-Branch pinnen (dev wird nie umgeschrieben).
+# Bump: neue rev aus `git ls-remote https://github.com/anomalyco/rune dev`, dann in docs/rune-notes.md notieren.
+rune = { git = "https://github.com/anomalyco/rune", rev = "16f6bb7b6fda7a6005981c8039d9f116fb24a0a1" }
+
+# Kommen in den MVP-Schritten dazu (siehe docs/roadmap.md):
+# midly = "…"       # MIDI-Dateien parsen
+# rustysynth = "…"  # SoundFont-Synthesizer
+# cpal = "…"        # Audio-Ausgabe
+# midir = "…"       # MIDI-Keyboard-Eingang

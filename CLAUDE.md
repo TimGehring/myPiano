@@ -1,0 +1,24 @@
+# myPiano
+
+Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstellt: fallende Noten über einer Klaviatur, Spur wählbar (Melodie/Begleitung), langsamer abspielbar, mit Noten- und Akkordnamen.
+
+## Stack
+- Rust (Toolchain gepinnt in `rust-toolchain.toml`, gleich wie Rune)
+- UI: [Rune](https://github.com/anomalyco/rune), pre-release, gepinnt auf eine `dev`-rev in `Cargo.toml`
+- Geplant: `midly` (MIDI), `rustysynth` + `cpal` (Audio), `midir` (MIDI-Keyboard)
+
+## Arbeitsweise
+- Architektur, Planung und Backlog entstehen im Chat und landen in `docs/`. Implementiert wird hier mit Claude Code.
+- **Vor jeder Aufgabe lesen:** `docs/architecture.md`, `docs/roadmap.md`, `docs/rune-notes.md`.
+- Rune hat kaum Doku. Bei API-Fragen in dieser Reihenfolge nachsehen: Rune-Quellcode der gepinnten rev (`~/.cargo/git/checkouts/rune-*`), `crates/rune/README.md`, `examples/` (Start: `examples/hello`). **Alles Neue, was du über Rune lernst, in `docs/rune-notes.md` eintragen.**
+- Architekturentscheidungen als kurze ADR in `docs/decisions/` festhalten.
+
+## Konventionen
+- Funktions-, Variablen- und Typnamen immer auf Englisch. Kommentare und Docs dürfen Deutsch sein.
+- Notennamen in der UI deutsch (H statt B).
+- Kein `unsafe` (`#![forbid(unsafe_code)]`).
+- `cargo fmt` und `cargo clippy` vor jedem Commit.
+
+## Arbeit prüfen
+- `cargo test`: Logik und headless UI-Tests (siehe Test in Rune `examples/hello`)
+- `cargo run -- --snap out.png --scene later`: rendert headless ein PNG. Damit visuelle Änderungen selbst prüfen.

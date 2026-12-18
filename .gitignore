@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+.DS_Store
+# Obsidian: nur der Inhalt von docs/ wird versioniert, nicht die Workspace-Einstellungen
+docs/.obsidian/
+docs/.trash/
