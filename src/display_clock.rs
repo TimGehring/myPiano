@@ -217,6 +217,7 @@ mod tests {
                 duration_s,
                 velocity: 100,
                 track: 0,
+                channel: 0,
             })
             .collect();
         Song {
@@ -226,6 +227,7 @@ mod tests {
             }],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
+            controls: Vec::new(),
         }
     }
 

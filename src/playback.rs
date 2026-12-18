@@ -3,11 +3,16 @@
 //! Reines Rust ohne Rune und Audio (siehe `docs/architecture.md`). Positionen sind immer
 //! Song-Sekunden. Das Übe-Tempo (`speed`) bestimmt nur, wie schnell die Position wächst.
 //!
-//! - [`WallClock`]: echte Uhr (`Instant`), bis Schritt 3 der `AudioClock` sie ersetzt.
+//! - [`WallClock`]: echte Uhr (`Instant`), wenn es keinen Ton gibt (keine SoundFont, kein Gerät).
 //! - [`VirtualClock`]: Zeit wird von außen gesetzt (Runes `poll` headless, Tests).
+//! - [`Sequencer`]: macht aus dem Song MIDI-Events für den Synth (`advance`, `seek`, Spur-Gains).
+//! - [`Transport`]: Sequencer + Play/Pause + Tempo, verarbeitet [`Command`]s und rendert über
+//!   einen [`Synth`]. Läuft im Audio-Callback (`audio`), ist aber selbst ohne Soundkarte testbar.
 
 use std::sync::Mutex;
 use std::time::Instant;
+
+use crate::song::{ControlKind, Song};
 
 /// Gemeinsame Sicht auf eine Wiedergabe-Uhr. Alle Methoden nehmen `&self`, damit UI-Thread und
 /// Display-Clock-Thread dieselbe Uhr über ein `Arc` teilen können.
@@ -147,7 +152,7 @@ impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
     }
 }
 
-/// Uhr auf Basis von `Instant`. Platzhalter bis zum `AudioClock` (Schritt 3).
+/// Uhr auf Basis von `Instant`, wenn es keinen Ton gibt.
 pub struct WallClock(AnchoredClock<Box<dyn Fn() -> f64 + Send + Sync>>);
 
 impl WallClock {
@@ -198,6 +203,361 @@ macro_rules! delegate_clock {
 }
 delegate_clock!(WallClock, 0);
 delegate_clock!(VirtualClock, inner);
+
+// ───────────────────────────── Sequencer ─────────────────────────────
+
+/// Eine MIDI-Nachricht an den Synth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiEvent {
+    NoteOn {
+        channel: u8,
+        key: u8,
+        velocity: u8,
+    },
+    NoteOff {
+        channel: u8,
+        key: u8,
+    },
+    Control {
+        channel: u8,
+        kind: ControlKind,
+    },
+    /// Alle Stimmen sofort aus, alle Kanäle auf Grundzustand (Instrument 0, Regler Standard).
+    /// Kommt bei jedem Seek, danach stellt der Sequencer den Zustand an der neuen Position her.
+    Reset,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SeqNote {
+    key: u8,
+    channel: u8,
+    velocity: u8,
+    track: usize,
+    start: f64,
+    end: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EventKind {
+    /// Index in `Sequencer::controls`. Zuerst: Instrument vor der Note zur selben Zeit.
+    Control(usize),
+    /// Index in `Sequencer::notes`. NoteOff vor NoteOn: dieselbe Taste kann neu anschlagen.
+    Off(usize),
+    On(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SeqEvent {
+    time: f64,
+    kind: EventKind,
+}
+
+/// Spielt einen Song als MIDI-Events ab, in Song-Sekunden (das Tempo kennt er nicht).
+///
+/// Echtzeitsicher: Alles wird in [`Sequencer::new`] vorab angelegt, `advance`, `seek` und
+/// `set_track_gain` allokieren nicht und geben die Events an einen Callback.
+///
+/// Noten kommen aus den gepaarten `Song::notes`, nicht aus den rohen NoteOn/Off. So klingt
+/// genau das, was die Roll zeigt (siehe [[0004-noten-paarung]]).
+pub struct Sequencer {
+    notes: Vec<SeqNote>,
+    controls: Vec<(f64, u8, ControlKind)>,
+    events: Vec<SeqEvent>,
+    /// Längste Note: begrenzt, wie weit vor `pos` eine noch klingende Note beginnen kann.
+    max_duration: f64,
+    /// Pro Note: NoteOn wurde gesendet, NoteOff noch nicht.
+    sounding: Vec<bool>,
+    gains: Vec<f32>,
+    /// Nächstes Event in `events`.
+    cursor: usize,
+    pos: f64,
+}
+
+impl Sequencer {
+    pub fn new(song: &Song) -> Sequencer {
+        let mut notes: Vec<SeqNote> = song
+            .notes
+            .iter()
+            .map(|n| SeqNote {
+                key: n.midi,
+                channel: n.channel,
+                velocity: n.velocity,
+                track: n.track,
+                start: n.start_s,
+                end: n.end_s(),
+            })
+            .collect();
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let controls: Vec<_> = song
+            .controls
+            .iter()
+            .map(|c| (c.time_s, c.channel, c.kind))
+            .collect();
+        let mut events = Vec::with_capacity(notes.len() * 2 + controls.len());
+        events.extend(controls.iter().enumerate().map(|(i, c)| SeqEvent {
+            time: c.0,
+            kind: EventKind::Control(i),
+        }));
+        for (i, n) in notes.iter().enumerate() {
+            events.push(SeqEvent {
+                time: n.start,
+                kind: EventKind::On(i),
+            });
+            events.push(SeqEvent {
+                time: n.end,
+                kind: EventKind::Off(i),
+            });
+        }
+        // Stabil: Controls bleiben in Song-Reihenfolge (RPN-Folgen o. ä.).
+        events.sort_by(|a, b| {
+            a.time.total_cmp(&b.time).then_with(|| {
+                let class = |k: EventKind| match k {
+                    EventKind::Control(_) => 0,
+                    EventKind::Off(_) => 1,
+                    EventKind::On(_) => 2,
+                };
+                class(a.kind).cmp(&class(b.kind))
+            })
+        });
+        let max_duration = notes.iter().map(|n| n.end - n.start).fold(0.0, f64::max);
+        let track_count = song
+            .tracks
+            .len()
+            .max(notes.iter().map(|n| n.track + 1).max().unwrap_or(0));
+        Sequencer {
+            sounding: vec![false; notes.len()],
+            gains: vec![1.0; track_count],
+            notes,
+            controls,
+            events,
+            max_duration,
+            cursor: 0,
+            pos: 0.0,
+        }
+    }
+
+    /// Aktuelle Position in Song-Sekunden.
+    pub fn position(&self) -> f64 {
+        self.pos
+    }
+
+    /// Geht `song_dt` Song-Sekunden weiter und gibt alle Events in `[pos, pos + song_dt)` aus.
+    pub fn advance(&mut self, song_dt: f64, out: &mut impl FnMut(MidiEvent)) {
+        let end = self.pos + song_dt.max(0.0);
+        while let Some(&event) = self.events.get(self.cursor) {
+            if event.time >= end {
+                break;
+            }
+            self.cursor += 1;
+            self.emit(event.kind, out);
+        }
+        self.pos = end;
+    }
+
+    /// Springt nach `pos`: [`MidiEvent::Reset`], dann Instrumente und Regler wie an `pos`,
+    /// dann neu angeschlagen, was an `pos` klingt (Start vor `pos`, Ende danach). Was genau
+    /// bei `pos` beginnt, kommt mit dem nächsten `advance`.
+    pub fn seek(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
+        let pos = pos.max(0.0);
+        out(MidiEvent::Reset);
+        self.sounding.fill(false);
+        for &(time, channel, kind) in &self.controls {
+            if time >= pos {
+                break;
+            }
+            out(MidiEvent::Control { channel, kind });
+        }
+        let upto = self.notes.partition_point(|n| n.start < pos);
+        let from = self.notes[..upto].partition_point(|n| n.start < pos - self.max_duration);
+        for i in from..upto {
+            if self.notes[i].end > pos {
+                self.note_on(i, out);
+            }
+        }
+        self.cursor = self.events.partition_point(|e| e.time < pos);
+        self.pos = pos;
+    }
+
+    /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause.
+    pub fn release_all(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        for i in 0..self.notes.len() {
+            self.note_off(i, out);
+        }
+    }
+
+    /// Lautstärke einer Spur, 0 = stumm, 1 = original. Wirkt über die Velocity auf neue Noten;
+    /// bei 0 verstummen auch die gerade klingenden Noten der Spur.
+    pub fn set_track_gain(&mut self, track: usize, gain: f32, out: &mut impl FnMut(MidiEvent)) {
+        let Some(g) = self.gains.get_mut(track) else {
+            return;
+        };
+        *g = if gain.is_finite() {
+            gain.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if *g == 0.0 {
+            for i in 0..self.notes.len() {
+                if self.notes[i].track == track {
+                    self.note_off(i, out);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn track_gain(&self, track: usize) -> Option<f32> {
+        self.gains.get(track).copied()
+    }
+
+    fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(MidiEvent)) {
+        match kind {
+            EventKind::Control(i) => {
+                let (_, channel, kind) = self.controls[i];
+                out(MidiEvent::Control { channel, kind });
+            }
+            EventKind::On(i) => self.note_on(i, out),
+            EventKind::Off(i) => self.note_off(i, out),
+        }
+    }
+
+    fn note_on(&mut self, i: usize, out: &mut impl FnMut(MidiEvent)) {
+        let n = self.notes[i];
+        let gain = self.gains.get(n.track).copied().unwrap_or(1.0);
+        if gain <= 0.0 {
+            return;
+        }
+        let velocity = ((f32::from(n.velocity) * gain).round() as u8).clamp(1, 127);
+        self.sounding[i] = true;
+        out(MidiEvent::NoteOn {
+            channel: n.channel,
+            key: n.key,
+            velocity,
+        });
+    }
+
+    fn note_off(&mut self, i: usize, out: &mut impl FnMut(MidiEvent)) {
+        if std::mem::take(&mut self.sounding[i]) {
+            let n = self.notes[i];
+            out(MidiEvent::NoteOff {
+                channel: n.channel,
+                key: n.key,
+            });
+        }
+    }
+}
+
+// ───────────────────────────── Transport ─────────────────────────────
+
+/// Befehle UI → Audio-Thread (über den `rtrb`-Ringpuffer).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Command {
+    Play,
+    Pause,
+    /// Song-Sekunden.
+    Seek(f64),
+    /// Übe-Tempo, 1.0 = Original.
+    SetSpeed(f64),
+    SetTrackGain {
+        track: usize,
+        gain: f32,
+    },
+}
+
+/// Ein Klangerzeuger: nimmt MIDI-Events und rendert Stereo-Samples.
+pub trait Synth {
+    fn midi(&mut self, event: MidiEvent);
+    /// Füllt `left` und `right` (gleich lang) mit den nächsten Samples.
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]);
+}
+
+/// Granularität, in der Events und Samples abwechseln: Events werden auf 64 Samples genau
+/// (bei 48 kHz 1,3 ms) eingeplant. Gleich der Blockgröße von rustysynth.
+pub const EVENT_BLOCK: usize = 64;
+
+/// Sequencer + Play/Pause + Tempo. Die Song-Position wächst nur mit gerenderten Samples:
+/// `song_dt = frames / sample_rate × speed`. Das Tempo ändert also nur, wie schnell der
+/// Sequencer läuft; die Tonhöhe bleibt, weil der Synth die Noten neu spielt.
+pub struct Transport {
+    seq: Sequencer,
+    playing: bool,
+    speed: f64,
+}
+
+impl Transport {
+    pub fn new(seq: Sequencer) -> Transport {
+        Transport {
+            seq,
+            playing: false,
+            speed: 1.0,
+        }
+    }
+
+    pub fn position(&self) -> f64 {
+        self.seq.position()
+    }
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+    #[cfg(test)]
+    pub fn sequencer(&self) -> &Sequencer {
+        &self.seq
+    }
+
+    pub fn apply(&mut self, command: Command, synth: &mut impl Synth) {
+        let out = &mut |e| synth.midi(e);
+        match command {
+            Command::Play if !self.playing => {
+                // Was an der Position klingt, neu anschlagen (wurde bei Pause losgelassen).
+                let pos = self.seq.position();
+                self.seq.seek(pos, out);
+                self.playing = true;
+            }
+            Command::Pause if self.playing => {
+                self.seq.release_all(out);
+                self.playing = false;
+            }
+            Command::Play | Command::Pause => {}
+            Command::Seek(pos) => {
+                self.seq.seek(pos, out);
+                if !self.playing {
+                    // Pausiert soll nichts klingen; der Zustand (Instrumente) ist aber gesetzt.
+                    self.seq.release_all(out);
+                }
+            }
+            Command::SetSpeed(speed) => {
+                if speed.is_finite() {
+                    self.speed = speed.clamp(0.05, 4.0);
+                }
+            }
+            Command::SetTrackGain { track, gain } => self.seq.set_track_gain(track, gain, out),
+        }
+    }
+
+    /// Rendert `left.len()` Frames (in Häppchen zu [`EVENT_BLOCK`]) und rückt die Position
+    /// entsprechend vor. Pausiert klingt nur nach, was noch ausschwingt.
+    pub fn render(
+        &mut self,
+        sample_rate: f64,
+        synth: &mut impl Synth,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let mut done = 0;
+        while done < left.len() {
+            let n = EVENT_BLOCK.min(left.len() - done);
+            if self.playing {
+                let song_dt = n as f64 / sample_rate * self.speed;
+                self.seq.advance(song_dt, &mut |e| synth.midi(e));
+            }
+            synth.render(&mut left[done..done + n], &mut right[done..done + n]);
+            done += n;
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -256,5 +616,382 @@ mod tests {
         let p = c.position();
         std::thread::sleep(std::time::Duration::from_millis(10));
         assert_eq!(c.position(), p);
+    }
+
+    // ─────────── Sequencer ───────────
+
+    use crate::song::{ControlEvent, Note, Track};
+
+    /// (midi, start, dauer, spur, kanal)
+    fn song(notes: &[(u8, f64, f64, usize, u8)], controls: &[(f64, u8, ControlKind)]) -> Song {
+        let notes: Vec<Note> = notes
+            .iter()
+            .map(|&(midi, start_s, duration_s, track, channel)| Note {
+                midi,
+                start_s,
+                duration_s,
+                velocity: 100,
+                track,
+                channel,
+            })
+            .collect();
+        let tracks = notes.iter().map(|n| n.track).max().map_or(0, |t| t + 1);
+        Song {
+            tracks: (0..tracks)
+                .map(|_| Track {
+                    name: None,
+                    note_count: 0,
+                })
+                .collect(),
+            duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
+            notes,
+            controls: controls
+                .iter()
+                .map(|&(time_s, channel, kind)| ControlEvent {
+                    time_s,
+                    channel,
+                    kind,
+                })
+                .collect(),
+        }
+    }
+
+    fn on(channel: u8, key: u8, velocity: u8) -> MidiEvent {
+        MidiEvent::NoteOn {
+            channel,
+            key,
+            velocity,
+        }
+    }
+    fn off(channel: u8, key: u8) -> MidiEvent {
+        MidiEvent::NoteOff { channel, key }
+    }
+    fn program(channel: u8, p: u8) -> MidiEvent {
+        MidiEvent::Control {
+            channel,
+            kind: ControlKind::Program(p),
+        }
+    }
+
+    fn advance(seq: &mut Sequencer, dt: f64) -> Vec<MidiEvent> {
+        let mut v = Vec::new();
+        seq.advance(dt, &mut |e| v.push(e));
+        v
+    }
+    fn seek(seq: &mut Sequencer, pos: f64) -> Vec<MidiEvent> {
+        let mut v = Vec::new();
+        seq.seek(pos, &mut |e| v.push(e));
+        v
+    }
+
+    /// C4 0–2 s (Spur 0, Programm 0→ Klavier), E4 1–1,5 s (Spur 1, Kanal 1, Streicher),
+    /// Snare bei 1 s auf Kanal 10 (Index 9).
+    fn demo() -> Sequencer {
+        Sequencer::new(&song(
+            &[
+                (60, 0.0, 2.0, 0, 0),
+                (64, 1.0, 0.5, 1, 1),
+                (38, 1.0, 0.1, 1, 9),
+            ],
+            &[
+                (0.0, 0, ControlKind::Program(0)),
+                (0.0, 1, ControlKind::Program(48)),
+                (1.2, 1, ControlKind::Program(40)),
+            ],
+        ))
+    }
+
+    #[test]
+    fn advance_emits_events_in_order_within_the_window() {
+        let mut s = demo();
+        assert_eq!(
+            advance(&mut s, 0.5),
+            [program(0, 0), program(1, 48), on(0, 60, 100)]
+        );
+        assert_eq!(advance(&mut s, 0.5), []); // [0,5; 1,0): nichts, 1,0 gehört zum nächsten Fenster
+        // Zweierpotenz-Schritte, damit die Summen exakt sind.
+        assert_eq!(
+            advance(&mut s, 0.125),
+            [on(1, 64, 100), on(9, 38, 100), off(9, 38)]
+        );
+        assert_eq!(advance(&mut s, 0.375), [program(1, 40)]); // E4 endet bei 1,5 = Fensterende
+        assert_eq!(advance(&mut s, 0.25), [off(1, 64)]);
+        assert_eq!(advance(&mut s, 10.0), [off(0, 60)]);
+        assert_eq!(advance(&mut s, 1.0), []);
+        assert!((s.position() - 12.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn drums_stay_on_channel_ten() {
+        let mut s = demo();
+        let events = advance(&mut s, 1.05);
+        assert!(events.contains(&on(9, 38, 100)), "{events:?}");
+    }
+
+    #[test]
+    fn small_steps_emit_every_event_exactly_once() {
+        let mut big = demo();
+        let mut small = demo();
+        let all = advance(&mut big, 3.0);
+        let mut pieces = Vec::new();
+        for _ in 0..3000 {
+            pieces.extend(advance(&mut small, 0.001));
+        }
+        assert_eq!(pieces, all);
+    }
+
+    #[test]
+    fn note_off_comes_before_a_restrike_of_the_same_key() {
+        let mut s = Sequencer::new(&song(&[(60, 0.0, 1.0, 0, 0), (60, 1.0, 1.0, 0, 0)], &[]));
+        advance(&mut s, 0.5);
+        assert_eq!(advance(&mut s, 1.0), [off(0, 60), on(0, 60, 100)]);
+    }
+
+    #[test]
+    fn seek_into_held_notes_restrikes_them_and_restores_instruments() {
+        let mut s = demo();
+        advance(&mut s, 0.2);
+        // Bei 1,3 s klingen C4 (seit 0) und E4 (seit 1,0); die Snare ist schon vorbei.
+        // Kanal 1 hat inzwischen Programm 40.
+        assert_eq!(
+            seek(&mut s, 1.3),
+            [
+                MidiEvent::Reset,
+                program(0, 0),
+                program(1, 48),
+                program(1, 40),
+                on(0, 60, 100),
+                on(1, 64, 100),
+            ]
+        );
+        // Die neu angeschlagenen Noten enden regulär, die Snare kommt nicht nochmal.
+        assert_eq!(advance(&mut s, 0.3), [off(1, 64)]);
+        assert_eq!(advance(&mut s, 0.5), [off(0, 60)]);
+    }
+
+    #[test]
+    fn seek_backwards_replays_and_never_sends_stray_note_offs() {
+        let mut s = demo();
+        advance(&mut s, 3.0);
+        assert_eq!(seek(&mut s, 0.0), [MidiEvent::Reset]);
+        // Was genau an der Seek-Position beginnt, kommt mit dem nächsten advance.
+        assert_eq!(
+            advance(&mut s, 0.1),
+            [program(0, 0), program(1, 48), on(0, 60, 100)]
+        );
+        // Seek an eine Stelle, an der nichts klingt: danach keine NoteOffs für alte Noten.
+        seek(&mut s, 5.0);
+        assert_eq!(advance(&mut s, 1.0), []);
+    }
+
+    #[test]
+    fn seek_exactly_to_a_note_end_does_not_restrike_it() {
+        let mut s = demo();
+        let events = seek(&mut s, 1.5); // E4 endet genau hier
+        assert!(!events.contains(&on(1, 64, 100)), "{events:?}");
+        assert!(events.contains(&on(0, 60, 100)));
+    }
+
+    #[test]
+    fn long_notes_far_before_the_seek_position_are_found() {
+        let mut notes = vec![(36, 0.0, 30.0, 0, 0)];
+        notes.extend((0..200).map(|i| (72, 0.1 * f64::from(i), 0.05, 0, 0)));
+        let mut s = Sequencer::new(&song(&notes, &[]));
+        assert_eq!(seek(&mut s, 25.0), [MidiEvent::Reset, on(0, 36, 100)]);
+    }
+
+    #[test]
+    fn track_gain_scales_velocity_and_mutes() {
+        let mut s = demo();
+        let mut out = Vec::new();
+        s.set_track_gain(1, 0.5, &mut |e| out.push(e));
+        assert!(out.is_empty());
+        let events = advance(&mut s, 1.05);
+        assert!(events.contains(&on(1, 64, 50)), "{events:?}");
+        assert!(events.contains(&on(0, 60, 100)));
+        // Stumm schalten: klingende Noten der Spur (E4, Snare) gehen aus, C4 nicht.
+        s.set_track_gain(1, 0.0, &mut |e| out.push(e));
+        assert_eq!(out, [off(1, 64), off(9, 38)]);
+        // Kein doppeltes NoteOff am regulären Ende, keine neuen Noten der Spur.
+        assert_eq!(advance(&mut s, 0.5), [program(1, 40)]);
+        assert_eq!(
+            seek(&mut s, 1.05),
+            [
+                MidiEvent::Reset,
+                program(0, 0),
+                program(1, 48),
+                on(0, 60, 100)
+            ]
+        );
+        assert_eq!(s.track_gain(1), Some(0.0));
+        assert_eq!(s.track_gain(7), None);
+    }
+
+    #[test]
+    fn quiet_gain_never_turns_a_note_into_a_note_off() {
+        let mut s = Sequencer::new(&song(&[(60, 0.0, 1.0, 0, 0)], &[]));
+        s.set_track_gain(0, 0.001, &mut |_| {});
+        assert_eq!(advance(&mut s, 0.1), [on(0, 60, 1)]);
+    }
+
+    // ─────────── Transport ───────────
+
+    /// Zählt Samples und merkt sich, nach wie vielen Samples welches Event kam.
+    #[derive(Default)]
+    struct FakeSynth {
+        rendered: usize,
+        log: Vec<(usize, MidiEvent)>,
+    }
+
+    impl Synth for FakeSynth {
+        fn midi(&mut self, event: MidiEvent) {
+            self.log.push((self.rendered, event));
+        }
+        fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+            assert_eq!(left.len(), right.len());
+            self.rendered += left.len();
+        }
+    }
+
+    const SR: f64 = 48_000.0;
+
+    fn render_seconds(t: &mut Transport, synth: &mut FakeSynth, seconds: f64) {
+        let frames = (seconds * SR) as usize;
+        let mut buf = vec![0.0; 512];
+        let mut right = vec![0.0; 512];
+        let mut done = 0;
+        while done < frames {
+            let n = 512.min(frames - done);
+            t.render(SR, synth, &mut buf[..n], &mut right[..n]);
+            done += n;
+        }
+    }
+
+    fn note_on_times(synth: &FakeSynth) -> Vec<(f64, u8)> {
+        synth
+            .log
+            .iter()
+            .filter_map(|&(at, e)| match e {
+                MidiEvent::NoteOn { key, .. } => Some((at as f64 / SR, key)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paused_transport_renders_but_does_not_move() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.0);
+        assert_eq!(synth.rendered, 48_000);
+        assert!(synth.log.is_empty());
+    }
+
+    #[test]
+    fn position_is_rendered_samples_times_speed() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 2.0);
+        assert!((t.position() - 2.0).abs() < 1e-9);
+
+        t.apply(Command::SetSpeed(0.25), &mut synth);
+        render_seconds(&mut t, &mut synth, 2.0);
+        assert!((t.position() - 2.5).abs() < 1e-9, "{}", t.position());
+    }
+
+    #[test]
+    fn at_25_percent_notes_come_four_times_later_at_the_same_pitch() {
+        let mut t = Transport::new(Sequencer::new(&song(
+            &[
+                (60, 0.0, 0.5, 0, 0),
+                (67, 0.5, 0.5, 0, 0),
+                (72, 1.0, 0.5, 0, 0),
+            ],
+            &[],
+        )));
+        let mut synth = FakeSynth::default();
+        t.apply(Command::SetSpeed(0.25), &mut synth);
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 5.0);
+        let block = EVENT_BLOCK as f64 / SR;
+        let times = note_on_times(&synth);
+        let keys: Vec<u8> = times.iter().map(|&(_, k)| k).collect();
+        assert_eq!(keys, [60, 67, 72], "gleiche Tonhöhen, nur später");
+        // Ein Event kommt am Anfang seines 64er-Blocks: höchstens einen Block früh, nie spät.
+        let in_block =
+            |at: f64, expected: f64| at <= expected + 1e-9 && at > expected - block - 1e-9;
+        for (&(at, _), expected) in times.iter().zip([0.0, 2.0, 4.0]) {
+            assert!(in_block(at, expected), "{at} statt {expected}");
+        }
+        // NoteOff der ersten Note nach 0,5 Song-s = 2 s Audio.
+        let first_off = synth
+            .log
+            .iter()
+            .find(|(_, e)| *e == off(0, 60))
+            .map(|&(at, _)| at as f64 / SR)
+            .unwrap();
+        assert!(in_block(first_off, 2.0), "{first_off}");
+    }
+
+    #[test]
+    fn events_are_placed_on_64_sample_blocks() {
+        let mut t = Transport::new(Sequencer::new(&song(&[(60, 0.01, 0.5, 0, 0)], &[])));
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.1);
+        // 0,01 s = 480 Samples: das Event fällt in den Block ab 448 und wird davor gesendet.
+        assert_eq!(note_on_times(&synth), [(448.0 / SR, 60)]);
+    }
+
+    #[test]
+    fn pause_releases_and_play_restrikes_held_notes() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.5);
+        synth.log.clear();
+        t.apply(Command::Pause, &mut synth);
+        t.apply(Command::Pause, &mut synth); // doppelt: keine Wirkung
+        assert_eq!(
+            synth.log.iter().map(|l| l.1).collect::<Vec<_>>(),
+            [off(0, 60)]
+        );
+        synth.log.clear();
+        t.apply(Command::Play, &mut synth);
+        let events: Vec<_> = synth.log.iter().map(|l| l.1).collect();
+        assert_eq!(
+            events,
+            [
+                MidiEvent::Reset,
+                program(0, 0),
+                program(1, 48),
+                on(0, 60, 100)
+            ]
+        );
+    }
+
+    #[test]
+    fn seek_while_paused_is_silent() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Seek(1.3), &mut synth);
+        assert!(!t.is_playing());
+        assert_eq!(t.position(), 1.3);
+        let events: Vec<_> = synth.log.iter().map(|l| l.1).collect();
+        // Zustand hergestellt, angeschlagene Noten gleich wieder losgelassen.
+        assert_eq!(events.last(), Some(&off(1, 64)));
+        assert!(!t.sequencer().sounding.iter().any(|&s| s));
+    }
+
+    #[test]
+    fn speed_is_sanitized() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(Command::SetSpeed(f64::NAN), &mut synth);
+        assert_eq!(t.speed(), 1.0);
+        t.apply(Command::SetSpeed(0.0), &mut synth);
+        assert_eq!(t.speed(), 0.05);
     }
 }

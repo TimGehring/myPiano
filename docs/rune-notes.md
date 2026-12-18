@@ -60,6 +60,29 @@ Release + `rune/tooling`, 960×700 pt, Scale 2, Notennamen an, Apple Silicon:
 - Debug-Build zum Vergleich: ~54 ms p50 beim Abspielen. Performance immer im Release messen.
 - **Ergebnis:** Auch bei 120 Hz (8,3 ms Budget) bleibt genug Luft. Die Kosten pro Frame kommen vom Verschieben der großen Ebene (alle 8 567 Knoten), nicht vom `view()` (läuft während der Wiedergabe gar nicht, siehe Test `playback_does_not_rebuild_the_view`). **Kein `memo` pro 10-s-Abschnitt nötig**, erst wieder prüfen, wenn Songs deutlich dichter werden oder Namen/Akkorde dazukommen.
 
+## Audio (Schritt 3)
+Nicht Rune selbst, aber hier, weil es die Zeitachse betrifft (Details: `docs/architecture.md`).
+
+- **Rune warnt im Debug-Build**, wenn `init` den Main-Thread blockiert: `rune: \`init\` blocked 89 ms … move IO off it with \`rune::Latest\` or a thread` und `first frame took 404 ms (… init 89 ms …): start slow work from \`on_ready\``. Abschaltbar mit `RUNE_PERF_WARN=0`. Bei uns ist das das Laden der SoundFont (31 MB). `on_ready` und `rune::Latest` sind die vorgeschlagenen Auswege, noch nicht ausprobiert.
+- `Live::set` aus dem Display-Clock-Thread bleibt der einzige Weg in die UI; der Audio-Callback setzt **keine** Live-Werte (er veröffentlicht nur den Anker).
+- Headless (`--snap`, `--trace`, Tests) startet nie Audio (`rune::is_headless()` in `init`), Snapshots bleiben deterministisch.
+
+### Messung Schritt 3: Puffer und Latenz
+MacBook-Pro-Lautsprecher, Standardgerät, cpal 0.18 (CoreAudio), `BufferSize::Default`, GeneralUser GS:
+
+| Wert | Messung |
+|---|---|
+| Sample-Rate | 44 100 Hz, 2 Kanäle, f32 |
+| Puffer pro Callback | 512 Frames = 11,61 ms (Callback-Abstand exakt 11,61 ms) |
+| Latenz `playback − callback` | 13,97 ms (Gerätepuffer + Gerätelatenz + Safety-Offset, von cpal aus CoreAudio-Properties) |
+| Anker-Konsistenz | Abweichung `Δat − Δpos` zwischen aufeinanderfolgenden Puffern: 0,00 ms |
+| AudioClock vs. Wanduhr | konstant −33,3 ms über 2 s (= Startweg: Befehl → nächster Puffer → Latenz), kein Driften, kein Sägezahn |
+| SoundFont laden | ~89 ms (Debug) |
+
+- Gemessen mit `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture real_device` (stumm, leerer Song) und `cargo run -- --sync-test --soundfont …`.
+- **Erste Messung zeigte einen Sägezahn** (Δ springt zwischen −9 und −20 ms, also um einen Puffer). Ursache: `ClockAnchor::position` klemmt `now − at` auf ≥ 0, und weil die Latenz (14 ms) länger ist als ein Puffer (11,6 ms), lag `at` immer in der Zukunft. Die Position stand bis zum nächsten Puffer still. Fix: Audio-Anker ohne Klemme extrapolieren, nach unten durch `floor` (letztes Play/Seek) begrenzt. Test: `clock_is_smooth_when_latency_exceeds_a_buffer`.
+- Noch offen: Bluetooth-Kopfhörer (deutlich höhere Latenz, ob CoreAudio sie korrekt meldet) und Hörtest mit `--sync-test`.
+
 ## Offen / zu erforschen
 - [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
 - [ ] Datei-Dialog / Drag-and-drop (`examples/drop-files`)

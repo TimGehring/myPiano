@@ -8,3 +8,9 @@ docs/.trash/
 # MIDI-Dateien sind meist urheberrechtlich geschützt: nur die selbst erzeugte Testdatei versionieren
 assets/midi/*
 !assets/midi/test.mid
+
+# SoundFonts sind groß und haben eigene Lizenzen: nie ins Repo (siehe docs/decisions/0005-soundfont.md)
+*.sf2
+*.sf3
+*.SF2
+*.SF3

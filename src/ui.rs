@@ -191,12 +191,29 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
         }
         layer = layer.child(bar);
     }
-    el().key("roll")
+    let roll = el()
+        .key("roll")
         .size(layout.width(), roll_h)
         .fill(Color::srgb(ROLL_BG))
         .radius(8.0)
         .clip_soft(0.0)
-        .child(layer)
+        .child(layer);
+    match &s.audio_notice {
+        Some(notice) => roll.child(
+            el().key("audio-notice")
+                .absolute(12.0, 10.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(6.0)
+                .fill(Color::srgb(0x3a2a12))
+                .child(
+                    text(notice.as_str())
+                        .font(type_::LABEL)
+                        .color(Color::srgb(0xffc266)),
+                ),
+        ),
+        None => roll,
+    }
 }
 
 fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {

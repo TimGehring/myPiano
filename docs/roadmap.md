@@ -4,7 +4,7 @@
 - [x] **0. Prototyp:** statische Klaviatur + fallende Demo-Tonleiter, Zeit per Button vorspulen
 - [x] **1. MIDI-Import:** `.mid` laden (`midly`), Tempo-Map, Spuren auflisten
 - [x] **2. Zeitachse:** echtes Abspielen (Play/Pause), flüssige Animation, Tempo-Regler
-- [ ] **3. Audio:** Wiedergabe über eine SoundFont (`rustysynth` + `cpal`), synchron zur UI
+- [x] **3. Audio:** Wiedergabe über eine SoundFont (`rustysynth` + `cpal`), synchron zur UI
 - [ ] **4. Spurwahl:** Melodie / Begleitung / beides, nicht gewählte Spuren leiser oder stumm
 - [ ] **5. Notennamen & Akkorde:** Namen auf Noten und Tasten, Akkordname über der Klaviatur
 

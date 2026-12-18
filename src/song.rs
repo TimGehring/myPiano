@@ -21,12 +21,33 @@ pub struct Note {
     pub velocity: u8,
     /// Index in `Song::tracks`.
     pub track: usize,
+    /// MIDI-Kanal 0–15 (9 = Schlagzeug, „Kanal 10“).
+    pub channel: u8,
 }
 
 impl Note {
     pub fn end_s(&self) -> f64 {
         self.start_s + self.duration_s
     }
+}
+
+/// Kanal-Ereignis ohne Note (Instrument, Regler, Pitch Bend), für die Wiedergabe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlEvent {
+    pub time_s: f64,
+    pub channel: u8,
+    pub kind: ControlKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    /// Program Change: Instrument 0–127 (General MIDI).
+    Program(u8),
+    /// Control Change 0–119 (Lautstärke, Pan, Sustain, Bank …). Channel-Mode-Messages
+    /// (120–127, z. B. All Notes Off) bleiben draußen: die steuert der Sequencer selbst.
+    Controller { controller: u8, value: u8 },
+    /// Pitch Bend, 14 Bit, Mitte = 8192.
+    PitchBend(u16),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +63,8 @@ pub struct Song {
     pub tracks: Vec<Track>,
     /// Sortiert nach `start_s`, dann `midi`.
     pub notes: Vec<Note>,
+    /// Sortiert nach `time_s` (stabil: Reihenfolge innerhalb einer Spur bleibt).
+    pub controls: Vec<ControlEvent>,
     /// Ende der letzten Note.
     pub duration_s: f64,
 }
@@ -80,6 +103,7 @@ impl Song {
         let tempo = TempoMap::from_smf(smf);
         let mut tracks = Vec::new();
         let mut notes = Vec::new();
+        let mut controls = Vec::new();
 
         for events in &smf.tracks {
             let mut name = None;
@@ -110,6 +134,32 @@ impl Song {
                                     key: key.as_int(),
                                 });
                             }
+                            MidiMessage::ProgramChange { program } => {
+                                controls.push((
+                                    tick,
+                                    channel,
+                                    ControlKind::Program(program.as_int()),
+                                ));
+                            }
+                            MidiMessage::Controller { controller, value }
+                                if controller.as_int() < 120 =>
+                            {
+                                controls.push((
+                                    tick,
+                                    channel,
+                                    ControlKind::Controller {
+                                        controller: controller.as_int(),
+                                        value: value.as_int(),
+                                    },
+                                ));
+                            }
+                            MidiMessage::PitchBend { bend } => {
+                                controls.push((
+                                    tick,
+                                    channel,
+                                    ControlKind::PitchBend(bend.0.as_int()),
+                                ));
+                            }
                             _ => {}
                         }
                     }
@@ -133,6 +183,7 @@ impl Song {
                     duration_s: tempo.seconds(n.end_tick) - start_s,
                     velocity: n.velocity,
                     track,
+                    channel: n.channel,
                 }
             }));
         }
@@ -144,10 +195,61 @@ impl Song {
                 .then(a.track.cmp(&b.track))
         });
         let duration_s = notes.iter().map(Note::end_s).fold(0.0, f64::max);
+        // Stabil nach Tick: Reihenfolge innerhalb einer Spur (z. B. RPN-Folgen) bleibt erhalten.
+        controls.sort_by_key(|&(tick, _, _)| tick);
+        let controls = controls
+            .into_iter()
+            .map(|(tick, channel, kind)| ControlEvent {
+                time_s: tempo.seconds(tick),
+                channel,
+                kind,
+            })
+            .collect();
         Song {
             tracks,
             notes,
+            controls,
             duration_s,
+        }
+    }
+
+    /// Ein leerer Song (z. B. wenn eine Datei nicht lesbar ist).
+    pub fn empty() -> Song {
+        Song {
+            tracks: Vec::new(),
+            notes: Vec::new(),
+            controls: Vec::new(),
+            duration_s: 0.0,
+        }
+    }
+
+    /// Klick-Spur für `--sync-test`: eine kurze Note pro Sekunde, jede vierte höher (Betonung),
+    /// als Woodblock (GM-Programm 116). Scharfer Anschlag, damit Ton und Aufleuchten gut
+    /// vergleichbar sind.
+    pub fn click_track(seconds: u32) -> Song {
+        const WOODBLOCK: u8 = 115; // GM 116, 0-basiert
+        let notes: Vec<Note> = (0..seconds)
+            .map(|i| Note {
+                midi: if i % 4 == 0 { 84 } else { 79 }, // C6 / G5
+                start_s: f64::from(i),
+                duration_s: 0.2,
+                velocity: if i % 4 == 0 { 127 } else { 100 },
+                track: 0,
+                channel: 0,
+            })
+            .collect();
+        Song {
+            tracks: vec![Track {
+                name: Some("Klick".into()),
+                note_count: notes.len(),
+            }],
+            duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
+            notes,
+            controls: vec![ControlEvent {
+                time_s: 0.0,
+                channel: 0,
+                kind: ControlKind::Program(WOODBLOCK),
+            }],
         }
     }
 
@@ -300,6 +402,7 @@ enum RawEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TickNote {
     key: u8,
+    channel: u8,
     start_tick: u64,
     end_tick: u64,
     velocity: u8,
@@ -329,6 +432,7 @@ fn pair_notes(events: &[RawEvent], track_end_tick: u64) -> Vec<TickNote> {
                 notes.push((
                     TickNote {
                         key,
+                        channel,
                         start_tick: tick,
                         end_tick: tick,
                         velocity,
@@ -494,6 +598,7 @@ mod tests {
             notes,
             vec![TickNote {
                 key: 60,
+                channel: 0,
                 start_tick: 20,
                 end_tick: 500,
                 velocity: 100
@@ -522,6 +627,7 @@ mod tests {
         smf.tracks.push(vec![ev(0, 60, 80), ev(480, 60, 0)]);
         let song = Song::from_smf(&smf);
         assert_eq!(song.notes.len(), 1);
+        assert_eq!(song.notes[0].channel, 0);
         assert!(close(song.notes[0].duration_s, 0.5));
         assert_eq!(song.notes[0].velocity, 80);
     }
@@ -559,5 +665,103 @@ mod tests {
             song.notes.iter().map(Note::end_s).fold(0.0, f64::max)
         ));
         assert!(song.track_summary().contains("[1] Begleitung: 6 Noten"));
+    }
+
+    #[test]
+    fn controls_are_imported_in_time_order() {
+        use midly::num::{u4, u7, u14, u28};
+        use midly::{Format, Header, PitchBend, TrackEvent};
+        let ev = |delta: u32, channel: u8, message| TrackEvent {
+            delta: u28::new(delta),
+            kind: TrackEventKind::Midi {
+                channel: u4::new(channel),
+                message,
+            },
+        };
+        let mut smf = Smf::new(Header::new(
+            Format::SingleTrack,
+            Timing::Metrical(480.into()),
+        ));
+        smf.tracks.push(vec![
+            ev(
+                0,
+                9,
+                MidiMessage::ProgramChange {
+                    program: u7::new(5),
+                },
+            ),
+            ev(
+                0,
+                9,
+                MidiMessage::NoteOn {
+                    key: u7::new(36),
+                    vel: u7::new(90),
+                },
+            ),
+            ev(
+                480,
+                9,
+                MidiMessage::Controller {
+                    controller: u7::new(7),
+                    value: u7::new(64),
+                },
+            ),
+            // All Notes Off (123) gehört dem Sequencer, wird nicht importiert.
+            ev(
+                0,
+                9,
+                MidiMessage::Controller {
+                    controller: u7::new(123),
+                    value: u7::new(0),
+                },
+            ),
+            ev(
+                480,
+                9,
+                MidiMessage::PitchBend {
+                    bend: PitchBend(u14::new(9000)),
+                },
+            ),
+            ev(
+                0,
+                9,
+                MidiMessage::NoteOff {
+                    key: u7::new(36),
+                    vel: u7::new(0),
+                },
+            ),
+        ]);
+        let song = Song::from_smf(&smf);
+        assert_eq!(song.notes[0].channel, 9);
+        let kinds: Vec<_> = song.controls.iter().map(|c| (c.time_s, c.kind)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (0.0, ControlKind::Program(5)),
+                (
+                    0.5,
+                    ControlKind::Controller {
+                        controller: 7,
+                        value: 64
+                    }
+                ),
+                (1.0, ControlKind::PitchBend(9000)),
+            ]
+        );
+    }
+
+    #[test]
+    fn click_track_has_one_note_per_second() {
+        let song = Song::click_track(8);
+        assert_eq!(song.notes.len(), 8);
+        assert!(
+            song.notes
+                .iter()
+                .enumerate()
+                .all(|(i, n)| n.start_s == i as f64)
+        );
+        assert_eq!(song.notes[0].midi, 84);
+        assert_eq!(song.notes[1].midi, 79);
+        assert_eq!(song.controls[0].kind, ControlKind::Program(115));
     }
 }
