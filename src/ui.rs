@@ -18,6 +18,66 @@ const MIN_ROLL_H: f32 = 120.0;
 /// Notennamen nur, wenn der Balken groß genug für ein Label ist.
 const NAME_MIN_W: f32 = 14.0;
 const NAME_MIN_H: f32 = 16.0;
+/// Hintergrund der Notenrolle.
+const ROLL_BG: u32 = 0x15161a;
+
+/// Dunkle Schrift für Notennamen auf hellen Balken.
+const LABEL_DARK: u32 = 0x15161a;
+const LABEL_LIGHT: u32 = 0xffffff;
+/// Balken auf schwarzen Tasten sind dunkler (Anteil der Spurfarbe), wie bisher.
+const BLACK_KEY_SHADE: f64 = 0.55;
+
+/// Feste Farbe pro Spur (Index = `Song::tracks`), danach wiederholt. Gesättigte, helle Töne mit
+/// großem Farbtonabstand (Blau, Orange, Grün, Rosa, Violett, Gelb, Türkis, Braun-Orange), alle
+/// mit Kontrast ≥ 4.5 : 1 auf [`ROLL_BG`]. Blau/Orange zuerst: die häufigste Kombination
+/// (Melodie/Begleitung) ist auch bei Rot-Grün-Schwäche gut unterscheidbar.
+pub const TRACK_COLORS: [u32; 8] = [
+    0x4c9dff, 0xff9f40, 0x3fcf7f, 0xff6b8b, 0xb48cff, 0xe8cf4a, 0x2ec8d8, 0xd99a6c,
+];
+
+/// Balkenfarbe (sRGB) einer Note: Spurfarbe, auf schwarzen Tasten abgedunkelt.
+pub fn note_rgb(track: usize, black_key: bool) -> u32 {
+    let rgb = TRACK_COLORS[track % TRACK_COLORS.len()];
+    if black_key {
+        scale_rgb(rgb, BLACK_KEY_SHADE)
+    } else {
+        rgb
+    }
+}
+
+/// Schriftfarbe für einen Notennamen auf `fill`: weiß oder dunkel, je nachdem was mehr
+/// Kontrast hat.
+pub fn label_rgb(fill: u32) -> u32 {
+    if contrast(LABEL_LIGHT, fill) >= contrast(LABEL_DARK, fill) {
+        LABEL_LIGHT
+    } else {
+        LABEL_DARK
+    }
+}
+
+fn scale_rgb(rgb: u32, f: f64) -> u32 {
+    let ch = |shift: u32| ((f64::from((rgb >> shift) & 0xff) * f).round() as u32).min(255) << shift;
+    ch(16) | ch(8) | ch(0)
+}
+
+/// Relative Leuchtdichte nach WCAG 2.
+fn luminance(rgb: u32) -> f64 {
+    let channel = |shift: u32| {
+        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/// Kontrastverhältnis nach WCAG 2 (1 bis 21).
+fn contrast(a: u32, b: u32) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_builds.set(s.view_builds.get() + 1);
@@ -116,28 +176,24 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
         let height = (note.duration * pps).max(4.0);
         let width = layout.key_w(note.midi) - inset * 2.0;
         let top = layer_h - note.start * pps - height;
-        let accent = tok::accent(note.track, true);
+        let fill = note_rgb(note.track, is_black(note.midi));
         let mut bar = el()
             .size(width, height)
             .absolute(layout.key_x(note.midi) + inset, top)
             .radius((width * 0.25).min(5.0))
-            .fill(if is_black(note.midi) {
-                accent.mix(Color::srgb(0x000000), 0.35)
-            } else {
-                accent
-            });
+            .fill(Color::srgb(fill));
         if s.show_note_names && width >= NAME_MIN_W && height >= NAME_MIN_H {
             bar = bar.center().child(
                 text(NOTE_NAMES[(note.midi % 12) as usize])
                     .font(type_::LABEL)
-                    .color(Color::srgb(0xffffff)),
+                    .color(Color::srgb(label_rgb(fill))),
             );
         }
         layer = layer.child(bar);
     }
     el().key("roll")
         .size(layout.width(), roll_h)
-        .fill(Color::srgb(0x15161a))
+        .fill(Color::srgb(ROLL_BG))
         .radius(8.0)
         .clip_soft(0.0)
         .child(layer)
@@ -197,4 +253,41 @@ fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {
         board = board.child(key);
     }
     board
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_colors_stand_out_on_the_roll() {
+        for c in TRACK_COLORS {
+            assert!(
+                contrast(c, ROLL_BG) >= 4.5,
+                "{c:06x}: {}",
+                contrast(c, ROLL_BG)
+            );
+        }
+    }
+
+    #[test]
+    fn track_colors_are_distinct_and_repeat() {
+        let mut sorted = TRACK_COLORS.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), TRACK_COLORS.len());
+        assert_eq!(note_rgb(0, false), note_rgb(TRACK_COLORS.len(), false));
+        assert_ne!(note_rgb(0, false), note_rgb(1, false));
+    }
+
+    #[test]
+    fn note_names_are_readable_on_every_bar() {
+        for track in 0..TRACK_COLORS.len() {
+            for black in [false, true] {
+                let fill = note_rgb(track, black);
+                let c = contrast(label_rgb(fill), fill);
+                assert!(c >= 4.5, "track {track} black {black}: {c}");
+            }
+        }
+    }
 }
