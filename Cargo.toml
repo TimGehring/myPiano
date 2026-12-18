@@ -12,7 +12,9 @@ path = "src/main.rs"
 [dependencies]
 # Rune ist pre-release: immer eine feste rev vom dev-Branch pinnen (dev wird nie umgeschrieben).
 # Bump: neue rev aus `git ls-remote https://github.com/anomalyco/rune dev`, dann in docs/rune-notes.md notieren.
-rune = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
+# Feature `native-file-dialog`: ohne es liefert `Tx::open_files` nur einen Fehler („file dialogs need
+# Rune's native-file-dialog feature“).
+rune = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3", features = ["native-file-dialog"] }
 # Fertige Controls (Slider); gleiche rev wie rune.
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3", default-features = false }
 # MIDI-Dateien parsen; ohne Default-Feature "parallel" (zieht rayon nach sich).
