@@ -9,6 +9,8 @@
 //!   Stimme).
 //! - [`Transport`]: Sequencer + Play/Pause + Tempo, verarbeitet [`Command`]s und rendert über
 //!   einen [`Synth`]. Läuft im Audio-Callback (`audio`), ist aber selbst ohne Soundkarte testbar.
+//! - [`LoopSpan`]: Loop A–B. Der Sequencer bricht an B sample-genau auf A um, die Anker tragen
+//!   den aktiven Loop und falten ihre Extrapolation (siehe [[0008-loop-und-fortschrittsleiste]]).
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -31,6 +33,12 @@ pub trait Clock: Send + Sync {
     /// Lautstärke einer Stimme (0 = stumm, 1 = original). Nur mit Ton wirksam, ohne Ton
     /// (Wanduhr, virtuelle Uhr) gibt es nichts zu regeln.
     fn set_voice_gain(&self, _voice: usize, _gain: f32) {}
+    /// Loop A–B (oder keiner). Greift, wenn die Position vor B liegt (siehe [`LoopSpan`]).
+    fn set_loop(&self, span: Option<LoopSpan>);
+    /// Der eingestellte Loop, ob gerade aktiv oder nicht.
+    fn loop_span(&self) -> Option<LoopSpan>;
+    /// Ein Loop ist aktiv: Die Position bricht an seinem Ende um (also kein Songende).
+    fn is_looping(&self) -> bool;
 
     fn toggle(&self) {
         if self.is_playing() {
@@ -41,15 +49,65 @@ pub trait Clock: Send + Sync {
     }
 }
 
+/// Kürzester Loop (Song-Sekunden). Kürzere Bereiche gelten nicht als Loop.
+pub const MIN_LOOP_S: f64 = 0.05;
+
+/// Loop A–B in Song-Sekunden, `end > start`.
+///
+/// **Aktiv** ist ein Loop, wenn die Position beim Beginn eines Abschnitts (Play, Seek, Pause,
+/// Loop setzen) vor `end` lag; dann bricht sie an `end` auf `start` um. Wer hinter `end`
+/// springt, spielt normal weiter. Sequencer, Audio-Anker und die UI-Uhren wenden dieselbe
+/// Regel an, damit Ton und Bild zusammenbleiben.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoopSpan {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl LoopSpan {
+    /// `None`, wenn der Bereich kürzer als [`MIN_LOOP_S`] oder nicht endlich ist.
+    pub fn new(start: f64, end: f64) -> Option<LoopSpan> {
+        let start = start.max(0.0);
+        (start.is_finite() && end.is_finite() && end - start >= MIN_LOOP_S)
+            .then_some(LoopSpan { start, end })
+    }
+
+    pub fn len(&self) -> f64 {
+        self.end - self.start
+    }
+
+    /// Lineare (ungefaltete) Position → Position im Song: unverändert vor `end`, danach
+    /// periodisch in `[start, end)`.
+    pub fn fold(&self, x: f64) -> f64 {
+        if x < self.end {
+            x
+        } else {
+            self.start + (x - self.end).rem_euclid(self.len())
+        }
+    }
+
+    pub fn contains(&self, x: f64) -> bool {
+        (self.start..self.end).contains(&x)
+    }
+
+    /// Der Loop greift für einen Abschnitt, der bei `pos` beginnt.
+    pub fn engages_at(span: Option<LoopSpan>, pos: f64) -> Option<LoopSpan> {
+        span.filter(|l| pos < l.end)
+    }
+}
+
 /// Bezugspunkt: Bei Uhrzeit `at` war die Position `pos`; seitdem läuft sie mit `speed`,
 /// falls `playing`. Jede Zustandsänderung setzt einen neuen Anker, so gibt es keine Sprünge.
-/// Später auch das Format, in dem der Audio-Thread seine Position veröffentlicht.
+/// Auch das Format, in dem der Audio-Thread seine Position veröffentlicht; dort ist `pos`
+/// **linear** (ohne Loop-Umbruch gezählt), hier auf der UI-Seite schon gefaltet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClockAnchor {
     pub pos: f64,
     pub at: f64,
     pub speed: f64,
     pub playing: bool,
+    /// Aktiver Loop: Die Position wird mit [`LoopSpan::fold`] gefaltet.
+    pub looping: Option<LoopSpan>,
 }
 
 impl ClockAnchor {
@@ -58,18 +116,34 @@ impl ClockAnchor {
         at: 0.0,
         speed: 1.0,
         playing: false,
+        looping: None,
     };
 
     pub fn position(&self, now: f64) -> f64 {
-        if self.playing {
+        let linear = if self.playing {
             self.pos + (now - self.at).max(0.0) * self.speed
         } else {
             self.pos
+        };
+        self.fold(linear)
+    }
+
+    /// Lineare Position → Song-Position mit dem aktiven Loop.
+    pub fn fold(&self, linear: f64) -> f64 {
+        self.looping.map_or(linear, |l| l.fold(linear))
+    }
+
+    /// Derselbe Anker mit dem Loop `span`, aktiv nur, wenn `pos` vor dessen Ende liegt. Nach
+    /// jeder Änderung aufrufen (`pos` ist dann schon gefaltet).
+    pub fn engage(&self, span: Option<LoopSpan>) -> ClockAnchor {
+        ClockAnchor {
+            looping: LoopSpan::engages_at(span, self.pos),
+            ..*self
         }
     }
 
     /// Neuer Anker bei `now`, der an der aktuellen Position weiterläuft.
-    fn rebase(&self, now: f64) -> ClockAnchor {
+    pub fn rebase(&self, now: f64) -> ClockAnchor {
         ClockAnchor {
             pos: self.position(now),
             at: now,
@@ -110,25 +184,32 @@ impl ClockAnchor {
 /// Anker plus Zeitquelle; `WallClock` und `VirtualClock` unterscheiden sich nur in `now`.
 struct AnchoredClock<F> {
     now: F,
-    anchor: Mutex<ClockAnchor>,
+    /// Anker und eingestellter Loop.
+    anchor: Mutex<(ClockAnchor, Option<LoopSpan>)>,
 }
 
 impl<F: Fn() -> f64 + Send + Sync> AnchoredClock<F> {
     fn new(now: F) -> Self {
         AnchoredClock {
             now,
-            anchor: Mutex::new(ClockAnchor::START),
+            anchor: Mutex::new((ClockAnchor::START, None)),
         }
     }
 
-    fn anchor(&self) -> ClockAnchor {
-        *self.anchor.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, (ClockAnchor, Option<LoopSpan>)> {
+        self.anchor.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn anchor(&self) -> ClockAnchor {
+        self.state().0
+    }
+
+    /// Neuer Anker; danach entscheidet [`ClockAnchor::engage`] neu, ob der Loop greift.
     fn update(&self, f: impl FnOnce(&ClockAnchor, f64) -> ClockAnchor) {
         let now = (self.now)();
-        let mut anchor = self.anchor.lock().unwrap_or_else(|e| e.into_inner());
-        *anchor = f(&anchor, now);
+        let mut state = self.state();
+        let (anchor, span) = &mut *state;
+        *anchor = f(anchor, now).engage(*span);
     }
 }
 
@@ -153,6 +234,18 @@ impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
     }
     fn set_speed(&self, speed: f64) {
         self.update(|a, now| a.set_speed(now, speed));
+    }
+    fn set_loop(&self, span: Option<LoopSpan>) {
+        let now = (self.now)();
+        let mut state = self.state();
+        state.1 = span;
+        state.0 = state.0.rebase(now).engage(span);
+    }
+    fn loop_span(&self) -> Option<LoopSpan> {
+        self.state().1
+    }
+    fn is_looping(&self) -> bool {
+        self.anchor().looping.is_some()
     }
 }
 
@@ -202,6 +295,9 @@ macro_rules! delegate_clock {
             fn pause(&self) { self.$($field)+.pause() }
             fn seek(&self, pos_s: f64) { self.$($field)+.seek(pos_s) }
             fn set_speed(&self, speed: f64) { self.$($field)+.set_speed(speed) }
+            fn set_loop(&self, span: Option<LoopSpan>) { self.$($field)+.set_loop(span) }
+            fn loop_span(&self) -> Option<LoopSpan> { self.$($field)+.loop_span() }
+            fn is_looping(&self) -> bool { self.$($field)+.is_looping() }
         }
     };
 }
@@ -226,8 +322,8 @@ impl SwitchClock {
         self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Wechselt zu `next` und übergibt Tempo, Position und Play/Pause: Die neue Uhr macht dort
-    /// weiter, wo die alte gerade steht (die alte wird angehalten).
+    /// Wechselt zu `next` und übergibt Tempo, Loop, Position und Play/Pause: Die neue Uhr macht
+    /// dort weiter, wo die alte gerade steht (die alte wird angehalten).
     pub fn switch_to(&self, next: std::sync::Arc<dyn Clock>) {
         let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let old = inner.clone();
@@ -236,6 +332,7 @@ impl SwitchClock {
             old.pause();
         }
         next.set_speed(old.speed());
+        next.set_loop(old.loop_span());
         next.seek(old.position());
         if playing {
             next.play();
@@ -268,6 +365,15 @@ impl Clock for SwitchClock {
     }
     fn set_voice_gain(&self, voice: usize, gain: f32) {
         self.current().set_voice_gain(voice, gain)
+    }
+    fn set_loop(&self, span: Option<LoopSpan>) {
+        self.current().set_loop(span)
+    }
+    fn loop_span(&self) -> Option<LoopSpan> {
+        self.current().loop_span()
+    }
+    fn is_looping(&self) -> bool {
+        self.current().is_looping()
     }
 }
 
@@ -319,6 +425,47 @@ struct SeqEvent {
     kind: EventKind,
 }
 
+/// Regler pro Kanal: Controller 0–119, dann Pitch Bend, zuletzt Program (so kommt beim
+/// Wiederherstellen Bank Select vor Program Change).
+const SLOTS_PER_CHANNEL: usize = 122;
+const CONTROL_SLOTS: usize = 16 * SLOTS_PER_CHANNEL;
+
+/// Slot eines Reglers, `None` für Kanäle ≥ 16.
+fn control_slot(channel: u8, kind: ControlKind) -> Option<usize> {
+    let index = match kind {
+        ControlKind::Controller { controller, .. } => usize::from(controller.min(119)),
+        ControlKind::PitchBend(_) => 120,
+        ControlKind::Program(_) => 121,
+    };
+    (channel < 16).then(|| usize::from(channel) * SLOTS_PER_CHANNEL + index)
+}
+
+/// RPN/NRPN-Auswahl und Data Entry: Folgen, deren Reihenfolge zählt. Ein einzelner
+/// zurückgesetzter Wert (z. B. Data Entry 0 bei gewähltem RPN 0) verstellte den Pitch-Bend-
+/// Bereich. Diese Regler stellt der Loop nicht wieder her.
+fn is_parameter_controller(controller: u8) -> bool {
+    matches!(controller, 6 | 38 | 96..=101)
+}
+
+/// Grundwert eines Reglers (wie nach `Reset`), wenn er vor A nie gesetzt wurde.
+fn control_default(slot: usize) -> Option<ControlKind> {
+    match slot % SLOTS_PER_CHANNEL {
+        121 => Some(ControlKind::Program(0)),
+        120 => Some(ControlKind::PitchBend(8192)),
+        c => {
+            let controller = c as u8;
+            let value = match controller {
+                7 => 100,
+                10 => 64,
+                11 => 127,
+                c if is_parameter_controller(c) => return None,
+                _ => 0,
+            };
+            Some(ControlKind::Controller { controller, value })
+        }
+    }
+}
+
 /// Spielt einen Song als MIDI-Events ab, in Song-Sekunden (das Tempo kennt er nicht).
 ///
 /// Echtzeitsicher: Alles wird in [`Sequencer::new`] vorab angelegt, `advance`, `seek` und
@@ -337,7 +484,20 @@ pub struct Sequencer {
     gains: Vec<f32>,
     /// Nächstes Event in `events`.
     cursor: usize,
+    /// Position; bei aktivem Loop kann sie zwischen zwei `advance` genau auf B stehen (der
+    /// Umbruch kommt dann am Anfang des nächsten, siehe [`Self::advance`]).
     pos: f64,
+    /// Eingestellter Loop.
+    loop_span: Option<LoopSpan>,
+    /// Der Loop greift im laufenden Abschnitt (siehe [`LoopSpan`]).
+    engaged: bool,
+    /// Regler-Werte, die beim Umbruch den Stand bei A herstellen (vorab angelegt, Kapazität
+    /// [`CONTROL_SLOTS`]).
+    restore: Vec<(u8, ControlKind)>,
+    /// Arbeitsspeicher für [`Self::set_loop`]: letzter Wert vor A pro Slot, Slot in [A, B)
+    /// geändert.
+    slot_before: Vec<Option<ControlKind>>,
+    slot_touched: Vec<bool>,
 }
 
 impl Sequencer {
@@ -400,17 +560,65 @@ impl Sequencer {
             max_duration,
             cursor: 0,
             pos: 0.0,
+            loop_span: None,
+            engaged: false,
+            restore: Vec::with_capacity(CONTROL_SLOTS),
+            slot_before: vec![None; CONTROL_SLOTS],
+            slot_touched: vec![false; CONTROL_SLOTS],
         }
     }
 
-    /// Aktuelle Position in Song-Sekunden.
+    /// Aktuelle Position in Song-Sekunden (steht sie genau auf B eines aktiven Loops, ist das
+    /// schon A).
     pub fn position(&self) -> f64 {
+        match self.engaged_loop() {
+            Some(l) => l.fold(self.pos),
+            None => self.pos,
+        }
+    }
+
+    /// Position ohne Falten: Bei aktivem Loop kann sie auf oder (nach einem Loop-Wechsel)
+    /// hinter B liegen; der Umbruch kommt mit dem nächsten `advance`.
+    pub fn unfolded_position(&self) -> f64 {
         self.pos
     }
 
+    /// Der Loop, wenn er im laufenden Abschnitt greift.
+    pub fn engaged_loop(&self) -> Option<LoopSpan> {
+        self.loop_span.filter(|_| self.engaged)
+    }
+
     /// Geht `song_dt` Song-Sekunden weiter und gibt alle Events in `[pos, pos + song_dt)` aus.
+    /// Mit aktivem Loop: Events bis B, dann der Umbruch ([`Self::wrap`]), dann weiter ab A.
+    /// Endet der Schritt genau auf B, kommt der Umbruch erst am Anfang des nächsten Aufrufs:
+    /// Der `Transport` sendet Events am Anfang eines Render-Blocks, so fällt der Umbruch auf
+    /// das Sample, an dem B erreicht ist.
     pub fn advance(&mut self, song_dt: f64, out: &mut impl FnMut(MidiEvent)) {
-        let end = self.pos + song_dt.max(0.0);
+        let mut remaining = song_dt.max(0.0);
+        loop {
+            let Some(l) = self.engaged_loop() else {
+                let end = self.pos + remaining;
+                self.emit_until(end, out);
+                self.pos = end;
+                return;
+            };
+            if self.pos >= l.end {
+                remaining += self.pos - l.end;
+                self.wrap(l, out);
+            }
+            let end = self.pos + remaining;
+            if end <= l.end {
+                self.emit_until(end, out);
+                self.pos = end;
+                return;
+            }
+            self.emit_until(l.end, out);
+            remaining = end - l.end;
+            self.pos = l.end;
+        }
+    }
+
+    fn emit_until(&mut self, end: f64, out: &mut impl FnMut(MidiEvent)) {
         while let Some(&event) = self.events.get(self.cursor) {
             if event.time >= end {
                 break;
@@ -418,7 +626,81 @@ impl Sequencer {
             self.cursor += 1;
             self.emit(event.kind, out);
         }
-        self.pos = end;
+    }
+
+    /// Umbruch an B: klingende Noten mit NoteOff loslassen (kein `Reset`, damit sie
+    /// ausklingen), Regler auf den Stand bei A, gehaltene Noten bei A neu anschlagen. Was genau
+    /// auf A beginnt, kommt regulär über den Cursor.
+    fn wrap(&mut self, l: LoopSpan, out: &mut impl FnMut(MidiEvent)) {
+        self.release_all(out);
+        for &(channel, kind) in &self.restore {
+            out(MidiEvent::Control { channel, kind });
+        }
+        self.strike_held(l.start, out);
+        self.cursor = self.events.partition_point(|e| e.time < l.start);
+        self.pos = l.start;
+    }
+
+    /// Schlägt an, was an `pos` klingt (Start vor `pos`, Ende danach).
+    fn strike_held(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
+        let upto = self.notes.partition_point(|n| n.start < pos);
+        let from = self.notes[..upto].partition_point(|n| n.start < pos - self.max_duration);
+        for i in from..upto {
+            if self.notes[i].end > pos {
+                self.note_on(i, out);
+            }
+        }
+    }
+
+    /// Loop setzen (`None` = keiner). Greift, wenn `shown` vor B liegt: die Position, die die
+    /// UI gerade zeigt. Der Sequencer ist dem Gehörten um Latenz + Puffer voraus und kann B
+    /// schon hinter sich haben; dann bricht er beim nächsten `advance` sofort um. Steht ein
+    /// Umbruch des alten Loops an (Position genau auf B), kommt er vorher. Bereitet die
+    /// Regler-Wiederherstellung vor: Für jeden Regler, der in [A, B) geändert wird, der Wert
+    /// vor A, sonst der Grundwert. Echtzeitsicher: nur vorab angelegte Puffer.
+    pub fn set_loop(
+        &mut self,
+        span: Option<LoopSpan>,
+        shown: f64,
+        out: &mut impl FnMut(MidiEvent),
+    ) {
+        if let Some(l) = self.engaged_loop()
+            && self.pos >= l.end
+        {
+            let over = self.pos - l.end;
+            self.wrap(l, out);
+            self.emit_until(self.pos + over, out);
+            self.pos += over;
+        }
+        self.loop_span = span;
+        self.engaged = LoopSpan::engages_at(span, shown.min(self.pos)).is_some();
+        self.restore.clear();
+        let Some(l) = span else {
+            return;
+        };
+        self.slot_before.fill(None);
+        self.slot_touched.fill(false);
+        for &(time, channel, kind) in &self.controls {
+            if time >= l.end {
+                break;
+            }
+            if let Some(slot) = control_slot(channel, kind) {
+                if time < l.start {
+                    self.slot_before[slot] = Some(kind);
+                } else {
+                    self.slot_touched[slot] = true;
+                }
+            }
+        }
+        for (slot, &touched) in self.slot_touched.iter().enumerate() {
+            let index = slot % SLOTS_PER_CHANNEL;
+            if !touched || (index < 120 && is_parameter_controller(index as u8)) {
+                continue;
+            }
+            if let Some(kind) = self.slot_before[slot].or_else(|| control_default(slot)) {
+                self.restore.push(((slot / SLOTS_PER_CHANNEL) as u8, kind));
+            }
+        }
     }
 
     /// Springt nach `pos`: [`MidiEvent::Reset`], dann Instrumente und Regler wie an `pos`,
@@ -434,15 +716,10 @@ impl Sequencer {
             }
             out(MidiEvent::Control { channel, kind });
         }
-        let upto = self.notes.partition_point(|n| n.start < pos);
-        let from = self.notes[..upto].partition_point(|n| n.start < pos - self.max_duration);
-        for i in from..upto {
-            if self.notes[i].end > pos {
-                self.note_on(i, out);
-            }
-        }
+        self.strike_held(pos, out);
         self.cursor = self.events.partition_point(|e| e.time < pos);
         self.pos = pos;
+        self.engaged = LoopSpan::engages_at(self.loop_span, pos).is_some();
     }
 
     /// Setzt die Position, ohne Events zu senden. Nur gültig, wenn nichts klingt (nach
@@ -456,6 +733,7 @@ impl Sequencer {
         let pos = pos.max(0.0);
         self.cursor = self.events.partition_point(|e| e.time < pos);
         self.pos = pos;
+        self.engaged = LoopSpan::engages_at(self.loop_span, pos).is_some();
     }
 
     /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause.
@@ -541,6 +819,12 @@ pub enum Command {
     Seek(f64),
     /// Übe-Tempo, 1.0 = Original.
     SetSpeed(f64),
+    /// Loop A–B oder keiner, und die Position, die die UI dabei zeigt (entscheidet, ob er
+    /// greift), siehe [`Sequencer::set_loop`]. Ändert den Anker (neuer Abschnitt).
+    SetLoop {
+        span: Option<LoopSpan>,
+        shown: f64,
+    },
     /// Lautstärke einer Stimme (0 = stumm), siehe [`Sequencer::set_voice_gain`]. Ändert den
     /// Anker nicht.
     SetVoiceGain {
@@ -563,10 +847,18 @@ pub const EVENT_BLOCK: usize = 64;
 /// Sequencer + Play/Pause + Tempo. Die Song-Position wächst nur mit gerenderten Samples:
 /// `song_dt = frames / sample_rate × speed`. Das Tempo ändert also nur, wie schnell der
 /// Sequencer läuft; die Tonhöhe bleibt, weil der Synth die Noten neu spielt.
+///
+/// Neben der Sequencer-Position zählt er eine **lineare** Position: ab jedem Play, Seek, Pause
+/// oder Loop-Wechsel gleich der Sequencer-Position, danach ohne Loop-Umbruch weitergezählt. Der
+/// Audio-Thread veröffentlicht sie im Anker; gefaltet mit dem aktiven Loop ergibt sie die
+/// Sequencer-Position, und die Extrapolation der Anzeige bleibt über den Umbruch stetig.
 pub struct Transport {
     seq: Sequencer,
     playing: bool,
     speed: f64,
+    linear: f64,
+    /// Lineare Position des letzten Play/Seek: Davor hat der Ton nicht begonnen.
+    floor: f64,
 }
 
 impl Transport {
@@ -575,11 +867,26 @@ impl Transport {
             seq,
             playing: false,
             speed: 1.0,
+            linear: 0.0,
+            floor: 0.0,
         }
     }
 
+    #[cfg(test)]
     pub fn position(&self) -> f64 {
         self.seq.position()
+    }
+    /// Lineare Position (siehe oben).
+    pub fn linear(&self) -> f64 {
+        self.linear
+    }
+    /// Lineare Position des letzten Play/Seek.
+    pub fn floor(&self) -> f64 {
+        self.floor
+    }
+    /// Der Loop, wenn er gerade greift.
+    pub fn engaged_loop(&self) -> Option<LoopSpan> {
+        self.seq.engaged_loop()
     }
     pub fn is_playing(&self) -> bool {
         self.playing
@@ -600,11 +907,13 @@ impl Transport {
                 let pos = self.seq.position();
                 self.seq.seek(pos, out);
                 self.playing = true;
+                self.restart_linear();
             }
             Command::Pause(pos) if self.playing => {
                 self.seq.release_all(out);
                 self.seq.set_position(pos);
                 self.playing = false;
+                self.restart_linear();
             }
             Command::Play | Command::Pause(_) => {}
             Command::Seek(pos) => {
@@ -613,6 +922,16 @@ impl Transport {
                     // Pausiert soll nichts klingen; der Zustand (Instrumente) ist aber gesetzt.
                     self.seq.release_all(out);
                 }
+                self.restart_linear();
+            }
+            Command::SetLoop { span, shown } => {
+                self.seq.set_loop(span, shown, out);
+                // Neuer Abschnitt: linear = Sequencer-Position, ungefaltet (liegt sie schon
+                // hinter B, faltet die Anzeige erst, wenn das Gehörte B erreicht), `floor` um
+                // dieselbe Differenz mit (er begrenzt nur die Extrapolation nach Play/Seek).
+                let pos = self.seq.unfolded_position();
+                self.floor -= self.linear - pos;
+                self.linear = pos;
             }
             Command::SetSpeed(speed) => {
                 if speed.is_finite() {
@@ -623,8 +942,14 @@ impl Transport {
         }
     }
 
+    fn restart_linear(&mut self) {
+        self.linear = self.seq.position();
+        self.floor = self.linear;
+    }
+
     /// Rendert `left.len()` Frames (in Häppchen zu [`EVENT_BLOCK`]) und rückt die Position
-    /// entsprechend vor. Pausiert klingt nur nach, was noch ausschwingt.
+    /// entsprechend vor. Pausiert klingt nur nach, was noch ausschwingt. Mit aktivem Loop endet
+    /// ein Häppchen spätestens an B, damit der Umbruch auf das Sample genau kommt.
     pub fn render(
         &mut self,
         sample_rate: f64,
@@ -634,10 +959,20 @@ impl Transport {
     ) {
         let mut done = 0;
         while done < left.len() {
-            let n = EVENT_BLOCK.min(left.len() - done);
+            let mut n = EVENT_BLOCK.min(left.len() - done);
             if self.playing {
-                let song_dt = n as f64 / sample_rate * self.speed;
+                let step = self.speed / sample_rate;
+                if let Some(l) = self.seq.engaged_loop() {
+                    // Ganze Samples bis B (mindestens 1: liegt B näher als ein Sample, bricht
+                    // dieses Häppchen um, weniger als ein Sample zu früh).
+                    let to_end = ((l.end - self.seq.pos) / step).floor();
+                    if to_end < n as f64 {
+                        n = (to_end as usize).max(1);
+                    }
+                }
+                let song_dt = n as f64 * step;
                 self.seq.advance(song_dt, &mut |e| synth.midi(e));
+                self.linear += song_dt;
             }
             synth.render(&mut left[done..done + n], &mut right[done..done + n]);
             done += n;
@@ -1139,6 +1474,326 @@ mod tests {
         render_seconds(&mut t, &mut synth, 0.5);
         assert!(note_on_times(&synth).is_empty(), "Stimme 0 ist stumm");
         assert_eq!(t.sequencer().voice_gain(0), Some(0.0));
+    }
+
+    // ─────────── Loop ───────────
+
+    fn span(start: f64, end: f64) -> Option<LoopSpan> {
+        LoopSpan::new(start, end)
+    }
+    fn cc(channel: u8, controller: u8, value: u8) -> MidiEvent {
+        MidiEvent::Control {
+            channel,
+            kind: ControlKind::Controller { controller, value },
+        }
+    }
+    fn set_loop(seq: &mut Sequencer, l: Option<LoopSpan>) -> Vec<MidiEvent> {
+        let mut v = Vec::new();
+        let shown = seq.position();
+        seq.set_loop(l, shown, &mut |e| v.push(e));
+        v
+    }
+
+    /// Loop 1–2 s: C3 hält über den ganzen Loop, E4 (1,5–2,5) klingt an B noch, das Pedal geht
+    /// im Loop runter, das Instrument wechselt im Loop.
+    fn loop_song() -> Sequencer {
+        Sequencer::new(&song(
+            &[
+                (48, 0.0, 3.0, 0, 0),
+                (60, 1.0, 0.5, 0, 0),
+                (64, 1.5, 1.0, 0, 0),
+                (67, 2.5, 0.5, 0, 0),
+            ],
+            &[
+                (0.0, 0, ControlKind::Program(0)),
+                (
+                    1.2,
+                    0,
+                    ControlKind::Controller {
+                        controller: 64,
+                        value: 127,
+                    },
+                ),
+                (1.6, 0, ControlKind::Program(5)),
+            ],
+        ))
+    }
+
+    #[test]
+    fn loop_span_folds_linear_positions() {
+        let l = span(1.0, 3.0).unwrap();
+        assert_eq!(l.fold(0.5), 0.5, "vor dem Loop unverändert");
+        assert_eq!(l.fold(2.5), 2.5);
+        assert_eq!(l.fold(3.0), 1.0);
+        assert_eq!(l.fold(3.5), 1.5);
+        assert_eq!(l.fold(7.25), 1.25, "mehrere Durchläufe");
+        assert_eq!(span(1.0, 1.01), None, "zu kurz");
+        assert_eq!(span(1.0, f64::NAN), None);
+    }
+
+    /// An B: klingende Noten mit NoteOff los (kein Reset), Regler auf den Stand bei A, die
+    /// über A gehaltene Note neu anschlagen; die Note genau auf A kommt regulär.
+    #[test]
+    fn loop_wraps_cleanly_at_b() {
+        let mut s = loop_song();
+        assert_eq!(set_loop(&mut s, span(1.0, 2.0)), []);
+        advance(&mut s, 1.75); // bis 1,75: C3, C4 (vorbei), E4 klingen, Pedal unten, Programm 5
+        let events = advance(&mut s, 0.5); // über B = 2,0 bis 2,25 ≙ 1,25
+        assert_eq!(
+            events,
+            [
+                off(0, 48),
+                off(0, 64),
+                cc(0, 64, 0),  // Pedal hoch: vor A nie gesetzt → Grundwert
+                program(0, 0), // Programm wie vor A
+                on(0, 48, 100),
+                on(0, 60, 100), // genau auf A
+                cc(0, 64, 127), // 1,2: Pedal im zweiten Durchlauf
+            ]
+        );
+        assert!(!events.contains(&MidiEvent::Reset));
+        assert!((s.position() - 1.25).abs() < 1e-9);
+        // Weiter wie im ersten Durchlauf: C4 aus, E4, Programm.
+        assert_eq!(
+            advance(&mut s, 0.5),
+            [off(0, 60), on(0, 64, 100), program(0, 5)]
+        );
+    }
+
+    #[test]
+    fn many_small_steps_wrap_like_one_big_step() {
+        let mut big = loop_song();
+        let mut small = loop_song();
+        set_loop(&mut big, span(1.0, 2.0));
+        set_loop(&mut small, span(1.0, 2.0));
+        let all = advance(&mut big, 5.5);
+        let mut pieces = Vec::new();
+        for _ in 0..5500 {
+            pieces.extend(advance(&mut small, 0.001));
+        }
+        assert_eq!(pieces, all);
+        assert!((big.position() - 1.5).abs() < 1e-9, "{}", big.position());
+        assert!(
+            (small.position() - 1.5).abs() < 1e-6,
+            "{}",
+            small.position()
+        );
+        let wraps = all.iter().filter(|e| **e == off(0, 48)).count();
+        assert_eq!(wraps, 4, "1→2 viermal umgebrochen");
+    }
+
+    /// Ein Schritt, der genau auf B endet, bricht erst am Anfang des nächsten um (dann, wenn
+    /// das Sample bei B gerendert wird). Die Position gilt aber schon als A.
+    #[test]
+    fn a_step_ending_exactly_on_b_wraps_with_the_next_step() {
+        let mut s = loop_song();
+        set_loop(&mut s, span(1.0, 2.0));
+        advance(&mut s, 1.0);
+        let at_b = advance(&mut s, 1.0);
+        assert!(!at_b.contains(&off(0, 48)), "{at_b:?}");
+        assert_eq!(s.position(), 1.0);
+        let next = advance(&mut s, 0.01);
+        assert_eq!(next[0], off(0, 48));
+        assert!(next.contains(&on(0, 60, 100)));
+    }
+
+    /// RPN/Data Entry bleiben unberührt: Data Entry 0 bei gewähltem RPN 0 stellte sonst den
+    /// Pitch-Bend-Bereich auf 0.
+    #[test]
+    fn parameter_controllers_are_not_restored() {
+        let kind = |controller, value| ControlKind::Controller { controller, value };
+        let mut s = Sequencer::new(&song(
+            &[(60, 0.0, 0.1, 0, 0)],
+            &[
+                (1.1, 0, kind(101, 0)),
+                (1.1, 0, kind(100, 0)),
+                (1.1, 0, kind(6, 12)),
+                (1.2, 0, kind(7, 80)),
+                (1.3, 0, ControlKind::PitchBend(9000)),
+            ],
+        ));
+        set_loop(&mut s, span(1.0, 2.0));
+        advance(&mut s, 1.5);
+        let events = advance(&mut s, 0.6);
+        let restored: Vec<_> = events
+            .iter()
+            .take_while(|e| !matches!(e, MidiEvent::NoteOn { .. }))
+            .copied()
+            .collect();
+        assert_eq!(
+            &restored[..2],
+            [
+                cc(0, 7, 100),
+                MidiEvent::Control {
+                    channel: 0,
+                    kind: ControlKind::PitchBend(8192)
+                }
+            ]
+        );
+    }
+
+    /// Hinter B gesprungen: kein Loop, normal weiter. Wieder davor: Loop greift.
+    #[test]
+    fn loop_engages_only_before_b() {
+        let mut s = loop_song();
+        set_loop(&mut s, span(1.0, 2.0));
+        seek(&mut s, 2.2);
+        assert_eq!(s.engaged_loop(), None);
+        advance(&mut s, 1.0);
+        assert!((s.position() - 3.2).abs() < 1e-9);
+        seek(&mut s, 0.5);
+        assert!(
+            s.engaged_loop().is_some(),
+            "vor A: läuft in den Loop hinein"
+        );
+        advance(&mut s, 2.0);
+        assert!((s.position() - 1.5).abs() < 1e-9);
+        set_loop(&mut s, None);
+        advance(&mut s, 1.0);
+        assert!((s.position() - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn changing_the_loop_on_b_wraps_first() {
+        let mut s = loop_song();
+        set_loop(&mut s, span(1.0, 2.0));
+        advance(&mut s, 2.0); // steht genau auf B, Umbruch steht aus
+        let events = set_loop(&mut s, span(0.5, 3.0));
+        assert_eq!(events[0], off(0, 48), "{events:?}");
+        assert_eq!(s.position(), 1.0);
+        assert_eq!(s.engaged_loop(), span(0.5, 3.0));
+    }
+
+    fn loop_transport(speed: f64, l: Option<LoopSpan>) -> (Transport, FakeSynth) {
+        let mut t = Transport::new(Sequencer::new(&song(
+            &[(48, 0.0, 3.0, 0, 0), (60, 0.5, 0.25, 0, 0)],
+            &[],
+        )));
+        let mut synth = FakeSynth::default();
+        t.apply(Command::SetSpeed(speed), &mut synth);
+        t.apply(
+            Command::SetLoop {
+                span: l,
+                shown: 0.0,
+            },
+            &mut synth,
+        );
+        t.apply(Command::Play, &mut synth);
+        (t, synth)
+    }
+
+    /// Bei 25 % dauert der Loop 0,5–1,0 s im Song 2 s Audio. Der Umbruch fällt genau auf das
+    /// Sample, an dem B erreicht ist (4 s, 6 s, 8 s), nicht auf den Anfang eines 64er-Blocks.
+    #[test]
+    fn loop_wrap_is_sample_exact_at_25_percent() {
+        let (mut t, mut synth) = loop_transport(0.25, span(0.5, 1.0));
+        render_seconds(&mut t, &mut synth, 9.0);
+        let restarts: Vec<usize> = synth
+            .log
+            .iter()
+            .filter(|(_, e)| *e == on(0, 60, 100))
+            .map(|&(at, _)| at)
+            .collect();
+        // Erster Anschlag regulär am Anfang seines 64er-Blocks (2 s = 96 000 liegt im Block ab
+        // 95 936), danach genau auf B.
+        assert_eq!(restarts, [95_936, 192_000, 288_000, 384_000]);
+        let held: Vec<usize> = synth
+            .log
+            .iter()
+            .filter(|(_, e)| *e == on(0, 48, 100))
+            .map(|&(at, _)| at)
+            .collect();
+        assert_eq!(held, [0, 192_000, 288_000, 384_000], "C3 neu bei A");
+        // Linear zählt weiter, gefaltet ist es die Sequencer-Position.
+        assert!((t.linear() - 2.25).abs() < 1e-9, "{}", t.linear());
+        let folded = t.engaged_loop().unwrap().fold(t.linear());
+        assert!((folded - t.position()).abs() < 1e-9);
+        assert!((t.position() - 0.75).abs() < 1e-9, "{}", t.position());
+    }
+
+    /// Der Umbruch kommt auch ohne Zweierpotenzen auf das Sample genau (Gleitkomma-Rest).
+    #[test]
+    fn loop_wrap_is_sample_exact_with_odd_numbers() {
+        let (mut t, mut synth) = loop_transport(0.7, span(0.5, 0.9137));
+        render_seconds(&mut t, &mut synth, 3.0);
+        let len_samples = (0.9137 - 0.5) / 0.7 * SR;
+        let first_b = 0.9137 / 0.7 * SR;
+        let restarts: Vec<f64> = synth
+            .log
+            .iter()
+            .filter(|(_, e)| *e == on(0, 48, 100))
+            .skip(1)
+            .map(|&(at, _)| at as f64)
+            .collect();
+        assert!(restarts.len() >= 3, "{restarts:?}");
+        for (k, &at) in restarts.iter().enumerate() {
+            let exact = first_b + k as f64 * len_samples;
+            assert!(
+                (at - exact.ceil()).abs() <= 1.0,
+                "Umbruch {k}: {at} statt {exact}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_loop_rebases_linear_and_floor() {
+        let (mut t, mut synth) = loop_transport(1.0, span(0.5, 1.0));
+        render_seconds(&mut t, &mut synth, 1.75); // 0 → 1,0 → 0,5 → 1,0 → 0,5…: bei 0,75
+        assert!((t.linear() - 1.75).abs() < 1e-9);
+        assert_eq!(t.floor(), 0.0);
+        t.apply(
+            Command::SetLoop {
+                span: None,
+                shown: 0.75,
+            },
+            &mut synth,
+        );
+        assert!((t.linear() - 0.75).abs() < 1e-9);
+        assert!((t.floor() + 1.0).abs() < 1e-9, "um dieselbe Differenz");
+        assert_eq!(t.engaged_loop(), None);
+    }
+
+    // ─────────── Uhren mit Loop ───────────
+
+    #[test]
+    fn clock_folds_at_the_loop_end() {
+        let c = VirtualClock::new();
+        c.set_loop(span(1.0, 2.0));
+        c.play();
+        c.set_time(1.5);
+        assert_eq!(c.position(), 1.5);
+        assert!(c.is_looping());
+        c.set_time(2.0);
+        assert_eq!(c.position(), 1.0);
+        c.set_time(4.75);
+        assert_eq!(c.position(), 1.75);
+        c.set_speed(0.25); // Neuer Anker an der gefalteten Position, Loop bleibt.
+        c.set_time(5.75);
+        assert_eq!(c.position(), 1.0);
+        c.seek(2.5);
+        assert!(!c.is_looping(), "hinter B: kein Loop");
+        c.set_time(9.75);
+        assert_eq!(c.position(), 3.5);
+        c.seek(0.0);
+        assert!(c.is_looping());
+        c.set_loop(None);
+        assert!(!c.is_looping());
+        assert_eq!(c.loop_span(), None);
+    }
+
+    #[test]
+    fn switch_clock_hands_over_the_loop() {
+        let first = std::sync::Arc::new(VirtualClock::new());
+        let second = std::sync::Arc::new(VirtualClock::new());
+        let clock = SwitchClock::new(first.clone());
+        clock.set_loop(span(1.0, 2.0));
+        clock.play();
+        first.set_time(2.5);
+        assert_eq!(clock.position(), 1.5);
+        clock.switch_to(second.clone());
+        assert_eq!(second.loop_span(), span(1.0, 2.0));
+        second.set_time(0.75);
+        assert_eq!(clock.position(), 1.25, "weiter im Loop");
     }
 
     #[test]

@@ -29,7 +29,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 
-use crate::playback::{Clock, ClockAnchor, Command, MidiEvent, Sequencer, Synth, Transport};
+use crate::playback::{
+    Clock, ClockAnchor, Command, LoopSpan, MidiEvent, Sequencer, Synth, Transport,
+};
 use crate::song::{ControlKind, Song};
 
 /// Platz für Befehle, die der Audio-Thread noch nicht abgeholt hat. Er holt bei jedem Puffer
@@ -41,7 +43,8 @@ const MAX_FRAMES: usize = 4096;
 /// Was der Audio-Thread nach jedem Puffer veröffentlicht.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Published {
-    /// Song-Position des ersten Samples dieses Puffers, `at` = wann es zu hören ist.
+    /// Song-Position des ersten Samples dieses Puffers, `at` = wann es zu hören ist. `pos` ist
+    /// **linear** (ohne Loop-Umbruch gezählt), `looping` der aktive Loop zum Falten.
     pub anchor: ClockAnchor,
     /// Laufende Nummer des letzten verarbeiteten Befehls.
     pub applied: u64,
@@ -50,8 +53,8 @@ pub struct Published {
     pub latency_s: f64,
     /// Anzahl der Callbacks bisher (0 = Stream läuft noch nicht).
     pub callbacks: u64,
-    /// Position des letzten Play/Seek. Davor hat der Ton nicht begonnen, also geht auch die
-    /// extrapolierte Position nie darunter (siehe [`Published::position`]).
+    /// Lineare Position des letzten Play/Seek. Davor hat der Ton nicht begonnen, also geht auch
+    /// die extrapolierte Position nie darunter (siehe [`Published::position`]).
     pub floor: f64,
 }
 
@@ -63,13 +66,18 @@ impl Published {
     /// 14 ms gegenüber 11,6 ms). Mit Klemme stünde die Position bis zum nächsten Puffer still,
     /// die Roll ruckelte im Puffertakt. `now < at` heißt einfach: gerade ist ein früheres
     /// Sample zu hören. Nur direkt nach Play/Seek gibt es kein früheres, daher `floor`.
+    ///
+    /// Gefaltet wird erst danach: Linear ist die Extrapolation über einen Loop-Umbruch hinweg
+    /// stetig, vorwärts (über B hinaus → ab A) wie rückwärts (kurz nach dem Umbruch ist noch
+    /// das Ende vor B zu hören).
     pub fn position(&self, now: f64) -> f64 {
         let a = &self.anchor;
-        if a.playing {
+        let linear = if a.playing {
             (a.pos + (now - a.at) * a.speed).max(self.floor)
         } else {
             a.pos
-        }
+        };
+        a.fold(linear)
     }
 }
 
@@ -100,7 +108,6 @@ pub struct Engine<S> {
     channels: usize,
     applied: u64,
     callbacks: u64,
-    floor: f64,
 }
 
 impl<S: Synth> Engine<S> {
@@ -123,7 +130,6 @@ impl<S: Synth> Engine<S> {
             channels: channels.max(1),
             applied: 0,
             callbacks: 0,
-            floor: 0.0,
         }
     }
 
@@ -133,16 +139,15 @@ impl<S: Synth> Engine<S> {
         while let Ok((seq, command)) = self.commands.pop() {
             self.transport.apply(command, &mut self.synth);
             self.applied = seq;
-            if matches!(command, Command::Play | Command::Seek(_)) {
-                self.floor = self.transport.position();
-            }
         }
         let anchor = ClockAnchor {
-            pos: self.transport.position(),
+            pos: self.transport.linear(),
             at: playback_s,
             speed: self.transport.speed(),
             playing: self.transport.is_playing(),
+            looping: self.transport.engaged_loop(),
         };
+        let floor = self.transport.floor();
         let frames = data.len() / self.channels;
         for chunk in data.chunks_mut(MAX_FRAMES * self.channels) {
             let n = chunk.len() / self.channels;
@@ -168,7 +173,7 @@ impl<S: Synth> Engine<S> {
             buffer_frames: frames as u32,
             latency_s,
             callbacks: self.callbacks,
-            floor: self.floor,
+            floor,
         });
     }
 }
@@ -216,6 +221,8 @@ struct ClockSide {
     /// z. B. der Play-Button direkt nach dem Klick noch den alten Zustand (der Audio-Thread
     /// antwortet erst mit dem nächsten Puffer).
     predicted: ClockAnchor,
+    /// Eingestellter Loop (für die Vorhersage: greift er nach einem Befehl?).
+    loop_span: Option<LoopSpan>,
 }
 
 impl ClockSide {
@@ -261,6 +268,7 @@ impl AudioClock {
                 published,
                 sent: 0,
                 predicted: ClockAnchor::START,
+                loop_span: None,
             }),
         }
     }
@@ -274,7 +282,8 @@ impl AudioClock {
     }
 
     /// Schickt einen Befehl. `make` bekommt den Anker an der **gerade sichtbaren** Position
-    /// (Zeit `now`) und liefert Befehl und vorhergesagten Anker; so springt nichts.
+    /// (Zeit `now`, schon gefaltet) und liefert Befehl und vorhergesagten Anker; so springt
+    /// nichts. Ob der Loop danach greift, entscheidet [`ClockAnchor::engage`].
     fn send(&self, make: impl FnOnce(&ClockAnchor, f64) -> (Command, ClockAnchor)) {
         let now = (self.now)();
         let mut side = self.side();
@@ -287,8 +296,11 @@ impl AudioClock {
         let seq = side.sent + 1;
         match side.commands.push((seq, command)) {
             Ok(()) => {
+                if let Command::SetLoop { span, .. } = command {
+                    side.loop_span = span;
+                }
                 side.sent += 1;
-                side.predicted = predicted;
+                side.predicted = predicted.engage(side.loop_span);
             }
             // Nur möglich, wenn der Audio-Thread steht (Gerät weg). Dann bleibt alles stehen.
             Err(_) => {
@@ -326,6 +338,18 @@ impl Clock for AudioClock {
     }
     fn set_speed(&self, speed: f64) {
         self.send(|a, now| (Command::SetSpeed(speed), a.set_speed(now, speed)));
+    }
+    fn set_loop(&self, span: Option<LoopSpan>) {
+        self.send(|a, now| {
+            let shown = a.pos;
+            (Command::SetLoop { span, shown }, a.rebase(now))
+        });
+    }
+    fn loop_span(&self) -> Option<LoopSpan> {
+        self.side().loop_span
+    }
+    fn is_looping(&self) -> bool {
+        self.anchor().looping.is_some()
     }
     /// Ändert den Anker nicht und zählt deshalb nicht als offener Befehl: Er geht mit der
     /// Nummer des letzten Befehls hinaus, die Bestätigung (`applied ≥ sent`) bleibt gültig, und
@@ -749,6 +773,94 @@ mod tests {
         );
     }
 
+    /// Die Anzeige mit Loop: In jedem Moment genau die Stelle, die gerade zu hören ist,
+    /// gefaltet; nie hinter B, und zwischen zwei Abfragen nur vorwärts (außer genau beim
+    /// Umbruch, dann um eine Loop-Länge zurück). Latenz länger als ein Puffer, also wird auch
+    /// rückwärts über den Umbruch extrapoliert. Mit Originaltempo und 25 %.
+    #[test]
+    fn display_extrapolates_across_the_loop_end() {
+        for speed in [1.0, 0.25] {
+            let (mut engine, clock, now) = setup(2);
+            let mut data = vec![0.0; 480 * 2]; // 10 ms pro Puffer
+            let latency = 0.025;
+            let l = LoopSpan::new(0.5, 0.75).unwrap();
+            clock.set_speed(speed);
+            clock.set_loop(Some(l));
+            clock.play();
+            let mut last: Option<f64> = None;
+            let mut wraps = 0;
+            for k in 0..1200 {
+                let t = 1.0 + 0.010 * f64::from(k);
+                set_now(&now, t);
+                engine.process(&mut data, t + latency, latency);
+                for j in 0..10 {
+                    let at = t + 0.001 * f64::from(j);
+                    set_now(&now, at);
+                    let pos = clock.position();
+                    let heard = l.fold(((at - 1.0 - latency) * speed).max(0.0));
+                    // Genau auf B darf Rundung A oder knapp vor B ergeben (gleiche Stelle).
+                    let diff = (pos - heard).abs();
+                    assert!(
+                        diff < 1e-6 || (l.len() - diff).abs() < 1e-6,
+                        "Tempo {speed}, k {k} j {j}: {pos} statt {heard}"
+                    );
+                    assert!(pos < l.end, "hinter B: {pos}");
+                    if let Some(prev) = last
+                        && pos < prev
+                    {
+                        wraps += 1;
+                        let back = prev - pos;
+                        assert!(
+                            (back - l.len()).abs() < 0.002,
+                            "Sprung {prev} → {pos} ist kein Umbruch"
+                        );
+                    }
+                    last = Some(pos);
+                }
+            }
+            // 12 s Wiedergabe: Originaltempo 11,9 s Song ≙ 45 Umbrüche, 25 %: 2,9 s ≙ 9.
+            let expected = ((12.0 - latency) * speed - 0.75) / 0.25;
+            assert_eq!(wraps, expected.floor() as usize + 1, "Tempo {speed}");
+            // Der Sequencer steht da, wo die (gefaltete) Anzeige in Latenz + Puffer sein wird.
+            assert!(clock.is_looping());
+            assert!(l.contains(engine.transport.position()));
+        }
+    }
+
+    /// Loop setzen während der Wiedergabe: Die Vorhersage faltet sofort, die Bestätigung
+    /// danach springt nicht.
+    #[test]
+    fn setting_a_loop_is_predicted_and_confirmed_without_a_jump() {
+        let (mut engine, clock, now) = setup(2);
+        let mut data = vec![0.0; 480 * 2];
+        clock.play();
+        for k in 0..60 {
+            let t = 1.0 + 0.010 * f64::from(k);
+            set_now(&now, t);
+            engine.process(&mut data, t, 0.0);
+        }
+        set_now(&now, 1.595);
+        let before = clock.position();
+        assert!((before - 0.595).abs() < 1e-9, "{before}");
+        let l = LoopSpan::new(0.25, 0.6).unwrap();
+        clock.set_loop(Some(l));
+        assert_eq!(clock.loop_span(), Some(l));
+        assert!(clock.is_looping(), "vorhergesagt");
+        assert!((clock.position() - before).abs() < 1e-9, "kein Sprung");
+        set_now(&now, 1.598);
+        assert!((clock.position() - 0.598).abs() < 1e-9);
+        set_now(&now, 1.600);
+        engine.process(&mut data, 1.600, 0.0);
+        set_now(&now, 1.605);
+        // Bestätigt: Der Sequencer war bei 0,6 = B und ist umgebrochen.
+        assert!(
+            (clock.position() - 0.255).abs() < 1e-9,
+            "{}",
+            clock.position()
+        );
+        assert!(clock.is_looping());
+    }
+
     /// Echte SoundFont offline rendern (ohne Soundkarte), wenn `MYPIANO_SOUNDFONT` gesetzt ist:
     /// `MYPIANO_SOUNDFONT=… cargo test -- --ignored real_soundfont`
     #[test]
@@ -769,6 +881,61 @@ mod tests {
         t.render(48_000.0, &mut synth, &mut l, &mut r);
         let peak = l.iter().chain(&r).fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.01, "nach Seek stumm: {peak}");
+    }
+
+    /// Echtes Audiogerät, **hörbar**: Klick-Spur mit Loop über 2 s (zwei Klicks), 10 Durchläufe
+    /// bei Originaltempo, dann 3 bei 25 %. Tastet die AudioClock mit ~500 Hz ab: nie hinter B,
+    /// rückwärts nur beim Umbruch (um eine Loop-Länge), vorwärts gleichmäßig mit der Wanduhr
+    /// (kein Zucken). Zum Hören: Die Klicks müssen ohne Lücke im Takt weiterlaufen.
+    /// `MYPIANO_SOUNDFONT=… cargo test --release -- --ignored --nocapture real_device_loop`
+    #[test]
+    #[ignore = "braucht Audiogerät und SoundFont (MYPIANO_SOUNDFONT)"]
+    fn real_device_loop_runs_without_jitter() {
+        let path = std::env::var("MYPIANO_SOUNDFONT").expect("MYPIANO_SOUNDFONT setzen");
+        let font = load_soundfont(Path::new(&path)).expect("SoundFont laden");
+        let out = start(&Song::click_track(8), font).expect("Audio starten");
+        eprintln!("Gerät: {}", out.description);
+        let clock = out.clock;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let l = LoopSpan::new(2.0, 4.0).unwrap();
+        for (speed, passes) in [(1.0, 10u32), (0.25, 3)] {
+            clock.pause();
+            clock.set_speed(speed);
+            clock.seek(1.5);
+            clock.set_loop(Some(l));
+            clock.play();
+            let t0 = std::time::Instant::now();
+            let total = (0.5 + l.len() * f64::from(passes)) / speed + 0.1;
+            let (mut last, mut last_t) = (clock.position(), 0.0);
+            let (mut wraps, mut worst) = (0, 0.0f64);
+            while t0.elapsed().as_secs_f64() < total {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                let t = t0.elapsed().as_secs_f64();
+                let pos = clock.position();
+                assert!(pos < l.end, "hinter B: {pos}");
+                let mut step = pos - last;
+                if step < 0.0 {
+                    wraps += 1;
+                    step += l.len();
+                }
+                // Abweichung vom gleichmäßigen Lauf, in Echtzeit-ms (erst nach dem Start).
+                if last > 1.5 + 0.05 {
+                    let err = (step / speed - (t - last_t)).abs() * 1000.0;
+                    worst = worst.max(err);
+                }
+                (last, last_t) = (pos, t);
+            }
+            eprintln!(
+                "Tempo {speed}: {wraps} Umbrüche, größte Abweichung vom gleichmäßigen Lauf \
+                 {worst:.2} ms, Latenz {:.1} ms, Puffer {} Frames",
+                clock.stats().latency_s * 1000.0,
+                clock.stats().buffer_frames
+            );
+            // Start bei 1,5 s: erster Umbruch nach 0,5 s, dann einer nach jedem vollen Durchlauf.
+            assert_eq!(wraps, passes + 1, "Tempo {speed}");
+            assert!(worst < 2.0, "Zucken: {worst:.2} ms");
+        }
+        clock.pause();
     }
 
     /// Echtes Audiogerät, aber stumm (leerer Song): misst Puffer und Latenz und prüft, dass

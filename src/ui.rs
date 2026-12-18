@@ -6,18 +6,27 @@
 //! `display_clock`). Während der Wiedergabe läuft `view()` deshalb nicht.
 
 use rune::tok::{self, type_};
-use rune::{Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cx, Drag, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
 use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
 use crate::theory::{note_label, note_name};
-use crate::{MIDI_EXTENSIONS, State};
+use crate::{MIDI_EXTENSIONS, ProgressDrag, State};
 
 const PADDING: f32 = 20.0;
 const GAP: f32 = 12.0;
 const CONTROLS_H: f32 = 36.0;
 const MAX_WHITE_KEY_W: f32 = 56.0;
 const MIN_ROLL_H: f32 = 120.0;
+/// Höhe der Fortschrittsleiste unter der Bedienleiste.
+const PROGRESS_H: f32 = 22.0;
+/// Mindestabstand zweier Taktstriche auf der Leiste; bei engeren Takten nur jeder n-te.
+const MIN_TICK_GAP: f32 = 4.0;
+/// Loop-Bereich auf der Leiste (an/aus) und Hintergrund der Leiste.
+const LOOP_ON_RGB: u32 = 0x3f8f5f;
+const LOOP_OFF_RGB: u32 = 0x3a3d44;
+const PROGRESS_BG: u32 = 0x23252b;
+const TICK_RGB: u32 = 0x4a4d55;
 /// Höhe der Akkordleiste zwischen Roll und Klaviatur.
 const CHORD_H: f32 = 40.0;
 /// Schriftgröße des aktuellen und des nächsten Akkords.
@@ -99,8 +108,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let stage_w = (win_w - 2.0 * PADDING - sidebar_w).max(200.0);
     let layout = KeyLayout::fit(s.timeline.range, stage_w, MAX_WHITE_KEY_W);
     let white_h = (layout.white_w * 5.0).clamp(80.0, 150.0);
-    let roll_h =
-        (win_h - 2.0 * PADDING - CONTROLS_H - CHORD_H - white_h - 3.0 * GAP).max(MIN_ROLL_H);
+    let roll_h = (win_h - 2.0 * PADDING - CONTROLS_H - PROGRESS_H - CHORD_H - white_h - 4.0 * GAP)
+        .max(MIN_ROLL_H);
+    let progress_w = (win_w - 2.0 * PADDING).max(200.0);
     let stage = col()
         .w(stage_w)
         .gap(GAP)
@@ -119,6 +129,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(GAP)
         .fill(t.bg)
         .child(controls(s))
+        .child(progress_bar(s, progress_w))
         .child(main.child(stage))
         // Drag-and-drop einer MIDI-Datei irgendwo aufs Fenster; andere Dateien prallen ab.
         .accepts_extensions(&MIDI_EXTENSIONS)
@@ -215,6 +226,70 @@ fn controls(s: &State) -> El {
         .child(button("names", "Notennamen", |s| {
             s.show_note_names = !s.show_note_names
         }))
+}
+
+/// Fortschrittsleiste über den ganzen Song: Taktstriche, Loop-Bereich (an: grün, aus: grau),
+/// Positionsmarke. Die Marke bewegt sich nur über `live_offset` (Display-Clock), Striche und
+/// Bereich ändern sich nur mit Song, Loop oder Fenstergröße. Klick/Ziehen springt (Seek erst
+/// beim Loslassen), Shift+Ziehen zieht einen Loop auf (siehe [`State::progress_drag`]).
+fn progress_bar(s: &State, width: f32) -> El {
+    s.live.set_progress_width(width);
+    let duration = s.timeline.duration_s.max(1e-9);
+    let x_of = |t: f64| ((t / duration) as f32 * width).clamp(0.0, width);
+    let mut bar = el()
+        .key("progress")
+        .role("slider")
+        .label("Position im Song")
+        .size(width, PROGRESS_H)
+        .radius(4.0)
+        .fill(Color::srgb(PROGRESS_BG))
+        .clip_soft(0.0);
+    if let Some((span, on)) = s
+        .loop_preview
+        .map(|l| (l, true))
+        .or(s.loop_range.map(|l| (l, s.loop_on)))
+    {
+        let (x0, x1) = (x_of(span.start), x_of(span.end));
+        bar = bar.child(
+            el().key(if on { "loop-on" } else { "loop-off" })
+                .size((x1 - x0).max(2.0), PROGRESS_H)
+                .absolute(x0, 0.0)
+                .fill(Color::srgb(if on { LOOP_ON_RGB } else { LOOP_OFF_RGB })),
+        );
+    }
+    let starts = s.bars.starts();
+    let spacing = width / starts.len().max(1) as f32;
+    let every = (MIN_TICK_GAP / spacing.max(1e-3)).ceil().max(1.0) as usize;
+    for &t in starts.iter().step_by(every).skip(1) {
+        if t >= duration {
+            break;
+        }
+        bar = bar.child(
+            el().size(1.0, PROGRESS_H * 0.5)
+                .absolute(x_of(t), PROGRESS_H * 0.25)
+                .fill(Color::srgb(TICK_RGB)),
+        );
+    }
+    bar.child(
+        el().key("progress-marker")
+            .size(2.0, PROGRESS_H)
+            .absolute(-1.0, 0.0)
+            .fill(Color::WHITE)
+            .live_offset(&s.live.progress_offset),
+    )
+    .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+        let w = d.w.max(1.0);
+        let live_only = s.progress_drag(ProgressDrag {
+            phase: d.phase,
+            at: d.x / w,
+            start: d.start_x / w,
+            shift: d.press_mods().shift,
+            cancelled: d.cancelled(),
+        });
+        if live_only {
+            tx.live_only();
+        }
+    })
 }
 
 /// Viewport (geclippt) mit einer Ebene, die alle Noten in Song-Koordinaten enthält:

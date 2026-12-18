@@ -8,14 +8,15 @@
 - [x] **4. Spurwahl:** Stimmen (Spur × Kanal) einzeln sichtbar/hörbar, Vorschlag beim Laden, Presets, Song öffnen per Dialog und Drag-and-drop ([[0006-stimmen-spurwahl]])
 - [x] **5. Notennamen & Akkorde:** gemeinsame Namenstabelle (C, C#, D, Es, …, B, H) für Tasten und Balken, Akkorderkennung per Schablonen pro Schlag, aktueller und nächster Akkord über der Klaviatur ([[0007-akkorderkennung]])
 
+## Nach dem MVP
+- [x] **6. Fortschrittsleiste & Loop:** Leiste über den ganzen Song mit Taktstrichen und Positionsmarke (Live-Binding), Klick/Ziehen zum Springen, Loop A–B auf Taktgrenzen (Shift+Ziehen, Tasten A/B, L an/aus), Loop sample-genau im Sequencer, ← / → springen einen Takt ([[0008-loop-und-fortschrittsleiste]])
+- [ ] **7. App-Bundle:** `rune bundle` (.app/.dmg), Assets und SoundFont aus dem Bundle statt `CARGO_MANIFEST_DIR`, „Öffnen mit“ (`App::on_open_files`)
+- [ ] **8. Auswahl pro Song & zuletzt geöffnet:** Stimmenwahl (und Loop, Tempo) pro Song speichern und beim nächsten Öffnen wiederherstellen; Liste der zuletzt geöffneten Songs
+- [ ] **9. Hände trennen:** eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar
+- [ ] **10. Feinschliff:** Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon), Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne), Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
+
 ## Danach (Backlog)
 - [ ] MIDI-Keyboard (`midir`): Tasten live anzeigen, Modus „Warten auf richtige Taste“
-- [ ] Loop-Bereich zum Üben einzelner Passagen
-- [ ] Hände trennen: eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar
-- [ ] Stimmenwahl pro Song speichern und beim nächsten Öffnen wiederherstellen
-- [ ] Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon)
-- [ ] Bibliothek mit zuletzt geöffneten Songs
-- [ ] App-Bundle mit `rune bundle`
-- [ ] Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
-- [ ] Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne)
+- [ ] Vorzähler vor A: ein Takt Klick vor jedem Loop-Durchlauf (oder nur vor dem ersten)
+- [ ] „Langsam steigern“: Tempo pro Loop-Durchlauf um 5 % erhöhen, bis ein Zieltempo erreicht ist
 - [ ] (vielleicht) Audio → Noten per Transkription

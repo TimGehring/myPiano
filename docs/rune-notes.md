@@ -156,6 +156,14 @@ Release, Test-Runtime, 960×700 pt, Scale 2, Bohemian Rhapsody: Preset „Alles�
 - `LiveText::set` nimmt `Into<Arc<str>>`: Ein fertiges `Arc<str>` (bei uns der Akkordname aus der Zeitleiste) wird ohne Allokation übernommen.
 - `TextStyle::new(size, weight)` für große Texte außerhalb der `type_`-Stufen; `.opacity(f)` auf Text funktioniert.
 
+## Fortschrittsleiste & Loop (Schritt 6)
+- **Ziehen:** `.on_drag(|s: &mut S, d: &mut Drag, tx: &mut Tx| …)` bekommt `Phase::Down`, `Move`, `Up` (auch ohne Bewegung: ein Klick ist Down + Up). `d.x`, `d.y`, `d.start_x`, `d.w`, `d.h` in **Punkten des Elements** (ab seiner linken oberen Ecke), `d.dx/dy` in Fensterpunkten. `d.press_mods()` = Modifier beim Drücken (Shift+Ziehen). `d.cancelled()` bei `Up` prüfen (Escape, Fokusverlust): dann nichts übernehmen.
+- **`tx.live_only()`** im Handler: Es haben sich nur Live-Werte geändert, `view()` läuft nicht. Debug-Builds prüfen das stichprobenartig (bauen die View trotzdem und melden Unterschiede). Beim Ziehen auf der Leiste genutzt (Vorschau über `live_offset`).
+- **Modifier im Test:** `rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { shift: true, ..Default::default() }))` vor `pointer_down`; danach wieder auf `false`.
+- **`on_key` im Test:** Feld direkt an der Runtime, `rt.on_key = Some(f)` (anders als `rt.hooks.on_key_capture`). `AppSpec.on_key` läuft **nach** dem fokussierten Element: Ein fokussierter `rune_kit::Slider` nimmt ← / → selbst, `on_key` bekommt sie dann nicht. Für A/B/L/← / → gewollt.
+- **Inspect-Socket, Tasten:** `{"method":"input","params":{"type":"key","name":"ArrowRight"}}`. Namen sind DOM-Namen (`ArrowLeft`, `ArrowRight`, `Enter`, …), ein einzelnes Zeichen ist Text (`"a"`, Leertaste als `" "`). `"right"` oder `"space"` werden abgelehnt (`unknown key`).
+- **Breite in der View, Wert im Thread:** Die Positionsmarke braucht `Anteil × Breite`, die Breite kennt nur `view()` (`cx.window_size()`). Die View legt sie in einem `AtomicU32` ab und setzt dabei die Marke neu (`Live::set` aus `view()` geht, weckt nur bei Änderung); der Display-Clock-Thread liest sie. So stimmt die Marke auch nach einem Resize im Pausenzustand.
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

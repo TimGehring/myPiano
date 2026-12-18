@@ -5,6 +5,7 @@
 //! ([`DisplayClock::spawn`]) und Runes headless `poll` nutzen dieselbe Funktion über
 //! [`LiveTargets::show`].
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -55,6 +56,8 @@ pub struct Frame {
     pub key_color: Vec<Color>,
     /// Ganze Sekunden der Position, für die Zeitanzeige.
     pub whole_seconds: u32,
+    /// Anteil am ganzen Song (0–1), für die Marke auf der Fortschrittsleiste.
+    pub progress: f32,
     /// Akkord an der Position (Name aus der Zeitleiste, geklont ohne Allokation).
     pub chord: Option<Arc<str>>,
     /// Der nächste Akkord danach.
@@ -111,6 +114,7 @@ impl Timeline {
             key_glow: vec![0.0; self.range.len()],
             key_color: vec![DEFAULT_GLOW; self.range.len()],
             whole_seconds: 0,
+            progress: 0.0,
             chord: None,
             next_chord: None,
         }
@@ -126,6 +130,11 @@ impl Timeline {
     pub fn frame_into(&self, pos: f64, frame: &mut Frame) {
         frame.roll_offset = [0.0, (pos * f64::from(self.px_per_s)) as f32];
         frame.whole_seconds = pos.max(0.0) as u32;
+        frame.progress = if self.duration_s > 0.0 {
+            (pos / self.duration_s).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
         let (chord, next) = self.chords.at(pos);
         frame.chord = chord.map(|c| c.name.clone());
         frame.next_chord = next.map(|c| c.name.clone());
@@ -160,6 +169,12 @@ pub struct LiveTargets {
     pub chord: LiveText,
     /// Nächster Akkord, blass daneben.
     pub next_chord: LiveText,
+    /// Marke auf der Fortschrittsleiste: `[progress × Breite, 0]`.
+    pub progress_offset: Live<[f32; 2]>,
+    /// Breite der Leiste in Punkten (`f32`-Bits) und zuletzt gezeigter Anteil: Die Breite kennt
+    /// nur die View ([`Self::set_progress_width`]), den Anteil nur die Display-Clock.
+    progress_width: Arc<AtomicU32>,
+    progress: Arc<AtomicU32>,
     total: String,
     /// Leerer Text, einmal angelegt (Setzen ohne Allokation).
     blank: Arc<str>,
@@ -197,15 +212,35 @@ impl LiveTargets {
             time: LiveText::new(format!("{} / {total}", format_time(0))),
             chord: LiveText::new(""),
             next_chord: LiveText::new(""),
+            progress_offset: Live::new([0.0, 0.0]),
+            progress_width: Arc::new(AtomicU32::new(0)),
+            progress: Arc::new(AtomicU32::new(0)),
             total,
             blank: Arc::from(""),
         }
+    }
+
+    /// Breite der Fortschrittsleiste in Punkten. Ruft die View bei jedem Aufbau auf (die
+    /// Breite hängt am Fenster) und setzt dabei die Marke für den zuletzt gezeigten Anteil.
+    pub fn set_progress_width(&self, width: f32) {
+        self.progress_width
+            .store(width.to_bits(), Ordering::Relaxed);
+        self.place_progress_marker();
+    }
+
+    fn place_progress_marker(&self) {
+        let width = f32::from_bits(self.progress_width.load(Ordering::Relaxed));
+        let progress = f32::from_bits(self.progress.load(Ordering::Relaxed));
+        self.progress_offset.set([progress * width, 0.0]);
     }
 
     /// Setzt alle Live-Werte auf `frame`. `Live::set` weckt das Fenster nur bei Änderungen.
     /// `cache` vermeidet, dass Zeit und Akkorde jeden Tick neu gesetzt werden.
     pub fn show(&self, frame: &Frame, cache: &mut ShowCache) {
         self.roll_offset.set(frame.roll_offset);
+        self.progress
+            .store(frame.progress.to_bits(), Ordering::Relaxed);
+        self.place_progress_marker();
         for (live, &glow) in self.key_glow.iter().zip(&frame.key_glow) {
             live.set(glow);
         }
@@ -232,14 +267,44 @@ impl LiveTargets {
     }
 }
 
-/// Hält am Songende an. Gibt `true` zurück, wenn dabei angehalten wurde.
+/// Hält am Songende an. Gibt `true` zurück, wenn dabei angehalten wurde. Nicht, solange ein
+/// Loop greift: Dessen Ende liegt auf einem Takt und kann hinter `duration_s` liegen.
 pub fn stop_at_end(clock: &dyn Clock, duration_s: f64) -> bool {
-    if clock.is_playing() && clock.position() >= duration_s {
+    if clock.is_playing() && !clock.is_looping() && clock.position() >= duration_s {
         clock.pause();
         clock.seek(duration_s);
         true
     } else {
         false
+    }
+}
+
+/// Vorschau-Position beim Ziehen auf der Fortschrittsleiste: Solange sie gesetzt ist, zeigt
+/// die Display-Clock sie statt der Uhr (die Uhr bekommt erst beim Loslassen ein Seek). Klone
+/// teilen sich den Wert; lock-frei (`f64`-Bits, NaN = keine).
+#[derive(Clone)]
+pub struct Scrub(Arc<AtomicU64>);
+
+impl Default for Scrub {
+    fn default() -> Self {
+        Scrub(Arc::new(AtomicU64::new(f64::NAN.to_bits())))
+    }
+}
+
+impl Scrub {
+    pub fn set(&self, pos: Option<f64>) {
+        let bits = pos.filter(|p| p.is_finite()).unwrap_or(f64::NAN).to_bits();
+        self.0.store(bits, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> Option<f64> {
+        let pos = f64::from_bits(self.0.load(Ordering::Relaxed));
+        (!pos.is_nan()).then_some(pos)
+    }
+
+    /// Was gerade zu zeigen ist: die Vorschau, sonst die Uhr.
+    pub fn position(&self, clock: &dyn Clock) -> f64 {
+        self.get().unwrap_or_else(|| clock.position())
     }
 }
 
@@ -261,7 +326,12 @@ impl DisplayClock {
     /// Startet den Thread. Er rechnet während der Wiedergabe mit ~120 Hz und schläft (`park`)
     /// bei Pause. Nach jeder Änderung an der Clock [`Self::wake`] aufrufen. Am Songende hält er
     /// die Clock an und ruft `rebuild`, damit die View den Play-Button aktualisiert.
-    pub fn spawn(clock: Arc<dyn Clock>, shown: Shown, rebuild: Waker) -> DisplayClock {
+    pub fn spawn(
+        clock: Arc<dyn Clock>,
+        scrub: Scrub,
+        shown: Shown,
+        rebuild: Waker,
+    ) -> DisplayClock {
         let shown = Arc::new(Mutex::new(Arc::new(shown)));
         let slot = shown.clone();
         let handle = thread::Builder::new()
@@ -279,10 +349,12 @@ impl DisplayClock {
                         frame = now.timeline.empty_frame();
                         cache = ShowCache::default();
                     }
-                    if stop_at_end(clock.as_ref(), now.timeline.duration_s) {
+                    let scrubbing = scrub.get();
+                    if scrubbing.is_none() && stop_at_end(clock.as_ref(), now.timeline.duration_s) {
                         rebuild();
                     }
-                    now.timeline.frame_into(clock.position(), &mut frame);
+                    let pos = scrubbing.unwrap_or_else(|| clock.position());
+                    now.timeline.frame_into(pos, &mut frame);
                     now.targets.show(&frame, &mut cache);
                     if clock.is_playing() {
                         thread::sleep(TICK);

@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 5 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]].
+> Stand: 18.12.2026, Schritt 1 bis 6 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -20,7 +20,7 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetVoiceGain { voice, gain }` (siehe *Stimmen & Spurwahl*), später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
+- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetVoiceGain { voice, gain }` (siehe *Stimmen & Spurwahl*), `SetLoop { span, shown }` (siehe *Fortschrittsleiste & Loop*), später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
 - **Published** Audio → Display, nach jedem Puffer über `triple_buffer` (lock-frei, ein Schreiber; die Leser-Seite teilen sich UI und Display-Clock hinter einem Mutex, der Audio-Thread lockt nie):
   `{ anchor: ClockAnchor { pos, at, speed, playing }, applied, floor, buffer_frames, latency_s, callbacks }`
   - `pos` = Song-Position des **ersten Samples** dieses Puffers (= gerenderte Samples × Tempo), `at` = wann es **zu hören** ist: `timestamp().playback` von cpal (Callback-Zeit + Gerätepuffer + Gerätelatenz + Safety-Offset).
@@ -134,23 +134,62 @@ Begründung und Alternativen: [[0007-akkorderkennung]].
 ### Anzeige
 - `Frame` trägt `chord` und `next_chord` als `Option<Arc<str>>` (Klon aus der Zeitleiste, keine Allokation). `LiveTargets::show` setzt die beiden `LiveText` nur, wenn sich der Name ändert (`ShowCache`, Vergleich per Zeiger). Die View bindet sie einmal; während der Wiedergabe läuft `view()` weiter nicht.
 
+## Fortschrittsleiste & Loop
+Begründung und Alternativen: [[0008-loop-und-fortschrittsleiste]].
+
+### Takte (`bars::Bars`, rein)
+- Taktgrenzen = `time_s` aller `Song::beats` mit `beat == 1`, dazu das Rasterende (erste Schlaggrenze ≥ `duration_s`), damit auch der letzte Takt ganz in einen Loop passt. Ohne Raster: nur 0 und `duration_s`.
+- `nearest(t)`, `floor(t)`, `ceil(t)`, `next(t)` (erste Grenze > t), `prev(t)` (letzte Grenze < t).
+- Für Loops nach außen gerundet: `span_around(t0, t1)` = [`floor(min)`, `ceil(max)`], mindestens ein Takt.
+
+### Loop im Sequencer (`playback`)
+- `LoopSpan { start, end }` (Song-Sekunden, `end > start`), `fold(x)`: `x` für `x < end`, sonst `start + (x − end) mod (end − start)`.
+- **Aktiv** ist ein Loop, wenn die Position beim Beginn des Abschnitts (Play, Seek, Pause, Loop setzen) vor `end` lag. Hinter B gesprungen: normal weiter. Dieselbe Regel gilt in Sequencer, Audio-Anker, `WallClock` und `VirtualClock`.
+- `Sequencer::set_loop(span, out)`: Loop setzen, dabei die **Regler-Wiederherstellung** vorbereiten (nur vorab angelegte Puffer, keine Allokation): Für jeden Regler (Kanal × Program/CC/Pitch Bend), der in [A, B) geändert wird, der Wert vor A, sonst der Grundwert. RPN/NRPN (CC 98–101) und Data Entry (CC 6, 38, 96, 97) bleiben unberührt. Reihenfolge: Controller, Pitch Bend, zuletzt Program (Bank Select vor Program).
+- `advance` an B (Umbruch): Events < B ausgeben, dann klingende Noten mit **NoteOff** loslassen (kein `Reset`: Ausklang bleibt), Regler wiederherstellen, Noten mit `start < A < end` bei A neu anschlagen, Cursor auf A. Noten genau auf A kommen regulär (Controls → NoteOff → NoteOn). Endet ein `advance` genau auf B, folgt der Umbruch am Anfang des nächsten (also am Beginn des nächsten Render-Blocks).
+- **Sample-genau:** `Transport::render` kürzt den Block, damit er höchstens bis B reicht (`floor((B − pos) / Schritt)`, mindestens 1 Sample). Der Umbruch fällt so auf das Sample, an dem B erreicht ist, statt auf den Anfang eines 64er-Blocks.
+- `Command::SetLoop { span, shown }`. Zählt in die Bestätigung (`applied`/`sent`), weil er den Anker ändert. **`shown`** ist die Position, die die UI beim Setzen zeigt; sie entscheidet, ob der Loop greift (wie `Pause(pos)`). Der Sequencer ist dem Gehörten um Latenz + Puffer voraus: Setzt man B per Taste knapp vor die sichtbare Position, hat er B oft schon überschritten. Er bricht dann beim nächsten `advance` sofort um. Die ~25 ms hinter B, die schon gerendert sind, sind einmal zu hören; die Anzeige faltet genau dann, wenn das Gehörte B erreicht.
+
+### Lineare Position im Anker
+- Der `Transport` zählt neben der Sequencer-Position eine **lineare** Position: ab Play/Seek/Pause/Loop setzen gleich der Sequencer-Position, danach + `song_dt` je Block, ohne Umbruch. `Published.anchor.pos` und `floor` sind linear, `anchor.looping` ist der aktive Loop.
+- Anzeige: `fold(max(linear + (now − at) × speed, floor))`. Die Extrapolation ist über den Umbruch hinweg stetig, in beide Richtungen. Vor dem Umbruch faltet sie auf A, kurz danach (`now < at`) bleibt sie vor B. Die Roll erreicht B nie und springt genau dort zurück, wo der Ton zurückspringt.
+- Loop-Wechsel mitten im Abschnitt: `linear` wird auf die **ungefaltete** Sequencer-Position zurückgesetzt (sie darf hinter B liegen, siehe `shown`), `floor` um dieselbe Differenz verschoben.
+- `ClockAnchor { pos, at, speed, playing, looping }`. Bei UI-seitigen Ankern (Vorhersage, Wand-/virtuelle Uhr) ist `pos` immer schon gefaltet; sie fallen bei jeder Änderung neu auf die Regel „aktiv, wenn `pos < end`“ zurück (`ClockAnchor::engage`).
+- `Clock::set_loop(Option<LoopSpan>)`, `loop_span()` (eingestellt), `is_looping()` (aktiv). `SwitchClock::switch_to` übergibt den Loop. `stop_at_end` hält nicht an, solange ein Loop aktiv ist (B kann hinter `duration_s` liegen).
+
+### Fortschrittsleiste (`ui::progress_bar`)
+- Unter der Bedienleiste, volle Breite, ganzer Song (`0 … duration_s`). Taktstriche aus `Bars` (bei engen Takten nur jeder n-te, Abstand ≥ 4 pt), Loop-Bereich farbig (aus: blass). Taktstriche und Bereich baut `view()`, die ändern sich nur mit Song, Loop oder Fenstergröße.
+- **Positionsmarke** per `live_offset([x, 0])`. `Frame::progress` = Position / Dauer (0–1). Die Breite in Punkten kennt nur die View: Sie legt sie bei jedem Aufbau in `LiveTargets` ab (`set_progress_width`, Atomic) und setzt die Marke dabei gleich neu. `LiveTargets::show` rechnet `progress × Breite`.
+- **Klick** = Seek. **Ziehen:** Die Anzeige folgt der Maus über eine **Vorschau-Position** (`display_clock::Scrub`, geteilt mit dem Display-Clock-Thread, der sie statt der Uhr zeigt; `Tx::live_only`, keine View-Rebuilds), `Seek` an den Audio-Thread erst beim Loslassen. Abgebrochen (Escape): Vorschau weg, kein Seek.
+- **Shift+Ziehen** zieht den Loop auf (nach außen auf Takte gerundet, Vorschau in der Leiste) und schaltet ihn beim Loslassen ein. Shift+Klick = Loop über den angeklickten Takt.
+
+### Tasten (`on_key`, nach dem Fokus: ein fokussierter Regler behält ← / →)
+- **A:** Loop-Beginn = nächster Takt zur Position. Gibt es noch keinen Loop, endet er einen Takt später und bleibt aus (man spielt weiter bis zum Ende der Passage). Liegt das Ende nicht mehr dahinter, rückt es einen Takt hinter A.
+- **B:** Loop-Ende = nächster Takt zur Position (mindestens ein Takt hinter A, ohne A: einen Takt davor), Loop an.
+- **L:** Loop an/aus. Ohne Loop: Loop über den aktuellen Takt.
+- Wird ein Loop eingeschaltet und liegt die Position hinter B, springt sie auf A.
+- **← / →:** einen Takt zurück/vor (Seek). ← springt an den Anfang des aktuellen Takts, kurz nach dem Taktbeginn (< 0,25 s × Tempo) an den des vorigen.
+- Neuer Song: Loop aus und weg.
+
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
 | `song` | `Song { voices, notes, controls, beats, duration_s }`, `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
 | `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `BeatMark`, `ChordTimeline` (`build` geglättet, `per_beat`) | – |
+| `bars` | `Bars` (Taktgrenzen aus `Song::beats` + Rasterende): `nearest`, `floor`, `ceil`, `next`, `prev`, `span_around` (Loop nach außen gerundet), `bar_at`, `back_target` (Ziel von ←) | `song`, `playback` |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite) | – |
-| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
+| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain/set_loop`, `loop_span`, `is_looping`, alles `&self`), `LoopSpan` (`fold`, `engages_at`), `ClockAnchor` (mit aktivem Loop, `engage`), `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo + lineare Position, `apply(Command)`, `render(frames)` mit Blockgrenze an B); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
-| `display_clock` | `Timeline` (nur sichtbare Stimmen, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele) | `rune::Live` |
-| `ui` | `controls` (Öffnen…, Stimmen, Play, Zurück, Tempo, Notennamen), `chord_bar` (aktueller und nächster Akkord), `voice_panel` (Seitenleiste: Presets, Stimmenliste mit Farbpunkt, Name, Notenanzahl, Schaltern „Sehen“/„Hören“), `note_roll` (Farbe pro Stimme aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast, Hinweise), `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit` |
+| `display_clock` | `Timeline` (nur sichtbare Stimmen, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show` (inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live` |
+| `ui` | `controls` (Öffnen…, Stimmen, Play, Zurück, Tempo, Notennamen), `progress_bar` (Taktstriche, Loop-Bereich, Positionsmarke, `on_drag`), `chord_bar` (aktueller und nächster Akkord), `voice_panel` (Seitenleiste: Presets, Stimmenliste mit Farbpunkt, Name, Notenanzahl, Schaltern „Sehen“/„Hören“), `note_roll` (Farbe pro Stimme aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast, Hinweise), `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit` |
 
 ## Headless & Tests
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
 - `Clock` als Trait: `AudioClock` (mit Ton), `WallClock` (ohne Ton) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle. Die `AudioClock` wird mit Fake-Uhr und Fake-Synth getestet (`audio::tests`), ohne Soundkarte.
-- Scenes: `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
+- Scenes: `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
 - **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße und Latenz. Klick und Aufleuchten der Taste müssen zusammenfallen.
+- **Loop am echten Gerät (hörbar):** `MYPIANO_SOUNDFONT=… cargo test --release -- --ignored --nocapture real_device_loop` spielt die Klick-Spur mit Loop 2–4 s, 10 Durchläufe bei 100 %, 3 bei 25 %, und tastet die `AudioClock` mit ~500 Hz ab: nie hinter B, rückwärts nur beim Umbruch, größte Abweichung vom gleichmäßigen Lauf gemessen 0,02 ms (MacBook-Lautsprecher, 512 Frames, 14 ms Latenz).
 - Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein. `toggling_a_voice_while_playing_keeps_the_position` prüft, dass ein Schalter die Uhr nicht anfasst und die neue Roll sofort an der Position steht.
 - Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes, am Ende eine Akkordfolge C – Am – F – G7) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).
 - Noten außerhalb von A0–C8 haben keine Taste und werden (mit Log-Zeile) nicht gezeichnet; alle anderen liegen im Bereich, weil er aus den Noten folgt.

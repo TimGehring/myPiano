@@ -1,9 +1,12 @@
-//! myPiano – Schritt 5: Notennamen & Akkorde.
+//! myPiano – Schritt 6: Fortschrittsleiste & Loop.
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
 //! Master-Clock (siehe `audio`). Songs öffnen per Button „Öffnen…“ oder Drag-and-drop. Über der
 //! Klaviatur stehen der aktuelle und der nächste Akkord (vorab pro Schlag erkannt, `theory`).
+//! Unter der Bedienleiste zeigt eine Fortschrittsleiste den ganzen Song mit Taktstrichen: Klick
+//! oder Ziehen springt, Shift+Ziehen zieht einen Loop auf Takten auf. Tasten: A/B setzen Loop-
+//! Beginn und -Ende, L schaltet den Loop, ← / → springen einen Takt.
 //!
 //! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
 //! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
@@ -16,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+mod bars;
 mod display_clock;
 mod keys;
 mod playback;
@@ -28,10 +32,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rune::{AppSpec, Key, KeyEvent, Tx, Waker};
+use rune::{AppSpec, Key, KeyEvent, Phase, Tx, Waker};
 
-use display_clock::{DisplayClock, LiveTargets, ShowCache, Shown, Timeline};
-use playback::{Clock, SwitchClock, VirtualClock, WallClock};
+use bars::Bars;
+use display_clock::{DisplayClock, LiveTargets, Scrub, ShowCache, Shown, Timeline};
+use playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use song::mix::{self, Preset, VoiceMix};
 use theory::chords::ChordTimeline;
 
@@ -51,6 +56,10 @@ pub struct RollNote {
     pub duration: f32,
     pub voice: usize,
 }
+
+/// ← springt an den Anfang des vorigen Takts statt des aktuellen, wenn dieser erst so kurz
+/// (Echtzeit-Sekunden) läuft.
+const BACK_TOLERANCE_S: f64 = 0.25;
 
 /// Hinweis, solange die SoundFont im Hintergrund lädt.
 const LOADING_NOTICE: &str = "Lädt Klänge…";
@@ -102,6 +111,28 @@ pub struct State {
     sync_test: bool,
     /// Zählt `view()`-Aufrufe (Test: keine Rebuilds während der Wiedergabe).
     pub view_builds: Cell<u32>,
+    /// Taktgrenzen des Songs (Loop-Raster, Sprünge um einen Takt, Taktstriche).
+    pub bars: Arc<Bars>,
+    /// Loop A–B, auch wenn er aus ist (dann blass auf der Leiste).
+    pub loop_range: Option<LoopSpan>,
+    pub loop_on: bool,
+    /// Loop, der gerade mit Shift+Ziehen aufgezogen wird (noch nicht an der Uhr).
+    pub loop_preview: Option<LoopSpan>,
+    /// Vorschau-Position beim Ziehen auf der Leiste (geteilt mit der Display-Clock).
+    pub scrub: Scrub,
+}
+
+/// Was beim Ziehen auf der Fortschrittsleiste passiert.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProgressDrag {
+    pub phase: Phase,
+    /// Position auf der Leiste, 0 = Songanfang, 1 = Songende (wird geklemmt).
+    pub at: f32,
+    /// Anteil, an dem die Geste begann.
+    pub start: f32,
+    /// Shift beim Drücken: Loop aufziehen statt springen.
+    pub shift: bool,
+    pub cancelled: bool,
 }
 
 /// Farbe einer Stimme in Roll und Glow.
@@ -200,6 +231,7 @@ impl State {
             };
             (switch, driver, Some(LOADING_NOTICE.to_string()))
         };
+        let bars = Arc::new(Bars::of(&song));
         let s = State {
             song,
             song_title: title,
@@ -220,6 +252,11 @@ impl State {
             wake: None,
             sync_test: false,
             view_builds: Cell::new(0),
+            bars,
+            loop_range: None,
+            loop_on: false,
+            loop_preview: None,
+            scrub: Scrub::default(),
         };
         s.clock_changed();
         s
@@ -236,10 +273,139 @@ impl State {
         }
     }
 
-    /// Setzt die Live-Werte direkt für die aktuelle Position (ohne Thread).
+    /// Setzt die Live-Werte direkt für die angezeigte Position (ohne Thread).
     fn show_now(&self) {
-        let frame = self.timeline.frame(self.clock.position());
+        let frame = self.timeline.frame(self.shown_position());
         self.live.show(&frame, &mut ShowCache::default());
+    }
+
+    /// Was die Anzeige zeigt: beim Ziehen die Vorschau, sonst die Uhr.
+    pub fn shown_position(&self) -> f64 {
+        self.scrub.position(self.clock.as_ref())
+    }
+
+    // ─────────── Loop & Sprünge ───────────
+
+    /// Der Loop, der an der Uhr gilt.
+    pub fn active_loop(&self) -> Option<LoopSpan> {
+        self.loop_range.filter(|_| self.loop_on)
+    }
+
+    /// Loop-Einstellung an die Uhr geben. Liegt die Position hinter einem eingeschalteten
+    /// Loop, springt sie auf A (sonst griffe er nicht, siehe [`LoopSpan`]).
+    fn apply_loop(&mut self) {
+        let span = self.active_loop();
+        self.clock.set_loop(span);
+        if let Some(l) = span
+            && self.clock.position() >= l.end
+        {
+            self.clock.seek(l.start);
+        }
+        self.clock_changed();
+    }
+
+    pub fn set_loop(&mut self, span: Option<LoopSpan>, on: bool) {
+        self.loop_range = span;
+        self.loop_on = on && span.is_some();
+        self.apply_loop();
+    }
+
+    /// Taste A: Loop-Beginn auf den nächsten Takt. Ohne Loop: ein Takt lang und noch aus (man
+    /// spielt weiter bis zum Ende der Passage und drückt B).
+    pub fn mark_loop_start(&mut self) {
+        let a = self.bars.nearest(self.clock.position());
+        let end = match self.loop_range {
+            Some(l) if l.end > a => Some(l.end),
+            _ => self.bars.next(a),
+        };
+        if let Some(span) = end.and_then(|end| LoopSpan::new(a, end)) {
+            self.set_loop(Some(span), self.loop_on);
+        }
+    }
+
+    /// Taste B: Loop-Ende auf den nächsten Takt (mindestens ein Takt hinter A), Loop an.
+    pub fn mark_loop_end(&mut self) {
+        let mut b = self.bars.nearest(self.clock.position());
+        let a = match self.loop_range {
+            Some(l) => l.start,
+            None => self.bars.prev(b).unwrap_or(0.0),
+        };
+        if b <= a {
+            match self.bars.next(a) {
+                Some(next) => b = next,
+                None => return,
+            }
+        }
+        if let Some(span) = LoopSpan::new(a, b) {
+            self.set_loop(Some(span), true);
+        }
+    }
+
+    /// Taste L: Loop an/aus. Ohne Loop: Loop über den aktuellen Takt.
+    pub fn toggle_loop(&mut self) {
+        match self.loop_range {
+            Some(span) => self.set_loop(Some(span), !self.loop_on),
+            None => {
+                let bar = self.bars.bar_at(self.clock.position());
+                self.set_loop(bar, true);
+            }
+        }
+    }
+
+    /// ←: an den Anfang des Takts, kurz danach an den des vorigen.
+    pub fn bar_back(&mut self) {
+        let tolerance = BACK_TOLERANCE_S * self.clock.speed();
+        let target = self.bars.back_target(self.clock.position(), tolerance);
+        self.seek(target);
+    }
+
+    /// →: an den Anfang des nächsten Takts.
+    pub fn bar_forward(&mut self) {
+        if let Some(target) = self.bars.next(self.clock.position()) {
+            self.seek(target.min(self.timeline.duration_s));
+        }
+    }
+
+    fn progress_time(&self, at: f32) -> f64 {
+        f64::from(at.clamp(0.0, 1.0)) * self.timeline.duration_s
+    }
+
+    /// Ziehen auf der Fortschrittsleiste. Ohne Shift folgt die Anzeige der Maus (Vorschau), die
+    /// Uhr bekommt erst beim Loslassen ein Seek; ein Klick ist dasselbe ohne Bewegung. Mit
+    /// Shift wird ein Loop auf Takten aufgezogen und beim Loslassen eingeschaltet. Abgebrochen
+    /// (Escape): nichts ändert sich. Gibt `true` zurück, wenn sich nur Live-Werte geändert
+    /// haben (kein View-Rebuild nötig).
+    pub fn progress_drag(&mut self, drag: ProgressDrag) -> bool {
+        let t = self.progress_time(drag.at);
+        if drag.shift {
+            let span = self.bars.span_around(self.progress_time(drag.start), t);
+            match drag.phase {
+                Phase::Down | Phase::Move => self.loop_preview = span,
+                Phase::Up => {
+                    self.loop_preview = None;
+                    if !drag.cancelled && span.is_some() {
+                        self.set_loop(span, true);
+                    }
+                }
+            }
+            return false;
+        }
+        match drag.phase {
+            Phase::Down | Phase::Move => {
+                self.scrub.set(Some(t));
+                self.clock_changed();
+                true
+            }
+            Phase::Up => {
+                self.scrub.set(None);
+                if drag.cancelled {
+                    self.clock_changed();
+                } else {
+                    self.seek(t);
+                }
+                true
+            }
+        }
     }
 
     pub fn toggle_play(&mut self) {
@@ -355,6 +521,12 @@ impl State {
         self.song_notice = None;
         self.mix = mix::suggest_mix(&self.song.voices);
         self.chords = Arc::new(song_chords(&self.song));
+        self.bars = Arc::new(Bars::of(&self.song));
+        self.loop_range = None;
+        self.loop_on = false;
+        self.loop_preview = None;
+        self.scrub.set(None);
+        self.clock.set_loop(None);
         if let Driver::Threaded { switch, .. } = &self.driver {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
@@ -533,6 +705,7 @@ fn setup(s: &mut State, wake: Waker) {
     {
         *display = Some(DisplayClock::spawn(
             s.clock.clone(),
+            s.scrub.clone(),
             Shown {
                 timeline: s.timeline.clone(),
                 targets: s.live.clone(),
@@ -555,7 +728,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return false;
     };
     clock.set_time(t);
-    let ended = display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
+    let ended = s.scrub.get().is_none()
+        && display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
     s.show_now();
     tx.instant();
     ended
@@ -577,6 +751,24 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// Tasten, die der fokussierte Regler zuerst bekommt (← / → am Tempo-Regler bleiben dort):
+/// A/B Loop-Beginn/-Ende, L Loop an/aus, ← / → einen Takt zurück/vor.
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || tx.text_focused() {
+        return false;
+    }
+    match &ev.key {
+        Key::Left => s.bar_back(),
+        Key::Right => s.bar_forward(),
+        Key::Text(t) if tx.key_repeat() && t.len() == 1 => {}
+        Key::Text(t) if t.eq_ignore_ascii_case("a") => s.mark_loop_start(),
+        Key::Text(t) if t.eq_ignore_ascii_case("b") => s.mark_loop_end(),
+        Key::Text(t) if t.eq_ignore_ascii_case("l") => s.toggle_loop(),
+        _ => return false,
+    }
+    true
+}
+
 fn main() {
     let spec = AppSpec::<State> {
         scenes: &[
@@ -593,6 +785,12 @@ fn main() {
                 s.seek(2.0)
             }),
             ("playing", |s| s.toggle_play()),
+            // Loop über Takt 3–4 von test.mid (bei 120 BPM 4/4: 4–8 s), Position darin.
+            ("loop", |s| {
+                s.seek(5.0);
+                let span = s.bars.span_around(4.0, 7.9);
+                s.set_loop(span, true);
+            }),
             ("slow", |s| {
                 s.set_speed_pct(50.0);
                 s.toggle_play()
@@ -600,6 +798,7 @@ fn main() {
         ],
         setup: Some(setup),
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new("myPiano", (960.0, 700.0), initial_state, ui::view)
     };
     rune::App::new(spec).on_key_capture(on_key_capture).run();
@@ -620,6 +819,7 @@ mod tests {
         let mut rt = Runtime::new(test_state(), ui::view, (960.0, 700.0), Env::new(true, 1.0));
         rt.poll = Some(poll);
         rt.hooks.on_key_capture = Some(on_key_capture);
+        rt.on_key = Some(on_key);
         rt.frame(0.0);
         rt
     }
@@ -997,6 +1197,15 @@ mod tests {
         fn set_voice_gain(&self, voice: usize, gain: f32) {
             self.gains.lock().unwrap().push((voice, gain));
         }
+        fn set_loop(&self, span: Option<LoopSpan>) {
+            self.inner.set_loop(span)
+        }
+        fn loop_span(&self) -> Option<LoopSpan> {
+            self.inner.loop_span()
+        }
+        fn is_looping(&self) -> bool {
+            self.inner.is_looping()
+        }
     }
 
     fn gain_clock() -> Arc<GainClock> {
@@ -1039,6 +1248,277 @@ mod tests {
         assert!(rt.state.clock.is_playing());
         assert!(!old.is_playing(), "Play geht an die neue Uhr");
         assert!(rt.state.audio_load.is_some(), "neuer Stream lädt");
+    }
+
+    // ─────────── Fortschrittsleiste & Loop ───────────
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+            .rect
+    }
+
+    /// Punkt auf der Fortschrittsleiste bei Song-Sekunde `t` (test.mid: 24 s).
+    fn bar_point(rt: &Runtime<State>, t: f64) -> (f32, f32) {
+        let r = rect(rt, "progress");
+        let frac = (t / rt.state.timeline.duration_s) as f32;
+        (r[0] + r[2] * frac, r[1] + r[3] * 0.5)
+    }
+
+    fn shift(rt: &mut Runtime<State>, on: bool) {
+        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods {
+            shift: on,
+            ..Default::default()
+        }));
+    }
+
+    fn key(rt: &mut Runtime<State>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.frame(0.0);
+    }
+
+    fn letter(rt: &mut Runtime<State>, c: &str) {
+        key(rt, Key::Text(c.into()));
+    }
+
+    fn marker_x(rt: &Runtime<State>) -> f32 {
+        rt.state.live.progress_offset.get()[0]
+    }
+
+    /// Die Marke steht bei Position / Dauer × Breite und läuft während der Wiedergabe über das
+    /// Live-Binding, ohne View-Rebuild.
+    #[test]
+    fn progress_marker_follows_playback_without_rebuilds() {
+        let mut rt = runtime();
+        let width = rect(&rt, "progress")[2];
+        rt.update(|s, _| s.seek(6.0));
+        rt.frame(0.0);
+        assert!(
+            (marker_x(&rt) - width * 0.25).abs() < 0.5,
+            "{}",
+            marker_x(&rt)
+        );
+        rt.state.toggle_play();
+        rt.frame(1.0 / 120.0);
+        let builds = rt.state.view_builds.get();
+        for _ in 0..240 {
+            rt.frame(1.0 / 120.0);
+        }
+        assert_eq!(
+            rt.state.view_builds.get(),
+            builds,
+            "view ran during playback"
+        );
+        let expected = (rt.state.clock.position() / 24.0) as f32 * width;
+        assert!(
+            (marker_x(&rt) - expected).abs() < 0.5,
+            "{} vs {expected}",
+            marker_x(&rt)
+        );
+        assert!(marker_x(&rt) > width * 0.3);
+    }
+
+    #[test]
+    fn click_on_the_progress_bar_seeks() {
+        let mut rt = runtime();
+        let (x, y) = bar_point(&rt, 12.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!((rt.state.clock.position() - 12.0).abs() < 0.05);
+        let roll = rt.state.live.roll_offset.get()[1];
+        assert!((roll - 12.0 * PX_PER_SECOND).abs() < 6.0, "{roll}");
+    }
+
+    /// Ziehen: Roll und Marke folgen der Maus, die Uhr (und damit der Audio-Thread) bekommt
+    /// das Seek erst beim Loslassen. Ohne View-Rebuild.
+    #[test]
+    fn dragging_previews_and_seeks_only_on_release() {
+        let mut rt = runtime();
+        rt.state.toggle_play();
+        rt.frame(1.0 / 60.0);
+        let (x0, y) = bar_point(&rt, 4.0);
+        let (x1, _) = bar_point(&rt, 10.0);
+        rt.pointer_down(x0, y);
+        rt.frame(0.0);
+        let builds = rt.state.view_builds.get();
+        for i in 1..=10 {
+            let x = x0 + (x1 - x0) * i as f32 / 10.0;
+            rt.pointer_move(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        let clock_pos = rt.state.clock.position();
+        assert!(clock_pos < 1.0, "Uhr noch nicht gesprungen: {clock_pos}");
+        assert!((rt.state.shown_position() - 10.0).abs() < 0.05);
+        let roll = rt.state.live.roll_offset.get()[1];
+        assert!(
+            (roll - 10.0 * PX_PER_SECOND).abs() < 6.0,
+            "Roll folgt: {roll}"
+        );
+        assert_eq!(
+            rt.state.view_builds.get(),
+            builds,
+            "kein Rebuild beim Ziehen"
+        );
+        rt.pointer_up(x1, y);
+        rt.frame(0.0);
+        assert!((rt.state.clock.position() - 10.0).abs() < 0.05);
+        assert_eq!(rt.state.scrub.get(), None);
+        assert!(rt.state.clock.is_playing(), "spielt weiter");
+    }
+
+    /// Shift+Ziehen zieht einen Loop auf, nach außen auf Takte gerundet (test.mid: Takte bei
+    /// 0, 2, 4, 8, 12 …), und schaltet ihn ein. Wiedergabe bleibt darin.
+    #[test]
+    fn shift_drag_sets_a_loop_on_bars() {
+        let mut rt = runtime();
+        let (x0, y) = bar_point(&rt, 5.0);
+        let (x1, _) = bar_point(&rt, 9.0);
+        shift(&mut rt, true);
+        rt.pointer_down(x0, y);
+        rt.pointer_move(x1, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.loop_preview, LoopSpan::new(4.0, 12.0));
+        assert!(rt.find("loop-on").is_some(), "Vorschau auf der Leiste");
+        assert_eq!(rt.state.clock.loop_span(), None, "Uhr erst beim Loslassen");
+        rt.pointer_up(x1, y);
+        rt.frame(0.0);
+        shift(&mut rt, false);
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(4.0, 12.0));
+        assert_eq!(rt.state.clock.loop_span(), LoopSpan::new(4.0, 12.0));
+        assert_eq!(rt.state.clock.position(), 0.0, "Shift+Ziehen springt nicht");
+
+        rt.update(|s, _| s.seek(11.0));
+        rt.state.toggle_play();
+        for _ in 0..(120 * 3) {
+            rt.frame(1.0 / 120.0);
+            let pos = rt.state.clock.position();
+            assert!((4.0..12.0).contains(&pos), "außerhalb des Loops: {pos}");
+        }
+        assert!((rt.state.clock.position() - 6.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn shift_click_loops_one_bar() {
+        let mut rt = runtime();
+        let (x, y) = bar_point(&rt, 9.0);
+        shift(&mut rt, true);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(8.0, 12.0));
+    }
+
+    /// A/B an der aktuellen Position (auf den nächsten Takt gerundet), L an/aus.
+    #[test]
+    fn keys_a_b_and_l_set_and_toggle_the_loop() {
+        let mut rt = runtime();
+        rt.update(|s, _| s.seek(4.6));
+        letter(&mut rt, "a");
+        assert_eq!(rt.state.loop_range, LoopSpan::new(4.0, 8.0), "A: ein Takt");
+        assert!(!rt.state.loop_on, "A allein schaltet nicht ein");
+        assert_eq!(rt.state.clock.loop_span(), None);
+        assert!(rt.find("loop-off").is_some());
+
+        rt.update(|s, _| s.seek(13.5));
+        letter(&mut rt, "b");
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(4.0, 12.0));
+        assert_eq!(
+            rt.state.clock.position(),
+            4.0,
+            "hinter B eingeschaltet: zurück auf A"
+        );
+        assert!(rt.find("loop-on").is_some());
+
+        letter(&mut rt, "L");
+        assert!(!rt.state.loop_on);
+        assert_eq!(rt.state.clock.loop_span(), None);
+        letter(&mut rt, "l");
+        assert_eq!(rt.state.clock.loop_span(), LoopSpan::new(4.0, 12.0));
+
+        // B vor A: mindestens ein Takt.
+        rt.update(|s, _| s.seek(3.0));
+        letter(&mut rt, "b");
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(4.0, 8.0));
+        // A hinter B: B rückt einen Takt hinter A.
+        rt.update(|s, _| s.seek(15.0));
+        letter(&mut rt, "a");
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(16.0, 20.0));
+    }
+
+    #[test]
+    fn l_without_a_loop_loops_the_current_bar() {
+        let mut rt = runtime();
+        rt.update(|s, _| s.seek(9.0));
+        letter(&mut rt, "l");
+        assert_eq!(rt.state.active_loop(), LoopSpan::new(8.0, 12.0));
+    }
+
+    #[test]
+    fn arrow_keys_jump_one_bar() {
+        let mut rt = runtime();
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.clock.position(), 2.0);
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.clock.position(), 8.0);
+        rt.update(|s, _| s.seek(9.5));
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.clock.position(), 8.0, "Anfang des aktuellen Takts");
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.clock.position(), 4.0, "dann der vorige");
+        rt.update(|s, _| s.seek(23.0));
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.clock.position(), 24.0);
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.clock.position(), 24.0, "am Ende bleibt es");
+    }
+
+    /// Hat der Tempo-Regler den Fokus, gehören ← / → ihm (Tasten laufen nach dem Fokus).
+    #[test]
+    fn arrows_stay_with_a_focused_slider() {
+        let mut rt = runtime();
+        let r = rect(&rt, "speed");
+        let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        let speed = rt.state.speed_pct;
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.clock.position(), 0.0, "kein Takt-Sprung");
+        assert!(rt.state.speed_pct < speed, "Regler bewegt");
+    }
+
+    /// Loop bis zum Songende (B = 24 s = Dauer): kein Anhalten am Ende, sondern Umbruch.
+    #[test]
+    fn a_loop_at_the_song_end_keeps_playing() {
+        let mut rt = runtime();
+        rt.update(|s, _| {
+            s.set_loop(LoopSpan::new(20.0, 24.0), true);
+            s.seek(23.5);
+            s.toggle_play();
+        });
+        for _ in 0..120 {
+            rt.frame(1.0 / 120.0);
+        }
+        assert!(rt.state.clock.is_playing());
+        assert!((rt.state.clock.position() - 20.5).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_new_song_clears_the_loop() {
+        let mut rt = runtime();
+        rt.update(|s, _| s.set_loop(LoopSpan::new(4.0, 8.0), true));
+        rt.update(|s, _| s.open_song(Path::new(FORMAT0_SONG)));
+        rt.frame(0.0);
+        assert_eq!(rt.state.loop_range, None);
+        assert_eq!(rt.state.clock.loop_span(), None);
+        assert!(rt.find("loop-on").is_none());
     }
 
     #[test]

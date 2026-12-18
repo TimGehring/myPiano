@@ -13,6 +13,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - **Vor jeder Aufgabe lesen:** `docs/architecture.md`, `docs/roadmap.md`, `docs/rune-notes.md`.
 - Rune hat kaum Doku. Bei API-Fragen in dieser Reihenfolge nachsehen: Rune-Quellcode der gepinnten rev (`~/.cargo/git/checkouts/rune-*`), `crates/rune/README.md`, `examples/` (Start: `examples/hello`). **Alles Neue, was du über Rune lernst, in `docs/rune-notes.md` eintragen.**
 - Architekturentscheidungen als kurze ADR in `docs/decisions/` festhalten.
+- Git: privates Solo-Projekt, Commits direkt auf `main`, kein Branch nötig. Committen und pushen nur nach Rückfrage.
 
 ## Konventionen
 - Funktions-, Variablen- und Typnamen immer auf Englisch. Kommentare und Docs dürfen Deutsch sein.
