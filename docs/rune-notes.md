@@ -63,7 +63,9 @@ Release + `rune/tooling`, 960×700 pt, Scale 2, Notennamen an, Apple Silicon:
 ## Audio (Schritt 3)
 Nicht Rune selbst, aber hier, weil es die Zeitachse betrifft (Details: `docs/architecture.md`).
 
-- **Rune warnt im Debug-Build**, wenn `init` den Main-Thread blockiert: `rune: \`init\` blocked 89 ms … move IO off it with \`rune::Latest\` or a thread` und `first frame took 404 ms (… init 89 ms …): start slow work from \`on_ready\``. Abschaltbar mit `RUNE_PERF_WARN=0`. Bei uns ist das das Laden der SoundFont (31 MB). `on_ready` und `rune::Latest` sind die vorgeschlagenen Auswege, noch nicht ausprobiert.
+- **Rune warnt im Debug-Build**, wenn `init` den Main-Thread blockiert: `rune: \`init\` blocked 89 ms … move IO off it with \`rune::Latest\` or a thread` und `first frame took 404 ms (… init 89 ms …): start slow work from \`on_ready\``. Abschaltbar mit `RUNE_PERF_WARN=0`. Bei uns war das das Laden der SoundFont (31 MB); seit sie im Hintergrund lädt, ist die Warnung weg.
+- **Einmalige Hintergrundarbeit mit Ergebnis:** `rune::task::spawn_reply(name, Some(waker), || …) -> io::Result<Reply<T>>` (`T: Send`). Läuft auf Runes Task-Pool; ist es fertig, ruft es einmal `waker` auf. Der Waker (aus `setup`) erzwingt einen Frame, und **`poll` läuft am Anfang jedes Frames**: Dort `reply.take() -> Option<Result<T, ReplyError>>` abholen (`Err` = Panic im Task) und `true` zurückgeben, damit `view()` neu läuft. Wird `Reply` vorher fallen gelassen, verfällt das Ergebnis. `rune::task::spawn` ist dasselbe ohne Ergebnis.
+- `setup` bekommt den Waker; dort Hintergrundarbeit starten, die die UI später ändern soll (bei uns: Display-Clock-Thread und SoundFont-Laden). Im Test (`Runtime`) wird `setup` nicht aufgerufen, dort `spawn_reply` mit `None` als Waker und `rt.frame()` in einer Schleife.
 - `Live::set` aus dem Display-Clock-Thread bleibt der einzige Weg in die UI; der Audio-Callback setzt **keine** Live-Werte (er veröffentlicht nur den Anker).
 - Headless (`--snap`, `--trace`, Tests) startet nie Audio (`rune::is_headless()` in `init`), Snapshots bleiben deterministisch.
 

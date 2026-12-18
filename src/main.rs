@@ -5,7 +5,8 @@
 //!
 //! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
 //! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
-//!   `~/Library/Application Support/myPiano/soundfonts/`; ohne SoundFont läuft die App stumm
+//!   `~/Library/Application Support/myPiano/soundfonts/`. Geladen wird im Hintergrund („Lädt
+//!   Klänge…“), bis dahin und ohne SoundFont läuft die App stumm mit der Wanduhr
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio)
 
@@ -27,7 +28,7 @@ use rune::{AppSpec, Key, KeyEvent, Tx, Waker};
 
 use display_clock::{DisplayClock, LiveTargets, Timeline};
 use keys::KeyRange;
-use playback::{Clock, VirtualClock, WallClock};
+use playback::{Clock, SwitchClock, VirtualClock, WallClock};
 
 /// Vertikaler Maßstab der Notenrolle.
 const PX_PER_SECOND: f32 = 110.0;
@@ -43,24 +44,26 @@ pub struct RollNote {
     pub track: usize,
 }
 
-/// Woher die Position kommt: echte Uhr (Audio oder Wanduhr) mit Display-Clock-Thread, oder
-/// virtuelle Zeit aus `poll`.
+/// Hinweis, solange die SoundFont im Hintergrund lädt.
+const LOADING_NOTICE: &str = "Lädt Klänge…";
+
+/// Woher die Position kommt.
 enum Driver {
-    Threaded(Option<DisplayClock>),
+    /// Fenster: Display-Clock-Thread. Die Uhr startet als Wanduhr und wechselt zur
+    /// `AudioClock`, sobald die SoundFont geladen ist.
+    Threaded {
+        display: Option<DisplayClock>,
+        switch: Arc<SwitchClock>,
+    },
+    /// Headless und Tests: Zeit kommt aus Runes `poll`, nie Audio.
     Virtual(Arc<VirtualClock>),
 }
 
-/// Welche Uhr der State bekommt.
-pub enum ClockSource {
-    /// Ton läuft: der Audio-Thread ist die Master-Clock.
-    Audio(Arc<audio::AudioClock>),
-    /// Kein Ton (keine SoundFont, kein Gerät): Wanduhr, mit Hinweis für die UI.
-    Wall { notice: String },
-    /// Headless und Tests: Zeit kommt aus Runes `poll`.
-    Virtual,
-}
+/// Ergebnis des Hintergrund-Ladens: laufende Audio-Ausgabe oder lesbarer Grund.
+type AudioResult = Result<audio::AudioOutput, String>;
 
 pub struct State {
+    pub song: Arc<song::Song>,
     pub notes: Arc<Vec<RollNote>>,
     pub timeline: Arc<Timeline>,
     pub clock: Arc<dyn Clock>,
@@ -68,27 +71,33 @@ pub struct State {
     pub live: LiveTargets,
     pub show_note_names: bool,
     pub speed_pct: f32,
-    /// Hinweis, wenn kein Ton läuft (z. B. keine SoundFont gefunden).
+    /// Hinweis, wenn (noch) kein Ton läuft: „Lädt Klänge…“ oder der Grund.
     pub audio_notice: Option<String>,
+    /// Läuft gerade: SoundFont laden und Stream starten (`rune::task::spawn_reply`).
+    audio_load: Option<rune::task::Reply<AudioResult>>,
+    /// `--sync-test`: Messwerte drucken, sobald der Ton läuft.
+    sync_test: bool,
     /// Zählt `view()`-Aufrufe (Test: keine Rebuilds während der Wiedergabe).
     pub view_builds: Cell<u32>,
 }
 
 impl State {
-    fn new(song: &song::Song, source: ClockSource) -> State {
+    /// `headless`: virtuelle Uhr ohne Ton. Sonst Wanduhr, bis [`State::install_audio`] die
+    /// Audio-Uhr bringt.
+    fn new(song: song::Song, headless: bool) -> State {
+        let song = Arc::new(song);
         let range = KeyRange::for_notes(song.notes.iter().map(|n| n.midi));
-        let timeline = Arc::new(Timeline::new(song, range, PX_PER_SECOND));
-        let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = match source {
-            ClockSource::Audio(clock) => (clock, Driver::Threaded(None), None),
-            ClockSource::Wall { notice } => (
-                Arc::new(WallClock::new()),
-                Driver::Threaded(None),
-                Some(notice),
-            ),
-            ClockSource::Virtual => {
-                let clock = Arc::new(VirtualClock::new());
-                (clock.clone(), Driver::Virtual(clock), None)
-            }
+        let timeline = Arc::new(Timeline::new(&song, range, PX_PER_SECOND));
+        let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
+            let clock = Arc::new(VirtualClock::new());
+            (clock.clone(), Driver::Virtual(clock), None)
+        } else {
+            let switch = Arc::new(SwitchClock::new(Arc::new(WallClock::new())));
+            let driver = Driver::Threaded {
+                display: None,
+                switch: switch.clone(),
+            };
+            (switch, driver, Some(LOADING_NOTICE.to_string()))
         };
         // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
         // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.
@@ -112,6 +121,7 @@ impl State {
             })
             .collect();
         let s = State {
+            song,
             notes: Arc::new(notes),
             live: LiveTargets::new(&timeline),
             timeline,
@@ -120,6 +130,8 @@ impl State {
             show_note_names: true,
             speed_pct: 100.0,
             audio_notice,
+            audio_load: None,
+            sync_test: false,
             view_builds: Cell::new(0),
         };
         s.clock_changed();
@@ -129,8 +141,11 @@ impl State {
     /// Nach jeder Änderung an der Clock: Live-Werte nachziehen.
     fn clock_changed(&self) {
         match &self.driver {
-            Driver::Threaded(Some(display)) => display.wake(),
-            Driver::Threaded(None) | Driver::Virtual(_) => self.show_now(),
+            Driver::Threaded {
+                display: Some(display),
+                ..
+            } => display.wake(),
+            Driver::Threaded { display: None, .. } | Driver::Virtual(_) => self.show_now(),
         }
     }
 
@@ -163,6 +178,62 @@ impl State {
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
         self.clock_changed();
     }
+
+    /// Startet das Laden der SoundFont im Hintergrund (nur im Fenster, nur einmal). `wake`
+    /// erzwingt einen Frame, wenn es fertig ist; dann holt `poll` das Ergebnis ab.
+    fn start_audio_loading(&mut self, wake: Option<Waker>) {
+        if !matches!(self.driver, Driver::Threaded { .. }) || self.audio_load.is_some() {
+            return;
+        }
+        let song = self.song.clone();
+        let cli = arg_value("--soundfont").map(PathBuf::from);
+        match rune::task::spawn_reply("soundfont", wake, move || load_audio(&song, cli)) {
+            Ok(reply) => self.audio_load = Some(reply),
+            Err(e) => self.install_clock(Err(format!("Laden nicht gestartet: {e}"))),
+        }
+    }
+
+    /// Holt ein fertiges Hintergrund-Ergebnis ab. `true`, wenn sich etwas geändert hat.
+    fn poll_audio_loading(&mut self) -> bool {
+        let Some(result) = self.audio_load.as_mut().and_then(|r| r.take()) else {
+            return false;
+        };
+        self.audio_load = None;
+        let result = result.unwrap_or_else(|e| Err(format!("Laden abgebrochen ({e:?})")));
+        self.install_audio(result);
+        true
+    }
+
+    fn install_audio(&mut self, result: AudioResult) {
+        let clock = result.map(|output| {
+            eprintln!("Audio: {}", output.description);
+            if self.sync_test {
+                spawn_sync_report(output.clock.clone());
+            }
+            output.clock as Arc<dyn Clock>
+        });
+        self.install_clock(clock);
+    }
+
+    /// Ton da: auf die Audio-Uhr umschalten (an der aktuellen Position, Play/Pause und Tempo
+    /// bleiben). Kein Ton: stumm weiter mit der Wanduhr, Grund als Hinweis.
+    fn install_clock(&mut self, clock: Result<Arc<dyn Clock>, String>) {
+        match clock {
+            Ok(clock) => {
+                if let Driver::Threaded { switch, .. } = &self.driver {
+                    switch.switch_to(clock);
+                }
+                self.audio_notice = None;
+            }
+            Err(reason) => {
+                eprintln!("Audio aus: {reason}");
+                self.audio_notice = Some(format!(
+                    "Ohne Ton: {reason}. SoundFont per --soundfont PFAD angeben."
+                ));
+            }
+        }
+        self.clock_changed();
+    }
 }
 
 /// Wert eines eigenen Arguments (`--name WERT`), Runes eigene Flags sind schon heraus.
@@ -181,23 +252,11 @@ fn song_path() -> String {
     arg_value("--song").unwrap_or_else(|| DEFAULT_SONG.to_string())
 }
 
-/// Ton starten. Jeder Fehler endet in einer stummen App mit Hinweis, nie in einem Panic.
-fn start_audio(song: &song::Song) -> ClockSource {
-    let cli = arg_value("--soundfont").map(PathBuf::from);
-    let started = audio::find_soundfont(cli.as_deref(), audio::soundfont_dir().as_deref())
-        .and_then(|path| audio::start(song, &path));
-    match started {
-        Ok(output) => {
-            eprintln!("Audio: {}", output.description);
-            ClockSource::Audio(output.clock)
-        }
-        Err(reason) => {
-            eprintln!("Audio aus: {reason}");
-            ClockSource::Wall {
-                notice: format!("Ohne Ton: {reason}. SoundFont per --soundfont PFAD angeben."),
-            }
-        }
-    }
+/// Läuft im Hintergrund: SoundFont suchen und laden, Stream starten. Jeder Fehler wird ein
+/// lesbarer Grund, nie ein Panic.
+fn load_audio(song: &song::Song, cli: Option<PathBuf>) -> AudioResult {
+    let path = audio::find_soundfont(cli.as_deref(), audio::soundfont_dir().as_deref())?;
+    audio::start(song, &path)
 }
 
 /// `--sync-test`: druckt jede Sekunde Puffergröße und Latenz, damit sie sich neben dem Hören
@@ -249,32 +308,36 @@ fn initial_state() -> State {
         load_song(&song_path())
     };
     // Headless (Snapshots, Traces) nie Audio: deterministisch und ohne Soundkarte.
-    let source = if rune::is_headless() {
-        ClockSource::Virtual
-    } else {
-        start_audio(&song)
-    };
-    if let (true, ClockSource::Audio(clock)) = (sync_test, &source) {
-        spawn_sync_report(clock.clone());
-    }
-    State::new(&song, source)
+    let mut s = State::new(song, rune::is_headless());
+    s.sync_test = sync_test;
+    s
 }
 
-/// Fenster: Display-Clock-Thread starten. Headless treibt `poll` die virtuelle Uhr.
+/// Fenster: Display-Clock-Thread starten und die SoundFont im Hintergrund laden. Headless
+/// treibt `poll` die virtuelle Uhr.
 fn setup(s: &mut State, wake: Waker) {
-    if let Driver::Threaded(display @ None) = &mut s.driver {
+    if let Driver::Threaded {
+        display: display @ None,
+        ..
+    } = &mut s.driver
+    {
         *display = Some(DisplayClock::spawn(
             s.clock.clone(),
             s.timeline.clone(),
             s.live.clone(),
-            wake,
+            wake.clone(),
         ));
     }
+    s.start_audio_loading(Some(wake));
 }
 
-/// Headless (Snapshots, Traces, Tests): virtuelle Zeit `t` auf die Uhr geben. Gibt nur `true`
-/// zurück (View neu bauen), wenn die Wiedergabe am Songende angehalten hat.
+/// Fenster: holt das Ergebnis des SoundFont-Ladens ab (der Waker hat einen Frame erzwungen) und
+/// baut dann die View neu (Hinweis weg). Headless (Snapshots, Traces, Tests): virtuelle Zeit
+/// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    if s.poll_audio_loading() {
+        return true;
+    }
     let Driver::Virtual(clock) = &s.driver else {
         return false;
     };
@@ -333,7 +396,7 @@ mod tests {
     use rune::{Env, Runtime};
 
     fn test_state() -> State {
-        State::new(&load_song(DEFAULT_SONG), ClockSource::Virtual)
+        State::new(load_song(DEFAULT_SONG), true)
     }
 
     fn runtime() -> Runtime<State> {
@@ -444,26 +507,82 @@ mod tests {
         assert_eq!(focused(&rt).as_deref(), Some("names"), "focus stays");
     }
 
-    /// Ohne SoundFont läuft die App stumm mit Wanduhr weiter und sagt es in der UI.
+    fn window_runtime() -> Runtime<State> {
+        let state = State::new(load_song(DEFAULT_SONG), false);
+        let mut rt = Runtime::new(state, ui::view, (960.0, 700.0), Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn notice(rt: &Runtime<State>) -> Option<String> {
+        rt.find("audio-notice")?;
+        rt.state.audio_notice.clone()
+    }
+
+    /// Bis die SoundFont geladen ist: Wanduhr und „Lädt Klänge…“. Fehlt sie: stumm weiter,
+    /// Grund als Hinweis.
     #[test]
     fn missing_audio_shows_a_notice_and_still_plays() {
-        let notice = "Ohne Ton: keine SoundFont (*.sf2) in /x".to_string();
-        let state = State::new(
-            &load_song(DEFAULT_SONG),
-            ClockSource::Wall {
-                notice: notice.clone(),
-            },
-        );
-        let mut rt = Runtime::new(state, ui::view, (960.0, 700.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        assert!(rt.find("audio-notice").is_some());
-        assert_eq!(rt.state.audio_notice.as_deref(), Some(notice.as_str()));
+        let mut rt = window_runtime();
+        assert_eq!(notice(&rt).as_deref(), Some(LOADING_NOTICE));
         rt.state.toggle_play();
+        rt.state
+            .install_clock(Err("keine SoundFont (*.sf2) in /x".into()));
+        rt.frame(0.0);
+        let text = notice(&rt).expect("Hinweis sichtbar");
+        assert!(text.starts_with("Ohne Ton: keine SoundFont"), "{text}");
         std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(rt.state.clock.is_playing());
         assert!(rt.state.clock.position() > 0.0);
 
         let rt = runtime();
         assert!(rt.find("audio-notice").is_none(), "headless: kein Hinweis");
+    }
+
+    /// Ist der Ton geladen, übernimmt die Audio-Uhr an derselben Stelle, und der Hinweis geht.
+    #[test]
+    fn loaded_audio_takes_over_without_a_jump() {
+        let mut rt = window_runtime();
+        rt.state.set_speed_pct(50.0);
+        rt.state.toggle_play();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let audio = Arc::new(VirtualClock::new());
+        let before = rt.state.clock.position();
+        rt.state.install_clock(Ok(audio.clone()));
+        let after = rt.state.clock.position();
+        assert!(
+            after >= before && after - before < 0.01,
+            "{before} → {after}"
+        );
+        assert!(audio.is_playing(), "läuft auf der Audio-Uhr weiter");
+        assert_eq!(audio.speed(), 0.5);
+        rt.frame(0.0);
+        assert_eq!(notice(&rt), None);
+    }
+
+    /// Echtes Laden im Hintergrund: Ohne SoundFont kommt das Ergebnis über `poll` an.
+    #[test]
+    fn background_loading_reports_back_through_poll() {
+        let mut rt = window_runtime();
+        rt.state.start_audio_loading(None);
+        assert!(rt.state.audio_load.is_some());
+        let mut done = false;
+        for _ in 0..200 {
+            rt.frame(0.01);
+            if rt.state.audio_load.is_none() {
+                done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(done, "Laden kam nicht zurück");
+        // Mit SoundFont auf diesem Rechner gibt es Ton, sonst den Grund.
+        let notice = rt.state.audio_notice.clone();
+        assert!(
+            notice.is_none() || notice.as_deref().is_some_and(|n| n.starts_with("Ohne Ton")),
+            "{notice:?}"
+        );
     }
 
     #[test]

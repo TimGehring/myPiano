@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 3 umgesetzt (MIDI-Import, Zeitachse, Audio). Begründungen: [[0003-zeitachse-live-bindings]], [[0005-soundfont]].
+> Stand: 18.12.2026, Schritt 1 bis 3 umgesetzt (MIDI-Import, Zeitachse, Audio). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -20,16 +20,18 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Commands** UI → Audio: `Play`, `Pause`, `Seek(s)`, `SetSpeed(f64)`, `SetTrackGain { track, gain }`, später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
+- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetTrackGain { track, gain }`, später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
 - **Published** Audio → Display, nach jedem Puffer über `triple_buffer` (lock-frei, ein Schreiber; die Leser-Seite teilen sich UI und Display-Clock hinter einem Mutex, der Audio-Thread lockt nie):
   `{ anchor: ClockAnchor { pos, at, speed, playing }, applied, floor, buffer_frames, latency_s, callbacks }`
   - `pos` = Song-Position des **ersten Samples** dieses Puffers (= gerenderte Samples × Tempo), `at` = wann es **zu hören** ist: `timestamp().playback` von cpal (Callback-Zeit + Gerätepuffer + Gerätelatenz + Safety-Offset).
   - **Zeitbasis ist die Uhr des Streams** (`StreamInstant`, macOS: `mach_absolute_time`), nicht `Instant`. „Jetzt“ liest die `AudioClock` über `Stream::now()` auf derselben Uhr. So ist die Latenz eingerechnet, ohne zwei Uhren ineinander umzurechnen.
   - Position: `pos + (now − at) × speed`, **ohne** Klemme auf `now ≥ at`, nach unten begrenzt durch `floor` (Position des letzten Play/Seek). `at` liegt immer um die Latenz in der Zukunft, und die ist länger als ein Puffer (14 ms gegenüber 11,6 ms gemessen). Mit Klemme stünde die Roll bis zum nächsten Puffer still.
-  - `applied` = Nummer des letzten verarbeiteten Befehls. Bis der Audio-Thread einen Befehl bestätigt (≤ 1 Puffer), gilt auf der UI-Seite ein **vorhergesagter** Anker. Sonst zeigte z. B. der Play-Button direkt nach dem Klick noch den alten Zustand.
+  - `applied` = Nummer des letzten verarbeiteten Befehls. Bis der Audio-Thread einen Befehl bestätigt (≤ 1 Puffer), gilt auf der UI-Seite ein **vorhergesagter** Anker, der an der gerade sichtbaren Position ansetzt. Sonst zeigte z. B. der Play-Button direkt nach dem Klick noch den alten Zustand.
+  - **Pause:** Die UI friert an der sichtbaren Position ein und schickt sie mit (`Pause(pos)`). Der Audio-Thread lässt die Noten los und setzt den Sequencer dorthin zurück (`Sequencer::set_position`); er war dem Gehörten um Latenz + Puffer voraus. So springt die Roll beim Anhalten nicht.
 - **Warum extrapolieren?** Ein Audio-Puffer dauert etwa 5 bis 12 ms. Würde die Roll nur pro Puffer springen, ruckelt sie bei 120 Hz. Die Display-Clock rechnet zwischen den Ankern linear weiter.
 - **Zero work at rest:** Bei Pause schläft die Display-Clock, und Rune zeichnet nichts. Der Audio-Stream läuft weiter (rendert Stille und Ausklang).
-- **Ohne Ton:** keine SoundFont, kein Gerät oder Stream-Fehler → `WallClock` und ein Hinweis über der Roll (`State::audio_notice`). Headless (Snapshots, Tests) → immer `VirtualClock`, nie Audio.
+- **Start:** Die App startet sofort mit der `WallClock` hinter einer `SwitchClock` und zeigt „Lädt Klänge…“. `setup` startet `rune::task::spawn_reply`: SoundFont suchen und laden, Stream öffnen. Ist es fertig, erzwingt der Waker einen Frame, `poll` holt das Ergebnis ab, und `SwitchClock::switch_to` wechselt an derselben Position (mit Tempo und Play/Pause) auf die `AudioClock`.
+- **Ohne Ton:** keine SoundFont, kein Gerät oder Stream-Fehler → es bleibt bei der `WallClock`, mit dem Grund als Hinweis über der Roll (`State::audio_notice`). Headless (Snapshots, Tests) → immer `VirtualClock`, nie Audio.
 
 ### Audio-Callback (`audio::Engine::process`)
 1. Alle Befehle aus `rtrb` holen und auf den `Transport` anwenden.
@@ -46,7 +48,7 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 - Noten kommen aus den **gepaarten** `Song::notes` (nicht aus den rohen NoteOn/Off), damit genau das klingt, was die Roll zeigt. Dazu `Song::controls` (Program Change, Control Change 0–119, Pitch Bend). Kanal 10 (Index 9) bleibt Kanal 9: rustysynth nimmt dort automatisch das Drum-Kit.
 - Reihenfolge bei gleicher Zeit: Controls → NoteOff → NoteOn (Instrument vor Note, Neuanschlag derselben Taste).
 - `seek(pos)`: `Reset` (alle Stimmen aus, Kanäle auf Grundzustand), alle Controls vor `pos` nachspielen, Noten mit `start < pos < end` **neu anschlagen**. NoteOff nur für Noten, die wirklich klingen.
-- Pause lässt klingende Noten los, Play schlägt die gehaltenen wieder an (intern ein Seek an die aktuelle Position).
+- Pause lässt klingende Noten los und übernimmt die Position der UI, Play schlägt die gehaltenen wieder an (intern ein Seek an die aktuelle Position, der auch Instrumente und Regler wiederherstellt).
 - Spur-Gains skalieren die Velocity neuer Noten; Gain 0 lässt die klingenden Noten der Spur sofort los.
 
 ## Rendering
@@ -68,7 +70,7 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 | `song` | `Song { tracks, notes, controls, duration_s }`, `Track { name, note_count }` (nur Spuren mit Noten), `Note { midi, start_s, duration_s, velocity, track, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test` | `midly` |
 | `theory` | Notennamen (deutsch, H), Akkorderkennung aus Tonhöhenmenge | – |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite), Notennamen | – |
-| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
+| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `start` (SoundFont laden, Standardgerät, f32-Stream) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
 | `display_clock` | `Timeline` + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow pro Taste, Sekunden), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung) | `rune::Live` |
 | `ui` | `controls`, `note_roll` (Farbe pro Spur aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast), `keyboard`, Audio-Hinweis (später `track_picker`); nur Aufbau, keine Logik | `rune`, `rune-kit` |
@@ -85,9 +87,8 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 ## Offene Punkte
 - Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Eigener Thread umgesetzt; Rendering-Messung siehe [[rune-notes]] (kein `memo` nötig).
 - ~~SoundFont: Auswahl und Lizenz~~ → [[0005-soundfont]]. Offen: fürs App-Bundle mitliefern oder beim ersten Start laden.
-- SoundFont und Song werden in `init` auf dem Main-Thread geladen (~90 ms Debug). Für größere SoundFonts und den Dateidialog (Song wechseln) in einen Thread verlegen; ein neuer Sequencer geht dann per Command an den Audio-Thread, und der alte darf **nicht** im Callback freigegeben werden (zurückschicken und im UI-Thread droppen).
+- Die SoundFont lädt im Hintergrund, der Song noch in `init` (schnell). Für den Dateidialog (Song wechseln): Ein neuer Sequencer geht per Command an den Audio-Thread, und der alte darf **nicht** im Callback freigegeben werden (zurückschicken und im UI-Thread droppen).
 - Gerätewechsel (Kopfhörer ab/an): cpal folgt beim Standardgerät selbst, die Latenz wird pro Callback neu gemeldet. Fällt der Stream ganz aus (Fehler-Callback), bleibt die Uhr stehen; dann auf `WallClock` umschalten und Hinweis zeigen (noch nicht umgesetzt).
-- Bei Pause springt die Roll um höchstens Latenz + 1 Puffer (≈ 25 ms × Tempo) nach vorn: Der Pause-Anker trägt die Sequencer-Position, nicht die gerade hörbare. Bisher nicht sichtbar störend.
 - Tasten-Glow ist noch einfarbig; mit Spurwahl (Schritt 4) in Spurfarbe (`live_fill`).
 - Spuren automatisch in Melodie/Begleitung aufteilen (Spurname, Kanal, mittlere Tonhöhe). Viele Dateien haben keine Spurnamen (z. B. Bohemian Rhapsody: 13 Spuren, alle ohne Namen), dann helfen Instrument (Program Change) und Kanal. Schlagzeug (Kanal 10) gehört nicht auf die Klaviatur.
 - Format-0-Dateien haben alle Kanäle in einer Spur: für die Spurwahl nach Kanal aufteilen.

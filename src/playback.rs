@@ -204,6 +204,66 @@ macro_rules! delegate_clock {
 delegate_clock!(WallClock, 0);
 delegate_clock!(VirtualClock, inner);
 
+/// Eine Uhr, die sich zur Laufzeit austauschen lässt: Die App startet mit der `WallClock` und
+/// wechselt zur `AudioClock`, sobald die SoundFont im Hintergrund geladen ist. Display-Clock und
+/// UI behalten dasselbe `Arc`.
+pub struct SwitchClock {
+    inner: std::sync::RwLock<std::sync::Arc<dyn Clock>>,
+}
+
+impl SwitchClock {
+    pub fn new(clock: std::sync::Arc<dyn Clock>) -> SwitchClock {
+        SwitchClock {
+            inner: std::sync::RwLock::new(clock),
+        }
+    }
+
+    fn current(&self) -> std::sync::Arc<dyn Clock> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Wechselt zu `next` und übergibt Tempo, Position und Play/Pause: Die neue Uhr macht dort
+    /// weiter, wo die alte gerade steht (die alte wird angehalten).
+    pub fn switch_to(&self, next: std::sync::Arc<dyn Clock>) {
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let old = inner.clone();
+        let playing = old.is_playing();
+        if playing {
+            old.pause();
+        }
+        next.set_speed(old.speed());
+        next.seek(old.position());
+        if playing {
+            next.play();
+        }
+        *inner = next;
+    }
+}
+
+impl Clock for SwitchClock {
+    fn position(&self) -> f64 {
+        self.current().position()
+    }
+    fn is_playing(&self) -> bool {
+        self.current().is_playing()
+    }
+    fn speed(&self) -> f64 {
+        self.current().speed()
+    }
+    fn play(&self) {
+        self.current().play()
+    }
+    fn pause(&self) {
+        self.current().pause()
+    }
+    fn seek(&self, pos_s: f64) {
+        self.current().seek(pos_s)
+    }
+    fn set_speed(&self, speed: f64) {
+        self.current().set_speed(speed)
+    }
+}
+
 // ───────────────────────────── Sequencer ─────────────────────────────
 
 /// Eine MIDI-Nachricht an den Synth.
@@ -378,6 +438,19 @@ impl Sequencer {
         self.pos = pos;
     }
 
+    /// Setzt die Position, ohne Events zu senden. Nur gültig, wenn nichts klingt (nach
+    /// [`Self::release_all`]). Instrumente und Regler zwischen alter und neuer Position stellt
+    /// erst der nächste [`Self::seek`] her; der `Transport` macht das bei Play.
+    pub fn set_position(&mut self, pos: f64) {
+        debug_assert!(
+            !self.sounding.iter().any(|&s| s),
+            "set_position mit klingenden Noten"
+        );
+        let pos = pos.max(0.0);
+        self.cursor = self.events.partition_point(|e| e.time < pos);
+        self.pos = pos;
+    }
+
     /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause.
     pub fn release_all(&mut self, out: &mut impl FnMut(MidiEvent)) {
         for i in 0..self.notes.len() {
@@ -453,11 +526,16 @@ impl Sequencer {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Play,
-    Pause,
+    /// Anhalten an dieser Song-Position: der Stelle, die die UI beim Klick gerade zeigt. Der
+    /// Sequencer ist dem Gehörten um Latenz + Puffer voraus; ohne die Position spränge die Roll
+    /// beim Anhalten nach vorn.
+    Pause(f64),
     /// Song-Sekunden.
     Seek(f64),
     /// Übe-Tempo, 1.0 = Original.
     SetSpeed(f64),
+    /// Lautstärke einer Spur (0 = stumm). Die UI dafür kommt mit der Spurwahl (Schritt 4).
+    #[cfg_attr(not(test), expect(dead_code, reason = "Spurwahl kommt in Schritt 4"))]
     SetTrackGain {
         track: usize,
         gain: f32,
@@ -516,11 +594,12 @@ impl Transport {
                 self.seq.seek(pos, out);
                 self.playing = true;
             }
-            Command::Pause if self.playing => {
+            Command::Pause(pos) if self.playing => {
                 self.seq.release_all(out);
+                self.seq.set_position(pos);
                 self.playing = false;
             }
-            Command::Play | Command::Pause => {}
+            Command::Play | Command::Pause(_) => {}
             Command::Seek(pos) => {
                 self.seq.seek(pos, out);
                 if !self.playing {
@@ -603,6 +682,31 @@ mod tests {
         assert!(c.is_playing());
         c.toggle();
         assert!(!c.is_playing());
+    }
+
+    #[test]
+    fn switch_clock_hands_over_position_speed_and_play_state() {
+        let first = std::sync::Arc::new(VirtualClock::new());
+        let second = std::sync::Arc::new(VirtualClock::new());
+        let clock = SwitchClock::new(first.clone());
+        clock.set_speed(0.5);
+        clock.play();
+        first.set_time(4.0);
+        assert_eq!(clock.position(), 2.0);
+
+        second.set_time(100.0);
+        clock.switch_to(second.clone());
+        assert!(!first.is_playing(), "alte Uhr angehalten");
+        assert_eq!(clock.position(), 2.0, "kein Sprung");
+        assert!(clock.is_playing());
+        assert_eq!(clock.speed(), 0.5);
+        second.set_time(102.0);
+        assert_eq!(clock.position(), 3.0);
+
+        clock.pause();
+        clock.switch_to(first.clone());
+        assert!(!clock.is_playing());
+        assert_eq!(clock.position(), 3.0);
     }
 
     #[test]
@@ -952,8 +1056,9 @@ mod tests {
         t.apply(Command::Play, &mut synth);
         render_seconds(&mut t, &mut synth, 0.5);
         synth.log.clear();
-        t.apply(Command::Pause, &mut synth);
-        t.apply(Command::Pause, &mut synth); // doppelt: keine Wirkung
+        t.apply(Command::Pause(0.5), &mut synth);
+        t.apply(Command::Pause(0.2), &mut synth); // doppelt: keine Wirkung
+        assert_eq!(t.position(), 0.5);
         assert_eq!(
             synth.log.iter().map(|l| l.1).collect::<Vec<_>>(),
             [off(0, 60)]
@@ -972,6 +1077,37 @@ mod tests {
         );
     }
 
+    /// Pause übernimmt die Position der UI (hinter dem Sequencer). Play schlägt dort wieder an,
+    /// und was zwischen Anzeige und Sequencer schon gespielt war, kommt erneut.
+    #[test]
+    fn pause_takes_the_position_the_ui_shows() {
+        let mut t = Transport::new(Sequencer::new(&song(
+            &[(60, 0.0, 1.0, 0, 0), (64, 1.0, 1.0, 0, 0)],
+            &[],
+        )));
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 1.02); // Sequencer bei 1,02, E4 schon angeschlagen
+        synth.log.clear();
+        t.apply(Command::Pause(0.99), &mut synth); // UI zeigt wegen der Latenz noch 0,99
+        assert_eq!(t.position(), 0.99);
+        assert_eq!(
+            synth.log.iter().map(|l| l.1).collect::<Vec<_>>(),
+            [off(0, 64)]
+        );
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert_eq!(t.position(), 0.99, "pausiert bleibt sie stehen");
+        synth.log.clear();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.05);
+        let events: Vec<_> = synth.log.iter().map(|l| l.1).collect();
+        // C4 klingt bei 0,99 noch: neu anschlagen; E4 (ab 1,0) kommt regulär nochmal.
+        assert_eq!(
+            events,
+            [MidiEvent::Reset, on(0, 60, 100), off(0, 60), on(0, 64, 100)]
+        );
+    }
+
     #[test]
     fn seek_while_paused_is_silent() {
         let mut t = Transport::new(demo());
@@ -983,6 +1119,23 @@ mod tests {
         // Zustand hergestellt, angeschlagene Noten gleich wieder losgelassen.
         assert_eq!(events.last(), Some(&off(1, 64)));
         assert!(!t.sequencer().sounding.iter().any(|&s| s));
+    }
+
+    #[test]
+    fn track_gain_command_reaches_the_sequencer() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(
+            Command::SetTrackGain {
+                track: 0,
+                gain: 0.0,
+            },
+            &mut synth,
+        );
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert!(note_on_times(&synth).is_empty(), "Spur 0 ist stumm");
+        assert_eq!(t.sequencer().track_gain(0), Some(0.0));
     }
 
     #[test]

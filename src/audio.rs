@@ -273,20 +273,22 @@ impl AudioClock {
         self.side().anchor()
     }
 
-    fn send(&self, command: Command, predict: impl FnOnce(&ClockAnchor, f64) -> ClockAnchor) {
+    /// Schickt einen Befehl. `make` bekommt den Anker an der **gerade sichtbaren** Position
+    /// (Zeit `now`) und liefert Befehl und vorhergesagten Anker; so springt nichts.
+    fn send(&self, make: impl FnOnce(&ClockAnchor, f64) -> (Command, ClockAnchor)) {
         let now = (self.now)();
         let mut side = self.side();
-        // Vorhersage ab der aktuell sichtbaren Position, damit nichts springt.
         let base = ClockAnchor {
             pos: side.position(now),
             at: now,
             ..side.anchor()
         };
+        let (command, predicted) = make(&base, now);
         let seq = side.sent + 1;
         match side.commands.push((seq, command)) {
             Ok(()) => {
                 side.sent += 1;
-                side.predicted = predict(&base, now);
+                side.predicted = predicted;
             }
             // Nur möglich, wenn der Audio-Thread steht (Gerät weg). Dann bleibt alles stehen.
             Err(_) => {
@@ -313,16 +315,17 @@ impl Clock for AudioClock {
         self.anchor().speed
     }
     fn play(&self) {
-        self.send(Command::Play, |a, now| a.play(now));
+        self.send(|a, now| (Command::Play, a.play(now)));
     }
+    /// Friert an der sichtbaren Position ein und gibt sie dem Audio-Thread mit.
     fn pause(&self) {
-        self.send(Command::Pause, |a, now| a.pause(now));
+        self.send(|a, now| (Command::Pause(a.pos), a.pause(now)));
     }
     fn seek(&self, pos_s: f64) {
-        self.send(Command::Seek(pos_s), |a, now| a.seek(now, pos_s));
+        self.send(|a, now| (Command::Seek(pos_s), a.seek(now, pos_s)));
     }
     fn set_speed(&self, speed: f64) {
-        self.send(Command::SetSpeed(speed), |a, now| a.set_speed(now, speed));
+        self.send(|a, now| (Command::SetSpeed(speed), a.set_speed(now, speed)));
     }
 }
 
@@ -564,6 +567,32 @@ mod tests {
                 last = pos;
             }
         }
+    }
+
+    /// Die Roll bleibt bei Pause genau dort stehen, wo sie beim Klick war, auch nachdem der
+    /// Audio-Thread den Befehl verarbeitet hat (vorher sprang sie um Latenz + Puffer vor).
+    #[test]
+    fn pause_freezes_where_the_roll_is() {
+        let (mut engine, clock, now) = setup(2);
+        let mut data = vec![0.0; 480 * 2]; // 10 ms
+        let latency = 0.025;
+        clock.play();
+        for k in 0..10 {
+            let t = 1.0 + 0.010 * f64::from(k);
+            set_now(&now, t);
+            engine.process(&mut data, t + latency, latency);
+        }
+        set_now(&now, 1.0957);
+        let shown = clock.position();
+        assert!((shown - 0.0707).abs() < 1e-9, "{shown}");
+        clock.pause();
+        assert_eq!(clock.position(), shown);
+        set_now(&now, 1.100);
+        engine.process(&mut data, 1.100 + latency, latency);
+        set_now(&now, 1.200);
+        assert_eq!(clock.position(), shown, "kein Sprung nach der Bestätigung");
+        assert!(!clock.is_playing());
+        assert_eq!(engine.transport.position(), shown);
     }
 
     #[test]

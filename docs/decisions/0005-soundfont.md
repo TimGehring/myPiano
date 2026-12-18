@@ -29,4 +29,4 @@ Der Ton kommt aus `rustysynth`, der eine General-MIDI-SoundFont braucht. SoundFo
 ## Folgen
 - Ohne SoundFont gibt es keinen Ton. Der Hinweis in der UI sagt, wo sie hingehört.
 - Für ein App-Bundle (`rune bundle`) muss das neu entschieden werden: mitliefern (dann eher FluidR3_GM, MIT) oder beim ersten Start laden.
-- Die SoundFont wird in `init` auf dem Main-Thread geladen (~90 ms Debug). Bei größeren SoundFonts in einen Thread verlegen.
+- Die SoundFont lädt im Hintergrund (`rune::task::spawn_reply`, ~90 ms Debug für GeneralUser GS); bis dahin zeigt die App „Lädt Klänge…“ und läuft mit der `WallClock`. Auch größere SoundFonts blockieren also das Fenster nicht.
