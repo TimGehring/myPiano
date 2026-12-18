@@ -18,3 +18,6 @@ MIDI-Dateien enthalten nur Ein- und Ausschalt-Ereignisse. Für die Roll brauchen
 
 ## Folgen
 Überlappungen über Spuren hinweg bleiben bestehen (z. B. Melodie und Begleitung auf derselben Taste). Darum kümmert sich die Darstellung, sobald mehrere Spuren gleichzeitig sichtbar sind (Schritt 4).
+
+## Nachtrag 2026-12-18 (Schritt 4, [[0006-stimmen-spurwahl]])
+Überlappungen werden nur noch **pro Kanal und Taste** gekürzt, nicht mehr kanalübergreifend in der Spur. Seit Spuren nach Kanal in Stimmen zerfallen, kürzte sonst eine Stimme die andere, sobald beide dieselbe Taste spielen. Typisch für Format 0: Bassdrum (Kanal 10, Taste 36) und Bass auf C2 (ebenfalls 36). Das betraf auch den Ton, weil der Sequencer die gepaarten Noten spielt. Spielen zwei sichtbare Stimmen dieselbe Taste, liegen ihre Balken jetzt übereinander, jede in ihrer Farbe.

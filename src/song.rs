@@ -411,8 +411,10 @@ struct TickNote {
 /// Paart NoteOn/NoteOff einer Spur zu Noten.
 ///
 /// - Gepaart wird pro (Kanal, Taste) nach FIFO: das erste offene NoteOn endet mit dem ersten NoteOff.
-/// - Überlappen sich danach zwei Noten derselben Taste, wird die frühere am Beginn der späteren
-///   gekürzt. Eine Taste kann nur einmal gedrückt sein; so entsteht in der Roll kein Doppelbalken.
+/// - Überlappen sich danach zwei Noten derselben Taste **auf demselben Kanal** (= in derselben
+///   Stimme), wird die frühere am Beginn der späteren gekürzt. Eine Taste kann nur einmal
+///   gedrückt sein; so entsteht in der Roll kein Doppelbalken. Verschiedene Kanäle sind
+///   verschiedene Stimmen und kürzen sich nicht gegenseitig (Bassdrum und Bass auf Taste 36).
 /// - NoteOffs ohne offenes NoteOn werden ignoriert, offene Noten enden bei `track_end_tick`.
 /// - Noten ohne Länge (z. B. doppeltes NoteOn am selben Tick) fallen weg.
 fn pair_notes(events: &[RawEvent], track_end_tick: u64) -> Vec<TickNote> {
@@ -467,10 +469,11 @@ fn pair_notes(events: &[RawEvent], track_end_tick: u64) -> Vec<TickNote> {
         })
         .collect();
 
-    // Überlappungen derselben Taste auflösen (kanalübergreifend, weil es dieselbe Klaviertaste ist).
-    notes.sort_by_key(|n| (n.key, n.start_tick));
+    // Überlappungen derselben Taste innerhalb eines Kanals (einer Stimme) auflösen.
+    notes.sort_by_key(|n| (n.channel, n.key, n.start_tick));
     for i in 1..notes.len() {
-        if notes[i - 1].key == notes[i].key && notes[i - 1].end_tick > notes[i].start_tick {
+        let same = (notes[i - 1].channel, notes[i - 1].key) == (notes[i].channel, notes[i].key);
+        if same && notes[i - 1].end_tick > notes[i].start_tick {
             notes[i - 1].end_tick = notes[i].start_tick;
         }
     }
@@ -557,8 +560,9 @@ mod tests {
         assert_eq!(spans, vec![(0, 240), (240, 720)]);
     }
 
+    /// Verschiedene Kanäle sind verschiedene Stimmen: Sie kürzen sich nicht gegenseitig.
     #[test]
-    fn same_key_on_different_channels_does_not_overlap() {
+    fn same_key_on_different_channels_is_not_shortened() {
         let events = [
             RawEvent::On {
                 tick: 0,
@@ -587,7 +591,7 @@ mod tests {
             .iter()
             .map(|n| (n.start_tick, n.end_tick))
             .collect();
-        assert_eq!(spans, vec![(0, 100), (100, 300)]);
+        assert_eq!(spans, vec![(0, 200), (100, 300)]);
     }
 
     #[test]
