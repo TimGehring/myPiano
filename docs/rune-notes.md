@@ -29,6 +29,11 @@ Gelerntes über Rune. Rune hat kaum Doku, deshalb kommt hier **alles** rein, was
 - Off-Thread-Arbeit: `rune::Latest<T>` (latest-wins), `rune::task::spawn`
 - Große Listen: `El::virtual_rows`, `rune::memo`
 
+## Headless-Snapshots (Schritt 1)
+- `--snap x.png --scene name` ruft zuerst die `init`-Funktion aus `AppSpec::new` auf (bei uns: MIDI laden), dann die Scene-Funktion, und rendert genau einen Frame. `eprintln!` aus `init` erscheint normal auf stderr, so lässt sich Lade-Logging im Snapshot-Lauf mitlesen.
+- Rune schreibt nach dem Snapshot Statistiken auf stderr: `first frame … ms`, `… instances`, `layout nodes …`, `glyphs …`. Gut geeignet, um das Risiko „sehr dichte Songs“ (siehe Architektur) zu messen, ohne ein Fenster zu öffnen.
+- Pfade zu Assets am robustesten über `concat!(env!("CARGO_MANIFEST_DIR"), "/assets/…")`, weil `cargo run`, `cargo test` und Snapshots nicht zwingend im selben Arbeitsverzeichnis laufen. Für ein App-Bundle (`rune bundle`) muss das später ersetzt werden.
+
 ## Offen / zu erforschen
 - [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
 - [ ] Datei-Dialog / Drag-and-drop (`examples/drop-files`)

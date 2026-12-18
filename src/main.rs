@@ -1,10 +1,12 @@
-//! myPiano – Schritt 0: statischer Prototyp.
-//! Zeichnet eine Klaviatur (C4–H5) und eine fallende C-Dur-Tonleiter.
+//! myPiano – Schritt 1: Prototyp mit MIDI-Import.
+//! Zeichnet eine Klaviatur (C4–H5) und die Noten aus `assets/midi/test.mid`.
 //! Mit den Buttons lässt sich die Zeit manuell vorspulen. Die echte Zeitachse folgt in Schritt 2.
 //!
-//! `cargo run` öffnet das Fenster; `cargo run -- --snap roll.png --scene later` rendert headless.
+//! `cargo run` öffnet das Fenster; `cargo run -- --snap target/roll.png --scene later` rendert headless.
 
 #![forbid(unsafe_code)]
+
+mod song;
 
 use rune::tok::{self, type_};
 use rune::{AppSpec, Color, Cx, El, col, el, row, text};
@@ -21,32 +23,58 @@ const KEY_COUNT: u8 = OCTAVES * 12;
 const STAGE_W: f32 = (OCTAVES as f32) * 7.0 * WHITE_KEY_W;
 
 /// German note names (H instead of B), indexed by pitch class.
-const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H"];
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
+];
 
-struct Note {
+/// Fest verdrahtet, bis es einen Dateidialog gibt.
+const SONG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
+
+/// A note as the roll draws it (seconds as `f32`, only keys on the keyboard).
+struct RollNote {
     midi: u8,
     start: f32,
     duration: f32,
 }
 
-/// Placeholder song until MIDI import exists: C major scale up and down.
-fn demo_song() -> Vec<Note> {
-    let pitches = [60u8, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62, 60];
-    pitches
-        .iter()
-        .enumerate()
-        .map(|(i, &midi)| Note { midi, start: 0.5 + i as f32 * 0.45, duration: 0.4 })
+/// Loads the song and keeps only notes inside the keyboard range C4–H5 for now.
+fn load_roll_notes(path: &str) -> Vec<RollNote> {
+    let song = match song::Song::load(path) {
+        Ok(song) => song,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return Vec::new();
+        }
+    };
+    eprint!("{path}: {}", song.track_summary());
+    let keys = FIRST_MIDI..FIRST_MIDI + KEY_COUNT;
+    let (inside, outside): (Vec<_>, Vec<_>) =
+        song.notes.iter().partition(|n| keys.contains(&n.midi));
+    if !outside.is_empty() {
+        eprintln!("{} Noten außerhalb von C4–H5 ignoriert", outside.len());
+    }
+    inside
+        .into_iter()
+        .map(|n| RollNote {
+            midi: n.midi,
+            start: n.start_s as f32,
+            duration: n.duration_s as f32,
+        })
         .collect()
 }
 
 struct State {
     time: f32,
     show_note_names: bool,
-    song: Vec<Note>,
+    song: Vec<RollNote>,
 }
 
 fn initial_state() -> State {
-    State { time: 0.0, show_note_names: true, song: demo_song() }
+    State {
+        time: 0.0,
+        show_note_names: true,
+        song: load_roll_notes(SONG_PATH),
+    }
 }
 
 fn is_black(midi: u8) -> bool {
@@ -62,20 +90,34 @@ fn white_index(midi: u8) -> u8 {
 
 fn key_x(midi: u8) -> f32 {
     let x = white_index(midi) as f32 * WHITE_KEY_W;
-    if is_black(midi) { x + WHITE_KEY_W - BLACK_KEY_W / 2.0 } else { x }
+    if is_black(midi) {
+        x + WHITE_KEY_W - BLACK_KEY_W / 2.0
+    } else {
+        x
+    }
 }
 
 fn key_w(midi: u8) -> f32 {
-    if is_black(midi) { BLACK_KEY_W } else { WHITE_KEY_W }
+    if is_black(midi) {
+        BLACK_KEY_W
+    } else {
+        WHITE_KEY_W
+    }
 }
 
 fn is_sounding(s: &State, midi: u8) -> bool {
-    s.song.iter().any(|n| n.midi == midi && s.time >= n.start && s.time < n.start + n.duration)
+    s.song
+        .iter()
+        .any(|n| n.midi == midi && s.time >= n.start && s.time < n.start + n.duration)
 }
 
 fn note_roll(s: &State) -> El {
     let accent = tok::accent(0, true);
-    let mut roll = el().key("roll").size(STAGE_W, ROLL_H).fill(Color::srgb(0x15161a)).radius(8.0);
+    let mut roll = el()
+        .key("roll")
+        .size(STAGE_W, ROLL_H)
+        .fill(Color::srgb(0x15161a))
+        .radius(8.0);
     for note in &s.song {
         // Bottom edge of the note hits the keyboard when `time == note.start`.
         let bottom = ROLL_H - (note.start - s.time) * PX_PER_SECOND;
@@ -86,12 +128,23 @@ fn note_roll(s: &State) -> El {
         }
         let inset = 3.0;
         let mut bar = el()
-            .size(key_w(note.midi) - inset * 2.0, height.min(ROLL_H - top.max(0.0)))
+            .size(
+                key_w(note.midi) - inset * 2.0,
+                height.min(ROLL_H - top.max(0.0)),
+            )
             .absolute(key_x(note.midi) + inset, top.max(0.0))
             .radius(5.0)
-            .fill(if is_black(note.midi) { accent.mix(Color::srgb(0x000000), 0.35) } else { accent });
+            .fill(if is_black(note.midi) {
+                accent.mix(Color::srgb(0x000000), 0.35)
+            } else {
+                accent
+            });
         if s.show_note_names {
-            bar = bar.center().child(text(NOTE_NAMES[(note.midi % 12) as usize]).font(type_::LABEL).color(Color::srgb(0xffffff)));
+            bar = bar.center().child(
+                text(NOTE_NAMES[(note.midi % 12) as usize])
+                    .font(type_::LABEL)
+                    .color(Color::srgb(0xffffff)),
+            );
         }
         roll = roll.child(bar);
     }
@@ -103,19 +156,35 @@ fn keyboard(s: &State) -> El {
     let mut board = el().key("keyboard").size(STAGE_W, WHITE_KEY_H);
     // White keys first, black keys on top.
     let keys: Vec<u8> = (FIRST_MIDI..FIRST_MIDI + KEY_COUNT).collect();
-    for &midi in keys.iter().filter(|&&m| !is_black(m)).chain(keys.iter().filter(|&&m| is_black(m))) {
+    for &midi in keys
+        .iter()
+        .filter(|&&m| !is_black(m))
+        .chain(keys.iter().filter(|&&m| is_black(m)))
+    {
         let black = is_black(midi);
-        let base = if black { Color::srgb(0x1b1b1f) } else { Color::srgb(0xf4f2ee) };
+        let base = if black {
+            Color::srgb(0x1b1b1f)
+        } else {
+            Color::srgb(0xf4f2ee)
+        };
         let fill = if is_sounding(s, midi) { accent } else { base };
         let mut key = el()
             .key(format!("key-{midi}"))
-            .size(key_w(midi) - if black { 0.0 } else { 2.0 }, if black { BLACK_KEY_H } else { WHITE_KEY_H })
+            .size(
+                key_w(midi) - if black { 0.0 } else { 2.0 },
+                if black { BLACK_KEY_H } else { WHITE_KEY_H },
+            )
             .absolute(key_x(midi), 0.0)
             .radius(4.0)
             .fill(fill);
         if !black && s.show_note_names {
             let name = format!("{}{}", NOTE_NAMES[(midi % 12) as usize], midi / 12 - 1);
-            key = key.child(text(name).font(type_::LABEL).color(Color::srgb(0x6b6b70)).absolute(8.0, WHITE_KEY_H - 24.0));
+            key = key.child(
+                text(name)
+                    .font(type_::LABEL)
+                    .color(Color::srgb(0x6b6b70))
+                    .absolute(8.0, WHITE_KEY_H - 24.0),
+            );
         }
         board = board.child(key);
     }
@@ -143,10 +212,16 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         .gap(8.0)
         .center_y()
         .child(text("myPiano").font(type_::TITLE).color(t.text))
-        .child(text(format!("{:.2} s", s.time)).font(type_::LABEL).color(t.text_secondary))
+        .child(
+            text(format!("{:.2} s", s.time))
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
         .child(button("step", "+0,25 s", |s| s.time += 0.25))
         .child(button("reset", "Zurück", |s| s.time = 0.0))
-        .child(button("names", "Notennamen", |s| s.show_note_names = !s.show_note_names));
+        .child(button("names", "Notennamen", |s| {
+            s.show_note_names = !s.show_note_names
+        }));
     col()
         .w_full()
         .h_full()

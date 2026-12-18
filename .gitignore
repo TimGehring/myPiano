@@ -4,3 +4,7 @@
 # Obsidian: nur der Inhalt von docs/ wird versioniert, nicht die Workspace-Einstellungen
 docs/.obsidian/
 docs/.trash/
+
+# MIDI-Dateien sind meist urheberrechtlich geschützt: nur die selbst erzeugte Testdatei versionieren
+assets/midi/*
+!assets/midi/test.mid

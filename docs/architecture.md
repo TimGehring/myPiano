@@ -41,7 +41,7 @@
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { tracks, notes, duration }`, `Note { midi, start_s, duration_s, velocity, track }`, MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) | `midly` |
+| `song` | `Song { tracks, notes, duration_s }`, `Track { name, note_count }` (nur Spuren mit Noten), `Note { midi, start_s, duration_s, velocity, track }`, MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]] | `midly` |
 | `theory` | Notennamen (deutsch, H), Akkorderkennung aus Tonhöhenmenge | – |
 | `playback` | `Command`, `ClockAnchor`, **`Sequencer`** (rein: `advance(dt_song) -> Events`, `seek`, Spur-Gains) | – |
 | `audio` | cpal-Stream + rustysynth, verbindet Sequencer mit der Soundkarte, veröffentlicht Anker | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
@@ -55,4 +55,5 @@
 ## Offene Punkte
 - Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Erst mit eigenem Thread starten und später messen.
 - SoundFont: Auswahl und Lizenz, gebündelt oder per Dateidialog
-- Spuren automatisch in Melodie/Begleitung aufteilen (Spurname, Kanal, mittlere Tonhöhe)
+- Spuren automatisch in Melodie/Begleitung aufteilen (Spurname, Kanal, mittlere Tonhöhe). Viele Dateien haben keine Spurnamen (z. B. Bohemian Rhapsody: 13 Spuren, alle ohne Namen), dann helfen Instrument (Program Change) und Kanal. Schlagzeug (Kanal 10) gehört nicht auf die Klaviatur.
+- Format-0-Dateien haben alle Kanäle in einer Spur: für die Spurwahl nach Kanal aufteilen.

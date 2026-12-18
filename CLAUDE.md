@@ -21,4 +21,4 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 
 ## Arbeit prüfen
 - `cargo test`: Logik und headless UI-Tests (siehe Test in Rune `examples/hello`)
-- `cargo run -- --snap out.png --scene later`: rendert headless ein PNG. Damit visuelle Änderungen selbst prüfen.
+- `cargo run -- --snap target/roll.png --scene later`: rendert headless ein PNG (Snapshots immer nach `target/`, das ist schon ignoriert). Damit visuelle Änderungen selbst prüfen.
