@@ -18,8 +18,18 @@ Gelerntes über Rune. Rune hat kaum Doku, deshalb kommt hier **alles** rein, was
 - Tests: `rune::Runtime::new(state, view, size, Env {…})`, dann `rt.frame(dt)`, `rt.find("key")`, `rt.pointer_down/up`, `rt.presented("key")`
 - CLI: `cargo install --git https://github.com/anomalyco/rune --rev <rev> rune-cli` → `rune dev` (Hot-Reload), `rune bundle` (.app/.dmg)
 
+## Hochfrequente Werte & Hintergrund-Threads (aus `examples/live-values`, `crates/rune/README.md`)
+- `Live<T>` (`f32`, `[f32; 2]`, `[f32; 4]`, `Color`) und `LiveText`: `.set()` aus **beliebigen Threads**, ohne `view()` neu aufzurufen. Laut Doku 128-bit-atomare Snapshots, allokationsfrei, ignoriert NaN und klemmt ±inf, damit Audio-Callbacks nicht paniken.
+- Binden: `.live_opacity(&l)`, `.live_offset(&l)` (additiv in Parent-Punkten), `.live_rotation`, `.live_scale`, `.live_rect([x,y,w,h])`, `.live_fill(&Live<Color>)`, `.live_text(&lt)`
+- Glätten: `live.smooth(Spring::new(0.16, 0.0))`
+- `AppSpec.setup: Option<fn(&mut S, Waker)>`: einmal beim Start; hier Threads starten und `Live`-Klone hineingeben. `Waker` erzwingt einen Rebuild.
+- `AppSpec.poll: Option<fn(&mut S, t: f64, &mut Tx) -> bool>`: pro Frame, `true` = View neu bauen. Headless mit **virtueller Zeit** (`--snap x.png --at 2`), ideal für deterministische Snapshots.
+- „Zero work at rest“: `poll` nur `true` zurückgeben, wenn sich sichtbar etwas geändert hat.
+- Clipping: `.clip_soft(0.0)` oder `.clip_rounded(r)` auf einem nicht skalierten Parent-Viewport
+- Off-Thread-Arbeit: `rune::Latest<T>` (latest-wins), `rune::task::spawn`
+- Große Listen: `El::virtual_rows`, `rune::memo`
+
 ## Offen / zu erforschen
-- [ ] Animation pro Frame (Zeitachse): `App::on_frame_drawn`, `Tx`, `rune::Latest<T>`; Beispiele `odometer`, `live-values`, `video-player`
-- [ ] Clipping eines Containers (Noten außerhalb der Roll-Fläche)
+- [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
 - [ ] Datei-Dialog / Drag-and-drop (`examples/drop-files`)
 - [ ] Tastatureingaben (`KeyEvent`) für Leertaste = Play/Pause
