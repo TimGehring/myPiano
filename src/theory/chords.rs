@@ -263,28 +263,121 @@ pub struct ChordTimeline {
     pub spans: Vec<ChordSpan>,
 }
 
-impl ChordTimeline {
-    /// Ein Fenster pro Schlag: `beats` sind aufsteigende Schlaggrenzen, je zwei benachbarte
-    /// bilden ein Fenster. `notes` in beliebiger Reihenfolge (ohne Schlagzeug). Gleiche
-    /// Nachbarn werden zusammengelegt.
-    pub fn build(notes: &[Sounding], beats: &[f64]) -> ChordTimeline {
-        let mut sorted = notes.to_vec();
-        sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let mut pending = sorted.iter().peekable();
-        let mut active: Vec<Sounding> = Vec::new();
-        let mut spans: Vec<(f64, f64, Chord)> = Vec::new();
-        for w in beats.windows(2) {
-            let (from, to) = (w[0], w[1]);
-            while let Some(n) = pending.next_if(|n| n.start < to) {
-                active.push(*n);
+/// Ein Schlag mit seiner Stelle im Takt (für die Stabilisierung).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeatMark {
+    /// Beginn in Song-Sekunden.
+    pub time: f64,
+    /// Schlag im Takt ab 1.
+    pub beat: u32,
+    /// Schläge pro Takt.
+    pub per_bar: u32,
+}
+
+impl BeatMark {
+    /// Gleichmäßige Schläge zu den Zeiten `times`, `per_bar` pro Takt, beginnend mit Schlag 1.
+    pub fn bars(times: &[f64], per_bar: u32) -> Vec<BeatMark> {
+        let per_bar = per_bar.max(1);
+        times
+            .iter()
+            .enumerate()
+            .map(|(i, &time)| BeatMark {
+                time,
+                beat: i as u32 % per_bar + 1,
+                per_bar,
+            })
+            .collect()
+    }
+}
+
+/// Ergebnis der Erkennung für einen Schlag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BeatChord {
+    from: f64,
+    to: f64,
+    chord: Option<Chord>,
+    beat: u32,
+    per_bar: u32,
+}
+
+/// Erkennung pro Schlag: `beats` sind aufsteigende Schlaggrenzen, je zwei benachbarte bilden ein
+/// Fenster (der letzte Eintrag ist nur noch Ende). `notes` in beliebiger Reihenfolge.
+fn per_beat_chords(notes: &[Sounding], beats: &[BeatMark]) -> Vec<BeatChord> {
+    let mut sorted = notes.to_vec();
+    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut pending = sorted.iter().peekable();
+    let mut active: Vec<Sounding> = Vec::new();
+    let mut out = Vec::with_capacity(beats.len().saturating_sub(1));
+    for w in beats.windows(2) {
+        let (from, to) = (w[0].time, w[1].time);
+        while let Some(n) = pending.next_if(|n| n.start < to) {
+            active.push(*n);
+        }
+        active.retain(|n| n.end > from);
+        out.push(BeatChord {
+            from,
+            to,
+            chord: chord_in(&active, from, to),
+            beat: w[0].beat,
+            per_bar: w[0].per_bar,
+        });
+    }
+    out
+}
+
+/// Glättung (siehe [[0007-akkorderkennung]], Nachtrag): Ein Lauf gleicher Schläge mit anderem
+/// Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 beginnt;
+/// bei gleichem Grundton (nur Erweiterung oder Bass anders) erst ab einem halben Takt. Sonst
+/// bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein Akkord.
+fn stabilize(beats: &[BeatChord]) -> Vec<BeatChord> {
+    let mut out = Vec::with_capacity(beats.len());
+    let mut shown: Option<Chord> = None;
+    let mut i = 0;
+    while i < beats.len() {
+        let first = beats[i];
+        let len = beats[i..]
+            .iter()
+            .take_while(|b| b.chord == first.chord)
+            .count();
+        let accept = match (shown, first.chord) {
+            (now, next) if now == next => true,
+            (Some(now), Some(next)) if now.root == next.root => {
+                len as u32 >= first.per_bar.div_ceil(2)
             }
-            active.retain(|n| n.end > from);
-            let Some(chord) = chord_in(&active, from, to) else {
-                continue;
-            };
+            _ => len >= 2 || first.beat == 1,
+        };
+        if accept {
+            shown = first.chord;
+        }
+        out.extend(
+            beats[i..i + len]
+                .iter()
+                .map(|b| BeatChord { chord: shown, ..*b }),
+        );
+        i += len;
+    }
+    out
+}
+
+impl ChordTimeline {
+    /// Akkord-Zeitleiste eines Songs: Erkennung pro Schlag, dann geglättet (siehe
+    /// [`stabilize`]). Gleiche Nachbarn werden zusammengelegt, Schläge ohne Akkord sind Lücken.
+    pub fn build(notes: &[Sounding], beats: &[BeatMark]) -> ChordTimeline {
+        ChordTimeline::from_beats(&stabilize(&per_beat_chords(notes, beats)))
+    }
+
+    /// Wie [`Self::build`], aber ungeglättet: das rohe Ergebnis jedes Schlags.
+    pub fn per_beat(notes: &[Sounding], beats: &[BeatMark]) -> ChordTimeline {
+        ChordTimeline::from_beats(&per_beat_chords(notes, beats))
+    }
+
+    fn from_beats(beats: &[BeatChord]) -> ChordTimeline {
+        let mut spans: Vec<(f64, f64, Chord)> = Vec::new();
+        for b in beats {
+            let Some(chord) = b.chord else { continue };
             match spans.last_mut() {
-                Some((_, end, last)) if *last == chord && *end == from => *end = to,
-                _ => spans.push((from, to, chord)),
+                Some((_, end, last)) if *last == chord && *end == b.from => *end = b.to,
+                _ => spans.push((b.from, b.to, chord)),
             }
         }
         ChordTimeline {
@@ -494,14 +587,28 @@ mod tests {
         assert_eq!(p.weight[0], 1.0);
     }
 
-    fn timeline_of(chords: &[(&[u8], f64, f64)], beats: &[f64]) -> ChordTimeline {
-        let notes: Vec<Sounding> = chords
+    fn notes_of(chords: &[(&[u8], f64, f64)]) -> Vec<Sounding> {
+        chords
             .iter()
             .flat_map(|&(midis, start, end)| {
                 midis.iter().map(move |&midi| Sounding { midi, start, end })
             })
-            .collect();
-        ChordTimeline::build(&notes, beats)
+            .collect()
+    }
+
+    /// Geglättete Zeitleiste; `beats` beginnen auf Schlag 1, `per_bar` Schläge pro Takt.
+    fn timeline_of(chords: &[(&[u8], f64, f64)], beats: &[f64], per_bar: u32) -> ChordTimeline {
+        ChordTimeline::build(&notes_of(chords), &BeatMark::bars(beats, per_bar))
+    }
+
+    /// Ungeglättet (rohes Ergebnis pro Schlag).
+    fn per_beat_of(chords: &[(&[u8], f64, f64)], beats: &[f64]) -> ChordTimeline {
+        ChordTimeline::per_beat(&notes_of(chords), &BeatMark::bars(beats, 4))
+    }
+
+    /// Ganze Sekunden als Schläge: 0, 1, …, `n`.
+    fn seconds(n: u32) -> Vec<f64> {
+        (0..=n).map(f64::from).collect()
     }
 
     fn spans(t: &ChordTimeline) -> Vec<(f64, f64, &str)> {
@@ -509,22 +616,121 @@ mod tests {
     }
 
     /// Schläge werden ungleich lang (Tempowechsel von 120 auf 60 BPM bei 1 s): Fenster folgen
-    /// den Schlägen, gleiche Nachbarn werden eins, ein Schlag ohne Akkord ist eine Lücke.
+    /// den Schlägen, gleiche Nachbarn werden eins, ein Takt-Anfang ohne Akkord ist eine Lücke.
     #[test]
     fn timeline_follows_the_beats_and_merges_neighbours() {
-        let beats = [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0];
+        let beats = [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let t = timeline_of(
             &[
                 (&[48, 52, 55], 0.0, 1.0),     // C über zwei kurze Schläge
                 (&[45, 48, 52], 1.0, 3.0),     // Am über zwei lange
-                (&[60], 3.0, 4.0),             // nur ein Ton: kein Akkord
-                (&[43, 47, 50, 53], 4.0, 5.0), // G7
+                (&[60], 3.0, 4.0),             // Schlag 1, nur ein Ton: kein Akkord
+                (&[43, 47, 50, 53], 4.0, 6.0), // G7
             ],
             &beats,
+            4,
         );
         assert_eq!(
             spans(&t),
-            [(0.0, 1.0, "C"), (1.0, 3.0, "Am"), (4.0, 5.0, "G7")]
+            [(0.0, 1.0, "C"), (1.0, 3.0, "Am"), (4.0, 6.0, "G7")]
+        );
+    }
+
+    const C: &[u8] = &[48, 52, 55];
+    const C7: &[u8] = &[48, 52, 55, 58];
+    const F: &[u8] = &[41, 45, 48];
+    const G: &[u8] = &[43, 47, 50];
+    const AM: &[u8] = &[45, 48, 52];
+    const AS: &[u8] = &[44, 48, 51];
+    const AS7: &[u8] = &[44, 48, 51, 54];
+
+    /// Ein Akkord für einen einzelnen Schlag mitten im Takt gilt nicht, der alte klingt weiter.
+    #[test]
+    fn a_single_beat_inside_a_bar_does_not_count() {
+        let t = timeline_of(
+            &[(C, 0.0, 2.0), (F, 2.0, 3.0), (C, 3.0, 4.0)],
+            &seconds(4),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 4.0, "C")]);
+        // Ein-Schlag-Akkord auf Schlag 4 vor dem neuen Takt: auch nicht.
+        let t = timeline_of(
+            &[(C, 0.0, 3.0), (G, 3.0, 4.0), (AM, 4.0, 8.0)],
+            &seconds(8),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 4.0, "C"), (4.0, 8.0, "Am")]);
+    }
+
+    /// Zwei Schläge in Folge reichen überall, ein einzelner nur auf Schlag 1.
+    #[test]
+    fn two_beats_or_the_downbeat_make_a_new_chord() {
+        let t = timeline_of(&[(C, 0.0, 2.0), (AM, 2.0, 4.0)], &seconds(4), 4);
+        assert_eq!(spans(&t), [(0.0, 2.0, "C"), (2.0, 4.0, "Am")]);
+        let t = timeline_of(
+            &[(C, 0.0, 4.0), (F, 4.0, 5.0), (G, 5.0, 8.0)],
+            &seconds(8),
+            4,
+        );
+        assert_eq!(
+            spans(&t),
+            [(0.0, 4.0, "C"), (4.0, 5.0, "F"), (5.0, 8.0, "G")]
+        );
+    }
+
+    /// Nur die Erweiterung wechselt (As ↔ As7): erst ab einem halben Takt, auch auf Schlag 1.
+    #[test]
+    fn an_extension_change_needs_half_a_bar() {
+        // 4/4: As7 für einen Schlag auf Schlag 1 → bleibt As.
+        let t = timeline_of(
+            &[(AS, 0.0, 4.0), (AS7, 4.0, 5.0), (AS, 5.0, 8.0)],
+            &seconds(8),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 8.0, "As")]);
+        // Zwei Schläge = halber Takt → As7 gilt.
+        let t = timeline_of(&[(AS, 0.0, 2.0), (AS7, 2.0, 4.0)], &seconds(4), 4);
+        assert_eq!(spans(&t), [(0.0, 2.0, "As"), (2.0, 4.0, "As7")]);
+        // 3/4: halber Takt aufgerundet = 2 Schläge.
+        let t = timeline_of(
+            &[(C, 0.0, 3.0), (C7, 3.0, 4.0), (C, 4.0, 6.0)],
+            &seconds(6),
+            3,
+        );
+        assert_eq!(spans(&t), [(0.0, 6.0, "C")]);
+        let t = timeline_of(
+            &[(C, 0.0, 3.0), (C7, 3.0, 5.0), (C, 5.0, 6.0)],
+            &seconds(6),
+            3,
+        );
+        // C7 gilt (2 Schläge); das letzte C dauert nur einen Schlag, also bleibt C7.
+        assert_eq!(spans(&t), [(0.0, 3.0, "C"), (3.0, 6.0, "C7")]);
+        // Umkehrung (C → C/E) zählt wie eine Erweiterung.
+        let c6 = &[40u8, 48, 55]; // E2 C3 G3 = C/E
+        let t = timeline_of(&[(C, 0.0, 3.0), (c6, 3.0, 4.0)], &seconds(4), 4);
+        assert_eq!(spans(&t), [(0.0, 4.0, "C")]);
+    }
+
+    /// „Kein Akkord“ zählt wie ein Akkord: ein unklarer Schlag unterbricht nicht, zwei schon.
+    #[test]
+    fn a_short_gap_keeps_the_chord() {
+        let t = timeline_of(&[(C, 0.0, 2.0), (C, 3.0, 4.0)], &seconds(4), 4);
+        assert_eq!(spans(&t), [(0.0, 4.0, "C")]);
+        let t = timeline_of(&[(C, 0.0, 2.0)], &seconds(4), 4);
+        assert_eq!(spans(&t), [(0.0, 2.0, "C")]);
+        // Am Songanfang: ein Ein-Schlag-Akkord mitten im Takt erscheint nicht.
+        let t = timeline_of(&[(C, 1.0, 2.0)], &seconds(4), 4);
+        assert!(spans(&t).is_empty());
+    }
+
+    /// Ungeglättet bleibt jeder Schlag sichtbar (zum Vergleich und für Tests der Erkennung).
+    #[test]
+    fn per_beat_is_unsmoothed() {
+        let chords = [(C, 0.0, 2.0), (F, 2.0, 3.0), (C, 3.0, 4.0)];
+        let t = per_beat_of(&chords, &seconds(4));
+        assert_eq!(
+            spans(&t),
+            [(0.0, 2.0, "C"), (2.0, 3.0, "F"), (3.0, 4.0, "C")]
         );
     }
 
@@ -532,7 +738,7 @@ mod tests {
     /// nichts als einen Mischakkord.
     #[test]
     fn a_change_inside_a_beat_does_not_invent_a_chord() {
-        let t = timeline_of(
+        let t = per_beat_of(
             &[(&[48, 52, 55], 0.0, 1.5), (&[49, 53, 56], 1.5, 3.0)],
             &[0.0, 1.0, 2.0, 3.0],
         );
@@ -541,7 +747,7 @@ mod tests {
 
     #[test]
     fn lookup_current_and_next() {
-        let t = timeline_of(
+        let t = per_beat_of(
             &[(&[48, 52, 55], 0.0, 1.0), (&[45, 48, 52], 2.0, 3.0)],
             &[0.0, 1.0, 2.0, 3.0],
         );

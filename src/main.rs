@@ -156,7 +156,11 @@ fn song_chords(song: &song::Song) -> ChordTimeline {
 
 /// Lesbare Liste der Akkorde mit Takt und Schlag ihres Beginns.
 fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String {
-    let mut out = format!("{} Akkordwechsel\n", chords.spans.len());
+    let mut out = format!(
+        "{} Akkordwechsel (ungeglättet {})\n",
+        chords.spans.len(),
+        song.chords_per_beat().spans.len()
+    );
     for span in &chords.spans {
         let i = song.beats.partition_point(|b| b.time_s < span.start - 1e-9);
         let at = song

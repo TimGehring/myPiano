@@ -34,3 +34,27 @@ Schritt 5 soll über der Klaviatur den Akkord zeigen, der gerade klingt, und den
 - Symmetrische Akkorde (aug, dim7) heißen nach ihrem Bass.
 - Schwellen (20 %, 0,4, 0,1, 0,05) sind an den Tests und an Bohemian Rhapsody eingestellt. Werden sie geändert, die Tests in `theory::chords` sind der Maßstab.
 - Backlog: Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise, Akkordnamen als Markierungen in der Roll.
+
+## Nachtrag: Stabilisierung (2026-12-18)
+**Anlass:** Mit Bohemian Rhapsody wechselte die Anzeige oft für einen einzelnen Schlag: As → As7 → As, B ↔ B6, dazu Fehlgriffe wie Gsus2 mitten in Gm, wenn ein Melodieton einen ganzen Schlag klingt. Das liest sich beim Spielen wie Flackern.
+
+**Entscheidung:** Die Erkennung pro Schlag bleibt, wie sie ist. Danach glättet eine zweite reine Stufe die Folge (`ChordTimeline::build`; ungeglättet weiter als `ChordTimeline::per_beat`):
+- Gleiche Schläge in Folge bilden einen **Lauf**. Ein Lauf mit einem anderen Ergebnis als dem gezeigten Akkord **gilt nur**,
+  - wenn er **≥ 2 Schläge** dauert **oder auf Schlag 1** eines Takts beginnt;
+  - bei **gleichem Grundton** (nur Erweiterung oder Bass anders: As ↔ As7, B ↔ B6, C ↔ C/E), wenn er **≥ einen halben Takt** dauert (aufgerundet: 4/4 und 3/4 → 2 Schläge). Hier hilft Schlag 1 nicht.
+- Gilt ein Lauf nicht, klingt der bisherige Akkord in der Anzeige weiter.
+- **„Kein Akkord“ ist ein Ergebnis wie jedes andere:** Ein einzelner unklarer Schlag mitten in einem Akkord unterbricht die Anzeige nicht. Eine Lücke entsteht erst ab 2 Schlägen oder ab Schlag 1.
+- Weil die Zeitleiste vorab berechnet wird, gilt ein angenommener Akkord **ab dem Beginn seines Laufs**. Die Anzeige hinkt also nicht nach.
+- Dafür kennt die Zeitleiste pro Schlag seine Stelle im Takt: `BeatMark { time, beat, per_bar }` (aus `Song::beats`).
+
+**Alternativen:**
+- **Melodietöne geringer gewichten** (z. B. die höchste Stimme): hilft gegen Durchgangstöne, aber nicht gegen As ↔ As7, wenn die Sept wirklich klingt. Und die Melodie ist oft Teil des Akkords.
+- **Größere Fenster** (halber Takt statt Schlag): glättet auch, verschiebt aber echte Wechsel auf Schlag 2 oder 4 und mischt dort zwei Akkorde.
+- **Hysterese im Score** (neuer Akkord braucht Vorsprung): schwer zu erklären und an die Schwellen gekoppelt. Regeln über Schläge und Takte sind musikalisch lesbar.
+
+**Folgen:**
+- Ein echter Akkord, der nur einen Schlag mitten im Takt dauert (Durchgangsakkord), wird nicht angezeigt. Das ist gewollt.
+- Ein Wechsel nur der Erweiterung auf der letzten Viertel eines Takts (z. B. C → C7 vor F) erscheint nicht.
+- Die ungeglättete Folge bleibt über `per_beat` erreichbar (Tests, Vergleich).
+- Die Regeln hängen an der Taktart **der Datei**. „Queen - Bohemian Rhapsody.mid“ deklariert 2/4 (das Original steht in 4/4): Dort ist jeder zweite Schlag ein Schlag 1, und ein halber Takt ist ein Schlag. Die Glättung greift hier also schwächer (254 → 192 Wechsel, im 4/4-Solo 66 → 24).
+

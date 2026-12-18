@@ -15,7 +15,7 @@ use std::path::Path;
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
-use crate::theory::chords::{ChordTimeline, Sounding};
+use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
 
 /// MIDI-Standard, wenn eine Datei kein Tempo setzt: 120 BPM.
 const DEFAULT_US_PER_BEAT: u32 = 500_000;
@@ -125,6 +125,8 @@ pub struct Beat {
     pub bar: u32,
     /// Schlag im Takt ab 1.
     pub beat: u32,
+    /// Schläge pro Takt (aus der Taktart).
+    pub per_bar: u32,
 }
 
 impl Beat {
@@ -140,6 +142,7 @@ impl Beat {
                 time_s: f64::from(i) * interval_s,
                 bar: i / per_bar + 1,
                 beat: i % per_bar + 1,
+                per_bar,
             })
             .collect()
     }
@@ -331,10 +334,30 @@ impl Song {
     }
 
     /// Akkord-Zeitleiste aus allen Stimmen außer Schlagzeug, unabhängig von der Sichtbarkeit,
-    /// ein Fenster pro Schlag.
+    /// ein Fenster pro Schlag, geglättet.
     pub fn chords(&self) -> ChordTimeline {
-        let notes: Vec<Sounding> = self
-            .notes
+        ChordTimeline::build(&self.sounding(), &self.beat_marks())
+    }
+
+    /// Wie [`Self::chords`], aber ungeglättet (rohes Ergebnis pro Schlag).
+    pub fn chords_per_beat(&self) -> ChordTimeline {
+        ChordTimeline::per_beat(&self.sounding(), &self.beat_marks())
+    }
+
+    fn beat_marks(&self) -> Vec<BeatMark> {
+        self.beats
+            .iter()
+            .map(|b| BeatMark {
+                time: b.time_s,
+                beat: b.beat,
+                per_bar: b.per_bar,
+            })
+            .collect()
+    }
+
+    /// Alle Noten außer Schlagzeug, für die Akkorderkennung.
+    fn sounding(&self) -> Vec<Sounding> {
+        self.notes
             .iter()
             .filter(|n| n.channel != DRUM_CHANNEL)
             .map(|n| Sounding {
@@ -342,9 +365,7 @@ impl Song {
                 start: n.start_s,
                 end: n.end_s(),
             })
-            .collect();
-        let beats: Vec<f64> = self.beats.iter().map(|b| b.time_s).collect();
-        ChordTimeline::build(&notes, &beats)
+            .collect()
     }
 
     /// Ein leerer Song (z. B. wenn eine Datei nicht lesbar ist).
@@ -659,6 +680,7 @@ pub fn beat_grid(
                 time_s,
                 bar,
                 beat: beat % per_bar + 1,
+                per_bar,
             });
             if time_s >= duration_s {
                 return beats;

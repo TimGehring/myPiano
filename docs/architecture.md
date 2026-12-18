@@ -109,7 +109,7 @@ Begründung und Alternativen: [[0007-akkorderkennung]].
 - Tasten: nur C mit Oktave (bei 88 Tasten ist nur dort Platz). Balken: Name ohne Oktave, wenn der Balken groß genug ist.
 
 ### Schlagraster (`song`)
-- `Song::beats: Vec<Beat { time_s, bar, beat }>`: Beginn jedes Schlags in Song-Sekunden (über die Tempo-Map), Takt und Schlag ab 1. Das Raster reicht über das Songende hinaus bis zur ersten Schlaggrenze ≥ `duration_s`, sodass aufeinanderfolgende Einträge die Fenster bilden.
+- `Song::beats: Vec<Beat { time_s, bar, beat, per_bar }>`: Beginn jedes Schlags in Song-Sekunden (über die Tempo-Map), Takt und Schlag ab 1. Das Raster reicht über das Songende hinaus bis zur ersten Schlaggrenze ≥ `duration_s`, sodass aufeinanderfolgende Einträge die Fenster bilden.
 - Schlag = Nenner der Taktart (Time-Signature-Meta, ohne Angabe 4/4). 6/8, 9/8, 12/8 zählen in punktierten Vierteln. Eine neue Taktart beginnt an ihrem Tick einen neuen Takt.
 - SMPTE-Zeitbasis: Raster von 0,5 s, 4 Schläge pro Takt.
 
@@ -120,10 +120,14 @@ Begründung und Alternativen: [[0007-akkorderkennung]].
   2. Jede Schablone auf jedem Grundton: `Σ Gewicht innen − Σ Gewicht außen − 0,1 × fehlend + 0,05 (Grundton = Bass)`, Gewichte normiert auf Summe 1. Fehlen darf nur die Quinte eines Vierklangs.
   3. Bester Wert < 0,4 → kein Akkord. Gleichstand: einfacherer Typ, dann tieferer Grundton.
   4. Bass = tiefste Note mit ≥ 20 % Klingdauer. Schrägstrich nur, wenn er ein Akkordton ≠ Grundton ist.
-- `ChordTimeline::build(notes, beats)`: ein Fenster pro Schlag, alle Stimmen außer Schlagzeug, Sichtbarkeit egal. Gleiche Nachbarn werden zusammengelegt, Fenster ohne Akkord fallen weg (Lücken). Ergebnis: `spans: Vec<ChordSpan { start, end, chord, name: Arc<str> }>`, sortiert, ohne Überlappung.
+- `ChordTimeline::build(notes, beats: &[BeatMark { time, beat, per_bar }])`: ein Fenster pro Schlag, alle Stimmen außer Schlagzeug, Sichtbarkeit egal. Danach **Glättung** (Nachtrag in [[0007-akkorderkennung]]):
+  - Ein Lauf gleicher Schläge mit anderem Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 beginnt.
+  - Gleicher Grundton (nur Erweiterung oder Bass anders, z. B. As ↔ As7, C ↔ C/E): erst ab einem halben Takt (aufgerundet), Schlag 1 hilft nicht.
+  - Gilt ein Lauf nicht, bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein Akkord. Ein angenommener Akkord gilt ab Beginn seines Laufs (vorab berechnet, also ohne Verzögerung).
+  - Gleiche Nachbarn werden zusammengelegt, Schläge ohne Akkord fallen weg (Lücken). `ChordTimeline::per_beat` liefert dasselbe ungeglättet. Ergebnis: `spans: Vec<ChordSpan { start, end, chord, name: Arc<str> }>`, sortiert, ohne Überlappung.
 - `ChordTimeline::at(pos) -> (aktuell, nächster)`: Binärsuche. Aktuell = Spanne mit `start ≤ pos < end`, nächster = erste Spanne mit `start > pos`.
 - Gebaut einmal pro Song (`Song::chords`, in `State::new` und beim Öffnen), geteilt als `Arc` in jeder `Timeline`. Ein Sichtbarkeits-Schalter rechnet sie nicht neu.
-- `--chords` druckt die Zeitleiste beim Laden (Takt:Schlag, Sekunde, Name), zum Vergleich mit den Noten.
+- `--chords` druckt die Zeitleiste beim Laden (Takt:Schlag, Sekunde, Name, dazu die Anzahl ungeglättet), zum Vergleich mit den Noten. Takte zählen nach der Taktart der Datei (Queen-Datei: 2/4, also doppelt so viele Takte wie in 4/4-Noten).
 
 ### Anzeige
 - `Frame` trägt `chord` und `next_chord` als `Option<Arc<str>>` (Klon aus der Zeitleiste, keine Allokation). `LiveTargets::show` setzt die beiden `LiveText` nur, wenn sich der Name ändert (`ShowCache`, Vergleich per Zeiger). Die View bindet sie einmal; während der Wiedergabe läuft `view()` weiter nicht.
@@ -131,8 +135,8 @@ Begründung und Alternativen: [[0007-akkorderkennung]].
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { voices, notes, controls, beats, duration_s }`, `Beat { time_s, bar, beat }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
-| `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `ChordTimeline` | – |
+| `song` | `Song { voices, notes, controls, beats, duration_s }`, `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
+| `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `BeatMark`, `ChordTimeline` (`build` geglättet, `per_beat`) | – |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite) | – |
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
