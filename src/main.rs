@@ -192,17 +192,24 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     ended
 }
 
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+/// Fensterweite Tastenbelegung. Läuft als `on_key_capture` VOR dem fokussierten Element:
+/// Die Leertaste ist immer Play/Pause, auch wenn ein Button den Fokus hat (sonst würde sie den
+/// Button drücken). Ausnahmen: ein Textfeld hat den Fokus (gibt es noch keins) und Tasten-Repeats
+/// (gedrückt gehaltene Leertaste soll nicht flackern).
+fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
-    if plain && matches!(&ev.key, Key::Text(t) if t == " ") {
-        s.toggle_play();
-        return true;
+    let space = matches!(&ev.key, Key::Text(t) if t == " ");
+    if !(plain && space) || tx.text_focused() {
+        return false;
     }
-    false
+    if !tx.key_repeat() {
+        s.toggle_play();
+    }
+    true
 }
 
 fn main() {
-    rune::run(AppSpec::<State> {
+    let spec = AppSpec::<State> {
         scenes: &[
             ("later", |s| s.seek(2.0)),
             ("playing", |s| s.toggle_play()),
@@ -213,9 +220,9 @@ fn main() {
         ],
         setup: Some(setup),
         poll: Some(poll),
-        on_key: Some(on_key),
         ..AppSpec::new("myPiano", (960.0, 700.0), initial_state, ui::view)
-    });
+    };
+    rune::App::new(spec).on_key_capture(on_key_capture).run();
 }
 
 #[cfg(test)]
@@ -230,6 +237,7 @@ mod tests {
     fn runtime() -> Runtime<State> {
         let mut rt = Runtime::new(test_state(), ui::view, (960.0, 700.0), Env::new(true, 1.0));
         rt.poll = Some(poll);
+        rt.hooks.on_key_capture = Some(on_key_capture);
         rt.frame(0.0);
         rt
     }
@@ -273,18 +281,65 @@ mod tests {
         assert!((pos - 1.0).abs() < 0.05, "position {pos}");
     }
 
-    #[test]
-    fn space_toggles_play_and_rewind_returns_to_start() {
-        let mut s = test_state();
-        let space = KeyEvent {
+    fn space() -> KeyEvent {
+        KeyEvent {
             key: Key::Text(" ".into()),
             mods: Default::default(),
-        };
-        assert!(on_key(&mut s, &space, &mut Tx::default()));
-        assert!(s.clock.is_playing());
-        s.seek(3.0);
-        s.rewind();
-        assert_eq!(s.clock.position(), 0.0);
+        }
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let r = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+            .rect;
+        let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    }
+
+    fn focused(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    }
+
+    #[test]
+    fn space_toggles_play_and_rewind_returns_to_start() {
+        let mut rt = runtime();
+        rt.key(space());
+        rt.frame(0.0);
+        assert!(rt.state.clock.is_playing());
+        rt.state.seek(3.0);
+        rt.state.rewind();
+        assert_eq!(rt.state.clock.position(), 0.0);
+    }
+
+    /// Hat ein Button den Fokus, würde Rune die Leertaste an ihn geben. `on_key_capture` fängt
+    /// sie vorher ab: Play/Pause schaltet, der Button wird nicht gedrückt.
+    #[test]
+    fn space_plays_even_when_a_button_has_focus() {
+        let mut rt = runtime();
+        click(&mut rt, "names"); // fokussiert den Button und schaltet die Namen aus
+        assert_eq!(focused(&rt).as_deref(), Some("names"));
+        assert!(!rt.state.show_note_names);
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert!(rt.state.clock.is_playing(), "space started playback");
+        assert!(
+            !rt.state.show_note_names,
+            "space did not press the focused button"
+        );
+
+        rt.key(space());
+        rt.frame(0.0);
+        assert!(!rt.state.clock.is_playing());
+        assert_eq!(focused(&rt).as_deref(), Some("names"), "focus stays");
     }
 
     #[test]
