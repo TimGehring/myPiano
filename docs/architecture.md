@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Entwurf für Schritt 1 bis 3 (MIDI-Import, Zeitachse, Audio). Begründungen: [[0003-zeitachse-live-bindings]].
+> Stand: 18.12.2026, Schritt 1 und 2 umgesetzt, Schritt 3 (Audio) geplant. Begründungen: [[0003-zeitachse-live-bindings]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -43,17 +43,21 @@
 |---|---|---|
 | `song` | `Song { tracks, notes, duration_s }`, `Track { name, note_count }` (nur Spuren mit Noten), `Note { midi, start_s, duration_s, velocity, track }`, MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]] | `midly` |
 | `theory` | Notennamen (deutsch, H), Akkorderkennung aus Tonhöhenmenge | – |
-| `playback` | `Command`, `ClockAnchor`, **`Sequencer`** (rein: `advance(dt_song) -> Events`, `seek`, Spur-Gains) | – |
+| `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite), Notennamen | – |
+| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed`, alles `&self`), `ClockAnchor` (rein), `WallClock` (Instant, bis Schritt 3), `VirtualClock` (headless/Tests); später `Command`, **`Sequencer`**, `AudioClock` | – |
 | `audio` | cpal-Stream + rustysynth, verbindet Sequencer mit der Soundkarte, veröffentlicht Anker | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
-| `display_clock` | Thread, der Anker extrapoliert und die Live-Werte setzt | `rune::Live` |
-| `ui` | `roll`, `keyboard`, `controls`, `track_picker`; nur Aufbau, keine Logik | `rune` |
+| `display_clock` | `Timeline` + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow pro Taste, Sekunden), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung) | `rune::Live` |
+| `ui` | `controls`, `note_roll`, `keyboard` (später `track_picker`); nur Aufbau, keine Logik | `rune`, `rune-kit` |
 
 ## Headless & Tests
-- Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Dafür gibt es einen `VirtualClock`, der `pos = t × speed` liefert, ohne Audio. So bleiben Snapshots und Tests deterministisch.
-- `Clock` als Trait: `AudioClock` (echt) und `VirtualClock` (Tests, Snapshots). Die Display-Logik („aus pos die Live-Werte berechnen“) ist eine reine Funktion und für beide gleich.
+- Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
+- `Clock` als Trait: `WallClock` (jetzt), `AudioClock` (Schritt 3) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle.
+- Scenes: `later` (pausiert bei 2 s), `playing` (spielt ab 0), `slow` (50 %). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
+- Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein.
+- Noten außerhalb von A0–C8 haben keine Taste und werden (mit Log-Zeile) nicht gezeichnet; alle anderen liegen im Bereich, weil er aus den Noten folgt.
 
 ## Offene Punkte
-- Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Erst mit eigenem Thread starten und später messen.
+- Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Eigener Thread umgesetzt; Rendering-Messung siehe [[rune-notes]] (kein `memo` nötig).
 - SoundFont: Auswahl und Lizenz, gebündelt oder per Dateidialog
 - Spuren automatisch in Melodie/Begleitung aufteilen (Spurname, Kanal, mittlere Tonhöhe). Viele Dateien haben keine Spurnamen (z. B. Bohemian Rhapsody: 13 Spuren, alle ohne Namen), dann helfen Instrument (Program Change) und Kanal. Schlagzeug (Kanal 10) gehört nicht auf die Klaviatur.
 - Format-0-Dateien haben alle Kanäle in einer Spur: für die Spurwahl nach Kanal aufteilen.

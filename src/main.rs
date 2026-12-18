@@ -1,262 +1,298 @@
-//! myPiano – Schritt 1: Prototyp mit MIDI-Import.
-//! Zeichnet eine Klaviatur (C4–H5) und die Noten aus `assets/midi/test.mid`.
-//! Mit den Buttons lässt sich die Zeit manuell vorspulen. Die echte Zeitachse folgt in Schritt 2.
+//! myPiano – Schritt 2: Zeitachse.
+//! Lädt einen Song, zeigt alle Noten als fallende Balken über einer Klaviatur passend zum
+//! Tonumfang und spielt sie mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler ab.
 //!
-//! `cargo run` öffnet das Fenster; `cargo run -- --snap target/roll.png --scene later` rendert headless.
+//! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
+//! - `cargo run -- --snap target/roll.png --scene later` rendert headless
 
 #![forbid(unsafe_code)]
 
+mod display_clock;
+mod keys;
+mod playback;
 mod song;
+mod ui;
 
-use rune::tok::{self, type_};
-use rune::{AppSpec, Color, Cx, El, col, el, row, text};
+use std::cell::Cell;
+use std::sync::Arc;
 
-const WHITE_KEY_W: f32 = 56.0;
-const WHITE_KEY_H: f32 = 150.0;
-const BLACK_KEY_W: f32 = 34.0;
-const BLACK_KEY_H: f32 = 94.0;
-const ROLL_H: f32 = 420.0;
+use rune::{AppSpec, Key, KeyEvent, Tx, Waker};
+
+use display_clock::{DisplayClock, LiveTargets, Timeline};
+use keys::KeyRange;
+use playback::{Clock, VirtualClock, WallClock};
+
+/// Vertikaler Maßstab der Notenrolle.
 const PX_PER_SECOND: f32 = 110.0;
-const FIRST_MIDI: u8 = 60; // C4
-const OCTAVES: u8 = 2;
-const KEY_COUNT: u8 = OCTAVES * 12;
-const STAGE_W: f32 = (OCTAVES as f32) * 7.0 * WHITE_KEY_W;
 
-/// German note names (H instead of B), indexed by pitch class.
-const NOTE_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
-];
+/// Standard-Song, bis es einen Dateidialog gibt. Anderer Song: `--song PFAD`.
+const DEFAULT_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
 
-/// Fest verdrahtet, bis es einen Dateidialog gibt.
-const SONG_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
-
-/// A note as the roll draws it (seconds as `f32`, only keys on the keyboard).
-struct RollNote {
-    midi: u8,
-    start: f32,
-    duration: f32,
+/// A note as the roll draws it (song seconds as `f32`).
+pub struct RollNote {
+    pub midi: u8,
+    pub start: f32,
+    pub duration: f32,
+    pub track: usize,
 }
 
-/// Loads the song and keeps only notes inside the keyboard range C4–H5 for now.
-fn load_roll_notes(path: &str) -> Vec<RollNote> {
-    let song = match song::Song::load(path) {
-        Ok(song) => song,
+/// Woher die Position kommt: echte Uhr mit Display-Clock-Thread, oder virtuelle Zeit aus `poll`.
+enum Driver {
+    Wall(Option<DisplayClock>),
+    Virtual(Arc<VirtualClock>),
+}
+
+pub struct State {
+    pub notes: Arc<Vec<RollNote>>,
+    pub timeline: Arc<Timeline>,
+    pub clock: Arc<dyn Clock>,
+    driver: Driver,
+    pub live: LiveTargets,
+    pub show_note_names: bool,
+    pub speed_pct: f32,
+    /// Zählt `view()`-Aufrufe (Test: keine Rebuilds während der Wiedergabe).
+    pub view_builds: Cell<u32>,
+}
+
+impl State {
+    fn new(song: &song::Song, headless: bool) -> State {
+        let range = KeyRange::for_notes(song.notes.iter().map(|n| n.midi));
+        let timeline = Arc::new(Timeline::new(song, range, PX_PER_SECOND));
+        let (clock, driver): (Arc<dyn Clock>, Driver) = if headless {
+            let clock = Arc::new(VirtualClock::new());
+            (clock.clone(), Driver::Virtual(clock))
+        } else {
+            (Arc::new(WallClock::new()), Driver::Wall(None))
+        };
+        // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
+        // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.
+        let beyond = song
+            .notes
+            .iter()
+            .filter(|n| !range.contains(n.midi))
+            .count();
+        if beyond > 0 {
+            eprintln!("{beyond} Noten außerhalb von A0–C8 nicht darstellbar");
+        }
+        let notes = song
+            .notes
+            .iter()
+            .filter(|n| range.contains(n.midi))
+            .map(|n| RollNote {
+                midi: n.midi,
+                start: n.start_s as f32,
+                duration: n.duration_s as f32,
+                track: n.track,
+            })
+            .collect();
+        let s = State {
+            notes: Arc::new(notes),
+            live: LiveTargets::new(&timeline),
+            timeline,
+            clock,
+            driver,
+            show_note_names: true,
+            speed_pct: 100.0,
+            view_builds: Cell::new(0),
+        };
+        s.clock_changed();
+        s
+    }
+
+    /// Nach jeder Änderung an der Clock: Live-Werte nachziehen.
+    fn clock_changed(&self) {
+        match &self.driver {
+            Driver::Wall(Some(display)) => display.wake(),
+            Driver::Wall(None) | Driver::Virtual(_) => self.show_now(),
+        }
+    }
+
+    /// Setzt die Live-Werte direkt für die aktuelle Position (ohne Thread).
+    fn show_now(&self) {
+        let frame = self.timeline.frame(self.clock.position());
+        self.live.show(&frame, &mut None);
+    }
+
+    pub fn toggle_play(&mut self) {
+        if !self.clock.is_playing() && self.clock.position() >= self.timeline.duration_s {
+            self.clock.seek(0.0); // am Ende: von vorn
+        }
+        self.clock.toggle();
+        self.clock_changed();
+    }
+
+    pub fn rewind(&mut self) {
+        self.clock.seek(0.0);
+        self.clock_changed();
+    }
+
+    pub fn seek(&mut self, pos_s: f64) {
+        self.clock.seek(pos_s);
+        self.clock_changed();
+    }
+
+    pub fn set_speed_pct(&mut self, pct: f32) {
+        self.speed_pct = pct.clamp(25.0, 100.0);
+        self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
+        self.clock_changed();
+    }
+}
+
+fn song_path() -> String {
+    let args = rune::extra_args();
+    args.iter()
+        .position(|a| a == "--song")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_else(|| DEFAULT_SONG.to_string())
+}
+
+fn load_song(path: &str) -> song::Song {
+    match song::Song::load(path) {
+        Ok(song) => {
+            eprint!("{path}: {}", song.track_summary());
+            song
+        }
         Err(e) => {
             eprintln!("{path}: {e}");
-            return Vec::new();
+            song::Song {
+                tracks: Vec::new(),
+                notes: Vec::new(),
+                duration_s: 0.0,
+            }
         }
-    };
-    eprint!("{path}: {}", song.track_summary());
-    let keys = FIRST_MIDI..FIRST_MIDI + KEY_COUNT;
-    let (inside, outside): (Vec<_>, Vec<_>) =
-        song.notes.iter().partition(|n| keys.contains(&n.midi));
-    if !outside.is_empty() {
-        eprintln!("{} Noten außerhalb von C4–H5 ignoriert", outside.len());
     }
-    inside
-        .into_iter()
-        .map(|n| RollNote {
-            midi: n.midi,
-            start: n.start_s as f32,
-            duration: n.duration_s as f32,
-        })
-        .collect()
-}
-
-struct State {
-    time: f32,
-    show_note_names: bool,
-    song: Vec<RollNote>,
 }
 
 fn initial_state() -> State {
-    State {
-        time: 0.0,
-        show_note_names: true,
-        song: load_roll_notes(SONG_PATH),
+    State::new(&load_song(&song_path()), rune::is_headless())
+}
+
+/// Fenster: Display-Clock-Thread starten. Headless treibt `poll` die virtuelle Uhr.
+fn setup(s: &mut State, wake: Waker) {
+    if let Driver::Wall(display @ None) = &mut s.driver {
+        *display = Some(DisplayClock::spawn(
+            s.clock.clone(),
+            s.timeline.clone(),
+            s.live.clone(),
+            wake,
+        ));
     }
 }
 
-fn is_black(midi: u8) -> bool {
-    matches!(midi % 12, 1 | 3 | 6 | 8 | 10)
+/// Headless (Snapshots, Traces, Tests): virtuelle Zeit `t` auf die Uhr geben. Gibt nur `true`
+/// zurück (View neu bauen), wenn die Wiedergabe am Songende angehalten hat.
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let Driver::Virtual(clock) = &s.driver else {
+        return false;
+    };
+    clock.set_time(t);
+    let ended = display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
+    s.show_now();
+    tx.instant();
+    ended
 }
 
-/// Index of the white key at or directly left of `midi`.
-fn white_index(midi: u8) -> u8 {
-    const WITHIN_OCTAVE: [u8; 12] = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
-    let octave = (midi - FIRST_MIDI) / 12;
-    octave * 7 + WITHIN_OCTAVE[(midi % 12) as usize]
-}
-
-fn key_x(midi: u8) -> f32 {
-    let x = white_index(midi) as f32 * WHITE_KEY_W;
-    if is_black(midi) {
-        x + WHITE_KEY_W - BLACK_KEY_W / 2.0
-    } else {
-        x
+fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
+    if plain && matches!(&ev.key, Key::Text(t) if t == " ") {
+        s.toggle_play();
+        return true;
     }
-}
-
-fn key_w(midi: u8) -> f32 {
-    if is_black(midi) {
-        BLACK_KEY_W
-    } else {
-        WHITE_KEY_W
-    }
-}
-
-fn is_sounding(s: &State, midi: u8) -> bool {
-    s.song
-        .iter()
-        .any(|n| n.midi == midi && s.time >= n.start && s.time < n.start + n.duration)
-}
-
-fn note_roll(s: &State) -> El {
-    let accent = tok::accent(0, true);
-    let mut roll = el()
-        .key("roll")
-        .size(STAGE_W, ROLL_H)
-        .fill(Color::srgb(0x15161a))
-        .radius(8.0);
-    for note in &s.song {
-        // Bottom edge of the note hits the keyboard when `time == note.start`.
-        let bottom = ROLL_H - (note.start - s.time) * PX_PER_SECOND;
-        let height = note.duration * PX_PER_SECOND;
-        let top = bottom - height;
-        if bottom < 0.0 || top > ROLL_H {
-            continue;
-        }
-        let inset = 3.0;
-        let mut bar = el()
-            .size(
-                key_w(note.midi) - inset * 2.0,
-                height.min(ROLL_H - top.max(0.0)),
-            )
-            .absolute(key_x(note.midi) + inset, top.max(0.0))
-            .radius(5.0)
-            .fill(if is_black(note.midi) {
-                accent.mix(Color::srgb(0x000000), 0.35)
-            } else {
-                accent
-            });
-        if s.show_note_names {
-            bar = bar.center().child(
-                text(NOTE_NAMES[(note.midi % 12) as usize])
-                    .font(type_::LABEL)
-                    .color(Color::srgb(0xffffff)),
-            );
-        }
-        roll = roll.child(bar);
-    }
-    roll
-}
-
-fn keyboard(s: &State) -> El {
-    let accent = tok::accent(0, true);
-    let mut board = el().key("keyboard").size(STAGE_W, WHITE_KEY_H);
-    // White keys first, black keys on top.
-    let keys: Vec<u8> = (FIRST_MIDI..FIRST_MIDI + KEY_COUNT).collect();
-    for &midi in keys
-        .iter()
-        .filter(|&&m| !is_black(m))
-        .chain(keys.iter().filter(|&&m| is_black(m)))
-    {
-        let black = is_black(midi);
-        let base = if black {
-            Color::srgb(0x1b1b1f)
-        } else {
-            Color::srgb(0xf4f2ee)
-        };
-        let fill = if is_sounding(s, midi) { accent } else { base };
-        let mut key = el()
-            .key(format!("key-{midi}"))
-            .size(
-                key_w(midi) - if black { 0.0 } else { 2.0 },
-                if black { BLACK_KEY_H } else { WHITE_KEY_H },
-            )
-            .absolute(key_x(midi), 0.0)
-            .radius(4.0)
-            .fill(fill);
-        if !black && s.show_note_names {
-            let name = format!("{}{}", NOTE_NAMES[(midi % 12) as usize], midi / 12 - 1);
-            key = key.child(
-                text(name)
-                    .font(type_::LABEL)
-                    .color(Color::srgb(0x6b6b70))
-                    .absolute(8.0, WHITE_KEY_H - 24.0),
-            );
-        }
-        board = board.child(key);
-    }
-    board
-}
-
-fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> El {
-    let t = tok::theme(true);
-    el().key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .px(14.0)
-        .py(8.0)
-        .radius(8.0)
-        .fill(t.control_off)
-        .hover(t.hover)
-        .on_press(move |s: &mut State| on_press(s))
-        .child(text(label).font(type_::LABEL).color(t.text))
-}
-
-fn view(s: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    let controls = row()
-        .gap(8.0)
-        .center_y()
-        .child(text("myPiano").font(type_::TITLE).color(t.text))
-        .child(
-            text(format!("{:.2} s", s.time))
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        )
-        .child(button("step", "+0,25 s", |s| s.time += 0.25))
-        .child(button("reset", "Zurück", |s| s.time = 0.0))
-        .child(button("names", "Notennamen", |s| {
-            s.show_note_names = !s.show_note_names
-        }));
-    col()
-        .w_full()
-        .h_full()
-        .center()
-        .gap(12.0)
-        .fill(t.bg)
-        .child(controls)
-        .child(note_roll(s))
-        .child(keyboard(s))
+    false
 }
 
 fn main() {
     rune::run(AppSpec::<State> {
-        scenes: &[("later", |s| s.time = 2.0)],
-        ..AppSpec::new("myPiano", (960.0, 700.0), initial_state, view)
+        scenes: &[
+            ("later", |s| s.seek(2.0)),
+            ("playing", |s| s.toggle_play()),
+            ("slow", |s| {
+                s.set_speed_pct(50.0);
+                s.toggle_play()
+            }),
+        ],
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        ..AppSpec::new("myPiano", (960.0, 700.0), initial_state, ui::view)
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::{Env, Runtime};
 
-    #[test]
-    fn key_layout_matches_a_real_piano() {
-        assert_eq!(white_index(60), 0); // C4
-        assert_eq!(white_index(72), 7); // C5
-        assert!(is_black(61) && !is_black(64) && !is_black(65));
-        assert!(key_x(61) > key_x(60) && key_x(61) < key_x(62));
+    fn test_state() -> State {
+        State::new(&load_song(DEFAULT_SONG), true)
+    }
+
+    fn runtime() -> Runtime<State> {
+        let mut rt = Runtime::new(test_state(), ui::view, (960.0, 700.0), Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt
     }
 
     #[test]
-    fn a_note_lights_its_key_while_it_sounds() {
-        let mut s = initial_state();
-        s.time = 0.6;
-        assert!(is_sounding(&s, 60));
-        assert!(!is_sounding(&s, 62));
+    fn keyboard_covers_every_note_of_the_song() {
+        let s = test_state();
+        assert!(s.notes.iter().all(|n| s.timeline.range.contains(n.midi)));
+        // test.mid: Bass unterhalb von C4 und C6 oberhalb von H5 sind jetzt dabei.
+        assert!(s.timeline.range.first < 60 && s.timeline.range.last > 83);
+    }
+
+    #[test]
+    fn playback_does_not_rebuild_the_view() {
+        let mut rt = runtime();
+        rt.state.toggle_play();
+        rt.frame(1.0 / 120.0);
+        let builds = rt.state.view_builds.get();
+        for _ in 0..240 {
+            rt.frame(1.0 / 120.0);
+        }
+        assert_eq!(
+            rt.state.view_builds.get(),
+            builds,
+            "view ran during playback"
+        );
+        let pos = rt.state.clock.position();
+        assert!((pos - 2.0).abs() < 0.05, "position {pos}");
+        assert!(rt.state.live.roll_offset.get()[1] > 200.0);
+    }
+
+    #[test]
+    fn speed_slows_down_the_position() {
+        let mut rt = runtime();
+        rt.state.set_speed_pct(50.0);
+        rt.state.toggle_play();
+        for _ in 0..240 {
+            rt.frame(1.0 / 120.0);
+        }
+        let pos = rt.state.clock.position();
+        assert!((pos - 1.0).abs() < 0.05, "position {pos}");
+    }
+
+    #[test]
+    fn space_toggles_play_and_rewind_returns_to_start() {
+        let mut s = test_state();
+        let space = KeyEvent {
+            key: Key::Text(" ".into()),
+            mods: Default::default(),
+        };
+        assert!(on_key(&mut s, &space, &mut Tx::default()));
+        assert!(s.clock.is_playing());
+        s.seek(3.0);
+        s.rewind();
+        assert_eq!(s.clock.position(), 0.0);
+    }
+
+    #[test]
+    fn speed_is_clamped_to_25_to_100_percent() {
+        let mut s = test_state();
+        s.set_speed_pct(10.0);
+        assert_eq!(s.clock.speed(), 0.25);
+        s.set_speed_pct(150.0);
+        assert_eq!(s.clock.speed(), 1.0);
     }
 }

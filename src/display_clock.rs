@@ -1,0 +1,303 @@
+//! Display-Clock: liest die Song-Position aus einer [`Clock`] und setzt daraus die Live-Werte
+//! der UI (Roll-Offset, Tasten-Glow, Zeitanzeige), ohne `view()` neu aufzurufen.
+//!
+//! Die Berechnung „Position → Live-Werte“ ist die reine Funktion [`Timeline::frame`]. Der Thread
+//! ([`DisplayClock::spawn`]) und Runes headless `poll` nutzen dieselbe Funktion über
+//! [`LiveTargets::show`].
+
+use std::sync::Arc;
+use std::thread::{self, Thread};
+use std::time::Duration;
+
+use rune::{Live, LiveText, Waker};
+
+use crate::keys::KeyRange;
+use crate::playback::Clock;
+use crate::song::Song;
+
+/// Takt des Display-Clock-Threads während der Wiedergabe.
+const TICK: Duration = Duration::from_micros(8_333); // ~120 Hz
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TimedNote {
+    midi: u8,
+    start: f64,
+    end: f64,
+}
+
+/// Was die Display-Clock über den Song wissen muss: Noten nach Start sortiert,
+/// Tastenbereich und Länge.
+#[derive(Debug, Clone)]
+pub struct Timeline {
+    notes: Vec<TimedNote>,
+    /// Längste Notendauer: begrenzt, wie weit vor `pos` eine noch klingende Note beginnen kann.
+    max_duration: f64,
+    pub range: KeyRange,
+    pub duration_s: f64,
+    pub px_per_s: f32,
+}
+
+/// Live-Werte für eine Position, berechnet von [`Timeline::frame`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// Verschiebung der Notenebene in Punkten (`[0, pos × px_pro_s]`).
+    pub roll_offset: [f32; 2],
+    /// Glow pro Taste in `range` (Index = `midi − range.first`): 1 = klingt, 0 = still.
+    pub key_glow: Vec<f32>,
+    /// Ganze Sekunden der Position, für die Zeitanzeige.
+    pub whole_seconds: u32,
+}
+
+impl Timeline {
+    pub fn new(song: &Song, range: KeyRange, px_per_s: f32) -> Timeline {
+        let mut notes: Vec<TimedNote> = song
+            .notes
+            .iter()
+            .map(|n| TimedNote {
+                midi: n.midi,
+                start: n.start_s,
+                end: n.end_s(),
+            })
+            .collect();
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let max_duration = notes.iter().map(|n| n.end - n.start).fold(0.0, f64::max);
+        Timeline {
+            notes,
+            max_duration,
+            range,
+            duration_s: song.duration_s,
+            px_per_s,
+        }
+    }
+
+    /// Ein leerer Frame passender Größe, zum Wiederverwenden mit [`Self::frame_into`].
+    pub fn empty_frame(&self) -> Frame {
+        Frame {
+            roll_offset: [0.0, 0.0],
+            key_glow: vec![0.0; self.range.len()],
+            whole_seconds: 0,
+        }
+    }
+
+    pub fn frame(&self, pos: f64) -> Frame {
+        let mut frame = self.empty_frame();
+        self.frame_into(pos, &mut frame);
+        frame
+    }
+
+    /// Wie [`Self::frame`], aber ohne Allokation (für den 120-Hz-Thread).
+    pub fn frame_into(&self, pos: f64, frame: &mut Frame) {
+        frame.roll_offset = [0.0, (pos * f64::from(self.px_per_s)) as f32];
+        frame.whole_seconds = pos.max(0.0) as u32;
+        frame.key_glow.fill(0.0);
+        // Nur Noten mit start ∈ [pos − max_duration, pos] können gerade klingen.
+        let upto = self.notes.partition_point(|n| n.start <= pos);
+        let from = self.notes[..upto].partition_point(|n| n.start < pos - self.max_duration);
+        for n in &self.notes[from..upto] {
+            if pos < n.end
+                && let Some(i) = self.range.index(n.midi)
+            {
+                frame.key_glow[i] = 1.0;
+            }
+        }
+    }
+}
+
+/// `m:ss` für die Zeitanzeige.
+pub fn format_time(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Die Live-Werte, an die die View bindet. Klone teilen sich die Werte.
+#[derive(Clone)]
+pub struct LiveTargets {
+    pub roll_offset: Live<[f32; 2]>,
+    pub key_glow: Vec<Live<f32>>,
+    pub time: LiveText,
+    total: String,
+}
+
+impl LiveTargets {
+    pub fn new(timeline: &Timeline) -> LiveTargets {
+        let total = format_time(timeline.duration_s.ceil() as u32);
+        LiveTargets {
+            roll_offset: Live::new([0.0, 0.0]),
+            key_glow: (0..timeline.range.len()).map(|_| Live::new(0.0)).collect(),
+            time: LiveText::new(format!("{} / {total}", format_time(0))),
+            total,
+        }
+    }
+
+    /// Setzt alle Live-Werte auf `frame`. `Live::set` weckt das Fenster nur bei Änderungen.
+    /// `last_seconds` vermeidet, dass die Zeitanzeige jeden Tick neu formatiert wird.
+    pub fn show(&self, frame: &Frame, last_seconds: &mut Option<u32>) {
+        self.roll_offset.set(frame.roll_offset);
+        for (live, &glow) in self.key_glow.iter().zip(&frame.key_glow) {
+            live.set(glow);
+        }
+        if *last_seconds != Some(frame.whole_seconds) {
+            *last_seconds = Some(frame.whole_seconds);
+            self.time.set(format!(
+                "{} / {}",
+                format_time(frame.whole_seconds),
+                self.total
+            ));
+        }
+    }
+}
+
+/// Hält am Songende an. Gibt `true` zurück, wenn dabei angehalten wurde.
+pub fn stop_at_end(clock: &dyn Clock, duration_s: f64) -> bool {
+    if clock.is_playing() && clock.position() >= duration_s {
+        clock.pause();
+        clock.seek(duration_s);
+        true
+    } else {
+        false
+    }
+}
+
+/// Griff auf den laufenden Display-Clock-Thread.
+pub struct DisplayClock {
+    thread: Thread,
+}
+
+impl DisplayClock {
+    /// Startet den Thread. Er rechnet während der Wiedergabe mit ~120 Hz und schläft (`park`)
+    /// bei Pause. Nach jeder Änderung an der Clock [`Self::wake`] aufrufen. Am Songende hält er
+    /// die Clock an und ruft `rebuild`, damit die View den Play-Button aktualisiert.
+    pub fn spawn(
+        clock: Arc<dyn Clock>,
+        timeline: Arc<Timeline>,
+        targets: LiveTargets,
+        rebuild: Waker,
+    ) -> DisplayClock {
+        let handle = thread::Builder::new()
+            .name("display-clock".into())
+            .spawn(move || {
+                let mut frame = timeline.empty_frame();
+                let mut last_seconds = None;
+                loop {
+                    if stop_at_end(clock.as_ref(), timeline.duration_s) {
+                        rebuild();
+                    }
+                    timeline.frame_into(clock.position(), &mut frame);
+                    targets.show(&frame, &mut last_seconds);
+                    if clock.is_playing() {
+                        thread::sleep(TICK);
+                    } else {
+                        // Ein `wake()` zwischen `is_playing` und `park` geht nicht verloren:
+                        // `unpark` vorher lässt das nächste `park` sofort zurückkehren.
+                        thread::park();
+                    }
+                }
+            })
+            .expect("Display-Clock-Thread starten");
+        DisplayClock {
+            thread: handle.thread().clone(),
+        }
+    }
+
+    pub fn wake(&self) {
+        self.thread.unpark();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::{Note, Track};
+
+    fn song(notes: &[(u8, f64, f64)]) -> Song {
+        let notes: Vec<Note> = notes
+            .iter()
+            .map(|&(midi, start_s, duration_s)| Note {
+                midi,
+                start_s,
+                duration_s,
+                velocity: 100,
+                track: 0,
+            })
+            .collect();
+        Song {
+            tracks: vec![Track {
+                name: None,
+                note_count: notes.len(),
+            }],
+            duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
+            notes,
+        }
+    }
+
+    fn timeline() -> Timeline {
+        // C4 lange ab 0 s, E4 kurz ab 1 s, G4 ab 2 s
+        let s = song(&[(60, 0.0, 3.0), (64, 1.0, 0.5), (67, 2.0, 1.0)]);
+        Timeline::new(&s, KeyRange::for_notes([60, 64, 67]), 100.0)
+    }
+
+    fn lit(t: &Timeline, pos: f64) -> Vec<u8> {
+        let f = t.frame(pos);
+        t.range
+            .iter()
+            .filter(|&m| f.key_glow[t.range.index(m).unwrap()] > 0.0)
+            .collect()
+    }
+
+    #[test]
+    fn roll_offset_follows_position() {
+        let t = timeline();
+        assert_eq!(t.frame(0.0).roll_offset, [0.0, 0.0]);
+        assert_eq!(t.frame(2.5).roll_offset, [0.0, 250.0]);
+    }
+
+    #[test]
+    fn sounding_notes_light_their_keys() {
+        let t = timeline();
+        assert_eq!(lit(&t, 0.0), [60]);
+        assert_eq!(lit(&t, 1.2), [60, 64]);
+        assert_eq!(lit(&t, 1.5), [60]); // E4 ist genau zu Ende
+        assert_eq!(lit(&t, 2.5), [60, 67]);
+        assert_eq!(lit(&t, 3.0), Vec::<u8>::new());
+        assert_eq!(lit(&t, -1.0), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn long_notes_before_the_window_still_sound() {
+        // Eine lange Note, danach viele kurze: die lange muss trotzdem gefunden werden.
+        let mut notes = vec![(48, 0.0, 10.0)];
+        notes.extend((0..50).map(|i| (72, 0.1 * f64::from(i), 0.05)));
+        let t = Timeline::new(&song(&notes), KeyRange::for_notes([48, 72]), 100.0);
+        assert!(lit(&t, 9.0).contains(&48));
+    }
+
+    #[test]
+    fn time_display() {
+        assert_eq!(format_time(0), "0:00");
+        assert_eq!(format_time(75), "1:15");
+        assert_eq!(timeline().frame(1.9).whole_seconds, 1);
+    }
+
+    #[test]
+    fn playback_stops_at_the_end() {
+        let c = crate::playback::VirtualClock::new();
+        c.play();
+        c.set_time(2.0);
+        assert!(!stop_at_end(&c, 3.0));
+        c.set_time(3.5);
+        assert!(stop_at_end(&c, 3.0));
+        assert!(!c.is_playing());
+        assert_eq!(c.position(), 3.0);
+    }
+
+    #[test]
+    fn live_targets_receive_the_frame() {
+        let t = timeline();
+        let live = LiveTargets::new(&t);
+        let mut last = None;
+        live.show(&t.frame(1.2), &mut last);
+        assert_eq!(live.roll_offset.get(), [0.0, 120.0]);
+        assert_eq!(live.key_glow[t.range.index(64).unwrap()].get(), 1.0);
+        assert_eq!(live.key_glow[t.range.index(67).unwrap()].get(), 0.0);
+        assert_eq!(&*live.time.get(), "0:01 / 0:03");
+    }
+}

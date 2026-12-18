@@ -1,6 +1,6 @@
 # 0003 – Zeitachse über Live-Bindings, Audio als Master-Clock
 
-**Datum:** 2026-12-18 · **Status:** vorgeschlagen
+**Datum:** 2026-12-18 · **Status:** angenommen (umgesetzt in Schritt 2, vorerst mit `WallClock` statt Audio)
 
 ## Kontext
 Die Notenrolle muss bei 60 bis 120 Hz flüssig laufen und exakt zum Ton passen. Rune kann die View jeden Frame neu bauen (`poll` gibt `true` zurück). Das kostet aber Layout-Arbeit für jedes Noten-Element in jedem Frame.
