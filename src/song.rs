@@ -3,8 +3,13 @@
 //! Reines Rust ohne Rune und Audio (siehe `docs/architecture.md`). Alle Zeiten sind
 //! Song-Sekunden, also bereits über die Tempo-Map umgerechnet. Das Wiedergabetempo
 //! (Übe-Geschwindigkeit) wirkt später nur auf die Clock, nie auf diese Daten.
+//!
+//! Eine Spur wird nach MIDI-Kanal in **Stimmen** geteilt (siehe [[0006-stimmen-spurwahl]]).
 
-use std::collections::HashMap;
+pub mod gm;
+pub mod mix;
+
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
@@ -19,8 +24,8 @@ pub struct Note {
     pub start_s: f64,
     pub duration_s: f64,
     pub velocity: u8,
-    /// Index in `Song::tracks`.
-    pub track: usize,
+    /// Index in `Song::voices`.
+    pub voice: usize,
     /// MIDI-Kanal 0–15 (9 = Schlagzeug, „Kanal 10“).
     pub channel: u8,
 }
@@ -50,17 +55,52 @@ pub enum ControlKind {
     PitchBend(u16),
 }
 
+/// MIDI-Kanal des Schlagzeugs (Kanal 10, 0-basiert 9).
+pub const DRUM_CHANNEL: u8 = 9;
+
+/// Eine Stimme: alle Noten eines MIDI-Kanals in einer Spur.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Track {
-    /// Aus dem Meta-Event „Track Name“, falls vorhanden.
-    pub name: Option<String>,
+pub struct Voice {
+    /// Index der Spur in der MIDI-Datei (mitgezählt: Spuren ohne Noten).
+    pub track: usize,
+    pub channel: u8,
+    /// Anzeigename, immer gesetzt und innerhalb des Songs eindeutig (siehe [`name_voices`]).
+    pub name: String,
+    /// Erster Program Change des Kanals (in dieser Spur, sonst irgendwo in der Datei).
+    pub program: Option<u8>,
     pub note_count: usize,
+    /// Mittlere Tonhöhe (MIDI-Nummer).
+    pub mean_pitch: f32,
+}
+
+impl Voice {
+    pub fn is_drums(&self) -> bool {
+        self.channel == DRUM_CHANNEL
+    }
+
+    /// Klavier laut General MIDI (Programm 0–7). Ohne Program Change: unbekannt, also nein.
+    pub fn is_piano(&self) -> bool {
+        !self.is_drums() && self.program.is_some_and(|p| p <= 7)
+    }
+
+    /// Eine Stimme ohne Instrument für Tests (Spur = Index, Name „Stimme N“).
+    #[cfg(test)]
+    pub fn for_test(index: usize, channel: u8, note_count: usize) -> Voice {
+        Voice {
+            track: index,
+            channel,
+            name: format!("Stimme {}", index + 1),
+            program: None,
+            note_count,
+            mean_pitch: 60.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Song {
-    /// Nur Spuren, die Noten enthalten (die Tempo-Spur eines Format-1-Files fällt weg).
-    pub tracks: Vec<Track>,
+    /// Nur Stimmen mit Noten, nach Spur und Kanal sortiert.
+    pub voices: Vec<Voice>,
     /// Sortiert nach `start_s`, dann `midi`.
     pub notes: Vec<Note>,
     /// Sortiert nach `time_s` (stabil: Reihenfolge innerhalb einer Spur bleibt).
@@ -101,13 +141,15 @@ impl Song {
     /// Format 2 (sequenzielle Spuren) ist selten und wird ebenfalls parallel gelesen.
     pub fn from_smf(smf: &Smf) -> Song {
         let tempo = TempoMap::from_smf(smf);
-        let mut tracks = Vec::new();
+        let mut voices = Vec::new();
+        let mut voice_tracks = Vec::new(); // pro Stimme: (Spurname, Stimmen in dieser Spur)
         let mut notes = Vec::new();
         let mut controls = Vec::new();
 
-        for events in &smf.tracks {
+        for (track_index, events) in smf.tracks.iter().enumerate() {
             let mut name = None;
             let mut raw = Vec::new();
+            let mut programs: HashMap<u8, u8> = HashMap::new();
             let mut tick = 0u64;
             for event in events {
                 tick += u64::from(event.delta.as_int());
@@ -135,6 +177,7 @@ impl Song {
                                 });
                             }
                             MidiMessage::ProgramChange { program } => {
+                                programs.entry(channel).or_insert(program.as_int());
                                 controls.push((
                                     tick,
                                     channel,
@@ -166,37 +209,69 @@ impl Song {
                     _ => {}
                 }
             }
-            let paired = pair_notes(&raw, tick);
-            if paired.is_empty() {
-                continue;
+            // Eine Stimme pro Kanal mit Noten, nach Kanal sortiert.
+            let mut by_channel: BTreeMap<u8, Vec<TickNote>> = BTreeMap::new();
+            for n in pair_notes(&raw, tick) {
+                by_channel.entry(n.channel).or_default().push(n);
             }
-            let track = tracks.len();
-            tracks.push(Track {
-                name,
-                note_count: paired.len(),
+            let in_track = by_channel.len();
+            for (channel, paired) in by_channel {
+                let voice = voices.len();
+                let mean_pitch =
+                    paired.iter().map(|n| f64::from(n.key)).sum::<f64>() / paired.len() as f64;
+                voices.push(Voice {
+                    track: track_index,
+                    channel,
+                    name: String::new(),
+                    program: programs.get(&channel).copied(),
+                    note_count: paired.len(),
+                    mean_pitch: mean_pitch as f32,
+                });
+                voice_tracks.push((name.clone(), in_track));
+                notes.extend(paired.into_iter().map(|n| {
+                    let start_s = tempo.seconds(n.start_tick);
+                    Note {
+                        midi: n.key,
+                        start_s,
+                        duration_s: tempo.seconds(n.end_tick) - start_s,
+                        velocity: n.velocity,
+                        voice,
+                        channel: n.channel,
+                    }
+                }));
+            }
+        }
+
+        // Stabil nach Tick: Reihenfolge innerhalb einer Spur (z. B. RPN-Folgen) bleibt erhalten.
+        controls.sort_by_key(|&(tick, _, _)| tick);
+        // Kein Program Change in der eigenen Spur: der erste des Kanals in der ganzen Datei.
+        for v in voices.iter_mut().filter(|v| v.program.is_none()) {
+            v.program = controls.iter().find_map(|&(_, channel, kind)| match kind {
+                ControlKind::Program(p) if channel == v.channel => Some(p),
+                _ => None,
             });
-            notes.extend(paired.into_iter().map(|n| {
-                let start_s = tempo.seconds(n.start_tick);
-                Note {
-                    midi: n.key,
-                    start_s,
-                    duration_s: tempo.seconds(n.end_tick) - start_s,
-                    velocity: n.velocity,
-                    track,
-                    channel: n.channel,
-                }
-            }));
+        }
+        let labels: Vec<VoiceLabel> = voices
+            .iter()
+            .zip(&voice_tracks)
+            .map(|(v, (track_name, in_track))| VoiceLabel {
+                track_name: track_name.as_deref(),
+                voices_in_track: *in_track,
+                channel: v.channel,
+                program: v.program,
+            })
+            .collect();
+        for (v, name) in voices.iter_mut().zip(name_voices(&labels)) {
+            v.name = name;
         }
 
         notes.sort_by(|a, b| {
             a.start_s
                 .total_cmp(&b.start_s)
                 .then(a.midi.cmp(&b.midi))
-                .then(a.track.cmp(&b.track))
+                .then(a.voice.cmp(&b.voice))
         });
         let duration_s = notes.iter().map(Note::end_s).fold(0.0, f64::max);
-        // Stabil nach Tick: Reihenfolge innerhalb einer Spur (z. B. RPN-Folgen) bleibt erhalten.
-        controls.sort_by_key(|&(tick, _, _)| tick);
         let controls = controls
             .into_iter()
             .map(|(tick, channel, kind)| ControlEvent {
@@ -206,7 +281,7 @@ impl Song {
             })
             .collect();
         Song {
-            tracks,
+            voices,
             notes,
             controls,
             duration_s,
@@ -216,7 +291,7 @@ impl Song {
     /// Ein leerer Song (z. B. wenn eine Datei nicht lesbar ist).
     pub fn empty() -> Song {
         Song {
-            tracks: Vec::new(),
+            voices: Vec::new(),
             notes: Vec::new(),
             controls: Vec::new(),
             duration_s: 0.0,
@@ -234,14 +309,18 @@ impl Song {
                 start_s: f64::from(i),
                 duration_s: 0.2,
                 velocity: if i % 4 == 0 { 127 } else { 100 },
-                track: 0,
+                voice: 0,
                 channel: 0,
             })
             .collect();
         Song {
-            tracks: vec![Track {
-                name: Some("Klick".into()),
+            voices: vec![Voice {
+                track: 0,
+                channel: 0,
+                name: "Klick".into(),
+                program: Some(WOODBLOCK),
                 note_count: notes.len(),
+                mean_pitch: 80.0,
             }],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
@@ -253,20 +332,71 @@ impl Song {
         }
     }
 
-    /// Lesbare Übersicht der Spuren, z. B. fürs Log.
-    pub fn track_summary(&self) -> String {
+    /// Lesbare Übersicht der Stimmen, z. B. fürs Log.
+    pub fn voice_summary(&self) -> String {
         let mut out = format!(
-            "{} Spur(en), {} Noten, {:.1} s\n",
-            self.tracks.len(),
+            "{} Stimme(n), {} Noten, {:.1} s\n",
+            self.voices.len(),
             self.notes.len(),
             self.duration_s
         );
-        for (i, t) in self.tracks.iter().enumerate() {
-            let name = t.name.as_deref().unwrap_or("(ohne Namen)");
-            out.push_str(&format!("  [{i}] {name}: {} Noten\n", t.note_count));
+        for (i, v) in self.voices.iter().enumerate() {
+            let program = v.program.map_or("–".to_string(), |p| p.to_string());
+            out.push_str(&format!(
+                "  [{i}] {}: {} Noten, Spur {}, Kanal {}, Programm {program}, Mittel {:.1}\n",
+                v.name,
+                v.note_count,
+                v.track,
+                v.channel + 1,
+                v.mean_pitch,
+            ));
         }
         out
     }
+}
+
+/// Was für den Namen einer Stimme zählt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceLabel<'a> {
+    pub track_name: Option<&'a str>,
+    /// Wie viele Stimmen die Spur dieser Stimme hat.
+    pub voices_in_track: usize,
+    pub channel: u8,
+    pub program: Option<u8>,
+}
+
+/// Namen für alle Stimmen eines Songs, in derselben Reihenfolge:
+/// 1. Spurname, aber nur, wenn die Spur genau eine Stimme hat (sonst passt er auf keine allein;
+///    in Format 0 ist er meist der Songtitel).
+/// 2. Schlagzeug (Kanal 10) heißt „Schlagzeug“, sonst der deutsche GM-Name des Programms.
+/// 3. Sonst „Stimme N“ (N = Position ab 1).
+///
+/// Doppelte Namen werden durchnummeriert: „Klavier“, „Klavier 2“.
+pub fn name_voices(labels: &[VoiceLabel]) -> Vec<String> {
+    let base: Vec<String> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match (l.track_name, l.voices_in_track) {
+            (Some(name), 1) => name.to_owned(),
+            _ if l.channel == DRUM_CHANNEL => "Schlagzeug".to_owned(),
+            _ => match l.program {
+                Some(p) => gm::instrument_name(p).to_owned(),
+                None => format!("Stimme {}", i + 1),
+            },
+        })
+        .collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    base.iter()
+        .map(|name| {
+            let n = seen.entry(name.as_str()).or_insert(0);
+            *n += 1;
+            if *n == 1 {
+                name.clone()
+            } else {
+                format!("{name} {n}")
+            }
+        })
+        .collect()
 }
 
 /// MIDI-Texte sind meist ASCII, manchmal Latin-1. Leere Namen zählen als „kein Name“.
@@ -487,6 +617,8 @@ mod tests {
     use super::*;
 
     const TEST_MID: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
+    const TEST_FORMAT0_MID: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -641,13 +773,18 @@ mod tests {
     fn imports_test_mid() {
         let song = Song::load(TEST_MID).expect("test.mid lesbar");
 
-        let names: Vec<_> = song.tracks.iter().map(|t| t.name.as_deref()).collect();
-        assert_eq!(names, vec![Some("Melodie"), Some("Begleitung"), None]);
-        let counts: Vec<_> = song.tracks.iter().map(|t| t.note_count).collect();
+        // Spur 0 (Tempo) hat keine Noten und keine Stimme.
+        let names: Vec<_> = song.voices.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["Melodie", "Begleitung", "Stimme 3"]);
+        let origin: Vec<_> = song.voices.iter().map(|v| (v.track, v.channel)).collect();
+        assert_eq!(origin, vec![(1, 0), (2, 1), (3, 2)]);
+        let counts: Vec<_> = song.voices.iter().map(|v| v.note_count).collect();
         assert_eq!(counts, vec![17, 6, 1]);
+        assert!(song.voices.iter().all(|v| v.program.is_none()));
+        assert_eq!(song.voices[2].mean_pitch, 67.0);
         assert_eq!(song.notes.len(), 24);
 
-        let melody: Vec<_> = song.notes.iter().filter(|n| n.track == 0).collect();
+        let melody: Vec<_> = song.notes.iter().filter(|n| n.voice == 0).collect();
         // Erste Note: C4 auf Schlag 2 (120 BPM).
         assert_eq!(melody[0].midi, 60);
         assert!(close(melody[0].start_s, 0.5));
@@ -668,7 +805,125 @@ mod tests {
             song.duration_s,
             song.notes.iter().map(Note::end_s).fold(0.0, f64::max)
         ));
-        assert!(song.track_summary().contains("[1] Begleitung: 6 Noten"));
+        assert!(song.voice_summary().contains("[1] Begleitung: 6 Noten"));
+    }
+
+    /// Format 0: eine Spur, vier Kanäle → vier Stimmen. Der Spurname (Songtitel) passt auf
+    /// keine allein, also gelten die Instrumentnamen.
+    #[test]
+    fn format_0_is_split_by_channel() {
+        let song = Song::load(TEST_FORMAT0_MID).expect("test-format0.mid lesbar");
+        let voices: Vec<_> = song
+            .voices
+            .iter()
+            .map(|v| (v.name.as_str(), v.channel, v.program, v.note_count))
+            .collect();
+        assert_eq!(
+            voices,
+            vec![
+                ("Akustischer Flügel", 0, Some(0), 4),
+                ("E-Bass (Finger)", 1, Some(33), 2),
+                ("Akustischer Flügel 2", 3, Some(0), 1),
+                ("Schlagzeug", 9, None, 4),
+            ]
+        );
+        assert!(song.voices.iter().all(|v| v.track == 0));
+        assert!(song.voices[3].is_drums() && !song.voices[3].is_piano());
+        assert!(song.voices[0].is_piano() && song.voices[2].is_piano());
+        assert_eq!(song.voices[0].mean_pitch, 65.75);
+        // Jede Note zeigt auf die Stimme ihres Kanals.
+        assert!(
+            song.notes
+                .iter()
+                .all(|n| song.voices[n.voice].channel == n.channel)
+        );
+        let suggested = mix::suggest_mix(&song.voices);
+        use mix::VoiceMix as M;
+        assert_eq!(suggested, vec![M::SHOWN, M::HEARD, M::SHOWN, M::OFF]);
+    }
+
+    fn label(
+        track_name: Option<&str>,
+        voices_in_track: usize,
+        channel: u8,
+        program: Option<u8>,
+    ) -> VoiceLabel<'_> {
+        VoiceLabel {
+            track_name,
+            voices_in_track,
+            channel,
+            program,
+        }
+    }
+
+    #[test]
+    fn voice_names() {
+        let names = name_voices(&[
+            label(Some("Melodie"), 1, 0, Some(40)), // Spurname gewinnt
+            label(Some("Song"), 2, 0, Some(0)),     // Spur mit zwei Stimmen: Instrument
+            label(Some("Song"), 2, 9, Some(0)),     // Schlagzeug, nicht „Flügel“
+            label(None, 1, 1, Some(0)),             // zweiter Flügel: nummeriert
+            label(None, 1, 2, None),                // nichts bekannt
+            label(Some("Drums"), 1, 9, None),       // eigene Spur: Spurname
+            label(None, 1, 9, None),                // zweites Schlagzeug
+        ]);
+        assert_eq!(
+            names,
+            vec![
+                "Melodie",
+                "Akustischer Flügel",
+                "Schlagzeug",
+                "Akustischer Flügel 2",
+                "Stimme 5",
+                "Drums",
+                "Schlagzeug 2",
+            ]
+        );
+    }
+
+    /// Program Change in einer anderen Spur (z. B. Format 1 mit Setup-Spur) zählt auch.
+    #[test]
+    fn program_from_another_track() {
+        use midly::num::{u4, u7, u28};
+        use midly::{Format, Header, TrackEvent};
+        let ev = |delta: u32, channel: u8, message| TrackEvent {
+            delta: u28::new(delta),
+            kind: TrackEventKind::Midi {
+                channel: u4::new(channel),
+                message,
+            },
+        };
+        let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(480.into())));
+        smf.tracks.push(vec![ev(
+            0,
+            2,
+            MidiMessage::ProgramChange {
+                program: u7::new(40),
+            },
+        )]);
+        smf.tracks.push(vec![
+            ev(
+                0,
+                2,
+                MidiMessage::NoteOn {
+                    key: u7::new(76),
+                    vel: u7::new(90),
+                },
+            ),
+            ev(
+                480,
+                2,
+                MidiMessage::NoteOff {
+                    key: u7::new(76),
+                    vel: u7::new(0),
+                },
+            ),
+        ]);
+        let song = Song::from_smf(&smf);
+        assert_eq!(song.voices.len(), 1);
+        assert_eq!(song.voices[0].track, 1);
+        assert_eq!(song.voices[0].program, Some(40));
+        assert_eq!(song.voices[0].name, "Violine");
     }
 
     #[test]

@@ -327,6 +327,17 @@ impl Clock for AudioClock {
     fn set_speed(&self, speed: f64) {
         self.send(|a, now| (Command::SetSpeed(speed), a.set_speed(now, speed)));
     }
+    /// Ändert den Anker nicht und zählt deshalb nicht als offener Befehl: Er geht mit der
+    /// Nummer des letzten Befehls hinaus, die Bestätigung (`applied ≥ sent`) bleibt gültig, und
+    /// die Position läuft ohne Umweg über die Vorhersage weiter.
+    fn set_voice_gain(&self, voice: usize, gain: f32) {
+        let mut side = self.side();
+        let seq = side.sent;
+        let command = Command::SetVoiceGain { voice, gain };
+        if side.commands.push((seq, command)).is_err() {
+            eprintln!("Audio: Befehl {command:?} verworfen, Audio-Thread antwortet nicht");
+        }
+    }
 }
 
 // ───────────────────────────── SoundFont & Start ─────────────────────────────
@@ -367,22 +378,40 @@ fn stream_seconds(t: cpal::StreamInstant) -> f64 {
     t.as_nanos() as f64 / 1e9
 }
 
+/// Eine geladene SoundFont mit Dateinamen (für die Beschreibung). Wird für jeden Song
+/// wiederverwendet, siehe [`start`].
+#[derive(Clone)]
+pub struct LoadedFont {
+    pub font: Arc<SoundFont>,
+    pub name: String,
+}
+
 /// Laufende Audio-Ausgabe.
 pub struct AudioOutput {
     pub clock: Arc<AudioClock>,
     pub description: String,
+    pub font: LoadedFont,
 }
 
-/// Lädt die SoundFont, öffnet das Standard-Ausgabegerät und startet den Stream (Ton läuft,
-/// Wiedergabe pausiert). Jeder Fehler kommt als lesbarer Text zurück, nie als Panic.
-pub fn start(song: &Song, soundfont: &Path) -> Result<AudioOutput, String> {
-    let sf_name = soundfont
+/// Liest eine SF2-Datei. Fehler als lesbarer Text.
+pub fn load_soundfont(path: &Path) -> Result<LoadedFont, String> {
+    let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let file = File::open(soundfont).map_err(|e| format!("{sf_name}: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
     let font = SoundFont::new(&mut BufReader::new(file))
-        .map_err(|e| format!("{sf_name}: keine lesbare SF2-Datei ({e:?})"))?;
+        .map_err(|e| format!("{name}: keine lesbare SF2-Datei ({e:?})"))?;
+    Ok(LoadedFont {
+        font: Arc::new(font),
+        name,
+    })
+}
 
+/// Öffnet das Standard-Ausgabegerät und startet einen Stream für `song` (Ton läuft, Wiedergabe
+/// pausiert). Für einen neuen Song gibt es einen neuen Stream mit derselben SoundFont. Der alte
+/// Stream endet, wenn seine `AudioClock` fällt, und das passiert nie im Callback. Jeder Fehler
+/// kommt als lesbarer Text zurück, nie als Panic.
+pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -402,7 +431,7 @@ pub fn start(song: &Song, soundfont: &Path) -> Result<AudioOutput, String> {
 
     let settings = SynthesizerSettings::new(sample_rate as i32);
     let synth =
-        Synthesizer::new(&Arc::new(font), &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
+        Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
 
     let (producer, consumer) = RingBuffer::new(COMMAND_CAPACITY);
     let (input, output) = triple_buffer::TripleBuffer::new(&Published::default()).split();
@@ -433,7 +462,10 @@ pub fn start(song: &Song, soundfont: &Path) -> Result<AudioOutput, String> {
         .description()
         .map(|d| d.name().to_owned())
         .unwrap_or_else(|_| "?".into());
-    let description = format!("{device_name}, {sample_rate} Hz, {channels} Kanäle, {sf_name}");
+    let description = format!(
+        "{device_name}, {sample_rate} Hz, {channels} Kanäle, {}",
+        font.name
+    );
     let stream = Mutex::new(stream);
     let now = Box::new(move || {
         let stream = stream.lock().unwrap_or_else(|e| e.into_inner());
@@ -442,13 +474,14 @@ pub fn start(song: &Song, soundfont: &Path) -> Result<AudioOutput, String> {
     Ok(AudioOutput {
         clock: Arc::new(AudioClock::new(producer, output, now)),
         description,
+        font,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::{Note, Track};
+    use crate::song::{Note, Voice};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Default)]
@@ -474,14 +507,11 @@ mod tests {
             start_s: 0.0,
             duration_s: 2.0,
             velocity: 100,
-            track: 0,
+            voice: 0,
             channel: 0,
         }];
         Song {
-            tracks: vec![Track {
-                name: None,
-                note_count: 1,
-            }],
+            voices: vec![Voice::for_test(0, 0, 1)],
             duration_s: 2.0,
             notes,
             controls: Vec::new(),
@@ -685,8 +715,37 @@ mod tests {
 
     #[test]
     fn missing_soundfont_is_an_error_not_a_panic() {
-        let err = start(&song(), Path::new("/nicht/da.sf2")).err().unwrap();
+        let err = load_soundfont(Path::new("/nicht/da.sf2")).err().unwrap();
         assert!(err.contains("da.sf2"), "{err}");
+    }
+
+    /// Ein Gain-Befehl ändert den Anker nicht: Er darf die Bestätigung nicht aufheben (sonst
+    /// liefe die Position bis zum nächsten Puffer über die Vorhersage) und muss trotzdem beim
+    /// Sequencer ankommen.
+    #[test]
+    fn voice_gain_reaches_the_engine_without_touching_the_anchor() {
+        let (mut engine, clock, now) = setup(2);
+        let mut data = vec![0.0; 480 * 2];
+        clock.play();
+        set_now(&now, 1.0);
+        engine.process(&mut data, 1.0, 0.0);
+        set_now(&now, 1.005);
+        let before = clock.position();
+        clock.set_voice_gain(0, 0.0);
+        assert!(
+            clock.side().confirmed().is_some(),
+            "Bestätigung bleibt gültig"
+        );
+        assert_eq!(clock.position(), before, "kein Sprung");
+        engine.process(&mut data, 1.010, 0.0);
+        assert_eq!(engine.transport.sequencer().voice_gain(0), Some(0.0));
+        assert!(
+            engine.synth.events.contains(&MidiEvent::NoteOff {
+                channel: 0,
+                key: 60
+            }),
+            "klingende Note der Stimme verstummt"
+        );
     }
 
     /// Echte SoundFont offline rendern (ohne Soundkarte), wenn `MYPIANO_SOUNDFONT` gesetzt ist:
@@ -695,8 +754,8 @@ mod tests {
     #[ignore = "braucht eine SoundFont (MYPIANO_SOUNDFONT)"]
     fn real_soundfont_makes_sound() {
         let path = std::env::var("MYPIANO_SOUNDFONT").expect("MYPIANO_SOUNDFONT setzen");
-        let font = SoundFont::new(&mut BufReader::new(File::open(path).unwrap())).unwrap();
-        let synth = Synthesizer::new(&Arc::new(font), &SynthesizerSettings::new(48_000)).unwrap();
+        let font = load_soundfont(Path::new(&path)).unwrap();
+        let synth = Synthesizer::new(&font.font, &SynthesizerSettings::new(48_000)).unwrap();
         let mut synth = RustySynth(synth);
         let mut t = Transport::new(Sequencer::new(&Song::click_track(2)));
         t.apply(Command::Play, &mut synth);
@@ -718,7 +777,8 @@ mod tests {
     #[ignore = "braucht Audiogerät und SoundFont (MYPIANO_SOUNDFONT)"]
     fn real_device_clock_runs_in_real_time() {
         let path = std::env::var("MYPIANO_SOUNDFONT").expect("MYPIANO_SOUNDFONT setzen");
-        let out = start(&Song::empty(), Path::new(&path)).expect("Audio starten");
+        let font = load_soundfont(Path::new(&path)).expect("SoundFont laden");
+        let out = start(&Song::empty(), font).expect("Audio starten");
         eprintln!("Gerät: {}", out.description);
         let clock = out.clock;
         std::thread::sleep(std::time::Duration::from_millis(300));

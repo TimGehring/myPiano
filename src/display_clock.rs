@@ -5,15 +5,16 @@
 //! ([`DisplayClock::spawn`]) und Runes headless `poll` nutzen dieselbe Funktion über
 //! [`LiveTargets::show`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use rune::{Live, LiveText, Waker};
+use rune::{Color, Live, LiveText, Waker};
 
 use crate::keys::KeyRange;
 use crate::playback::Clock;
 use crate::song::Song;
+use crate::song::mix::VoiceMix;
 
 /// Takt des Display-Clock-Threads während der Wiedergabe.
 const TICK: Duration = Duration::from_micros(8_333); // ~120 Hz
@@ -23,10 +24,12 @@ struct TimedNote {
     midi: u8,
     start: f64,
     end: f64,
+    /// Glow-Farbe (Farbe der Stimme).
+    color: Color,
 }
 
-/// Was die Display-Clock über den Song wissen muss: Noten nach Start sortiert,
-/// Tastenbereich und Länge.
+/// Was die Display-Clock über den Song wissen muss: die Noten der sichtbaren Stimmen nach
+/// Start sortiert, Tastenbereich und Länge.
 #[derive(Debug, Clone)]
 pub struct Timeline {
     notes: Vec<TimedNote>,
@@ -44,19 +47,40 @@ pub struct Frame {
     pub roll_offset: [f32; 2],
     /// Glow pro Taste in `range` (Index = `midi − range.first`): 1 = klingt, 0 = still.
     pub key_glow: Vec<f32>,
+    /// Glow-Farbe pro Taste: Farbe der zuletzt angeschlagenen klingenden Note. Stille Tasten
+    /// behalten ihre letzte Farbe (spart Live-Änderungen).
+    pub key_color: Vec<Color>,
     /// Ganze Sekunden der Position, für die Zeitanzeige.
     pub whole_seconds: u32,
 }
 
+/// Glow-Farbe, solange eine Taste noch nie geleuchtet hat.
+pub const DEFAULT_GLOW: Color = Color {
+    r: 0.3,
+    g: 0.6,
+    b: 1.0,
+    a: 1.0,
+};
+
 impl Timeline {
-    pub fn new(song: &Song, range: KeyRange, px_per_s: f32) -> Timeline {
+    /// Nur Noten sichtbarer Stimmen (`mix`; fehlt eine Stimme darin, gilt sie als sichtbar).
+    /// `voice_color` liefert die Glow-Farbe einer Stimme.
+    pub fn new(
+        song: &Song,
+        mix: &[VoiceMix],
+        range: KeyRange,
+        px_per_s: f32,
+        voice_color: impl Fn(usize) -> Color,
+    ) -> Timeline {
         let mut notes: Vec<TimedNote> = song
             .notes
             .iter()
+            .filter(|n| mix.get(n.voice).is_none_or(|m| m.visible))
             .map(|n| TimedNote {
                 midi: n.midi,
                 start: n.start_s,
                 end: n.end_s(),
+                color: voice_color(n.voice),
             })
             .collect();
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -75,6 +99,7 @@ impl Timeline {
         Frame {
             roll_offset: [0.0, 0.0],
             key_glow: vec![0.0; self.range.len()],
+            key_color: vec![DEFAULT_GLOW; self.range.len()],
             whole_seconds: 0,
         }
     }
@@ -98,6 +123,7 @@ impl Timeline {
                 && let Some(i) = self.range.index(n.midi)
             {
                 frame.key_glow[i] = 1.0;
+                frame.key_color[i] = n.color; // nach Start sortiert: der spätere gewinnt
             }
         }
     }
@@ -113,6 +139,7 @@ pub fn format_time(seconds: u32) -> String {
 pub struct LiveTargets {
     pub roll_offset: Live<[f32; 2]>,
     pub key_glow: Vec<Live<f32>>,
+    pub key_color: Vec<Live<Color>>,
     pub time: LiveText,
     total: String,
 }
@@ -123,6 +150,9 @@ impl LiveTargets {
         LiveTargets {
             roll_offset: Live::new([0.0, 0.0]),
             key_glow: (0..timeline.range.len()).map(|_| Live::new(0.0)).collect(),
+            key_color: (0..timeline.range.len())
+                .map(|_| Live::new(DEFAULT_GLOW))
+                .collect(),
             time: LiveText::new(format!("{} / {total}", format_time(0))),
             total,
         }
@@ -134,6 +164,9 @@ impl LiveTargets {
         self.roll_offset.set(frame.roll_offset);
         for (live, &glow) in self.key_glow.iter().zip(&frame.key_glow) {
             live.set(glow);
+        }
+        for (live, &color) in self.key_color.iter().zip(&frame.key_color) {
+            live.set(color);
         }
         if *last_seconds != Some(frame.whole_seconds) {
             *last_seconds = Some(frame.whole_seconds);
@@ -157,32 +190,47 @@ pub fn stop_at_end(clock: &dyn Clock, duration_s: f64) -> bool {
     }
 }
 
+/// Was die Display-Clock gerade zeigt: Timeline und die Live-Werte, an die die View bindet.
+/// Ändert sich die Stimmenwahl oder der Song, kommt ein neues `Shown` (siehe
+/// [`DisplayClock::show`]); der Thread läuft dabei weiter.
+pub struct Shown {
+    pub timeline: Arc<Timeline>,
+    pub targets: LiveTargets,
+}
+
 /// Griff auf den laufenden Display-Clock-Thread.
 pub struct DisplayClock {
     thread: Thread,
+    shown: Arc<Mutex<Arc<Shown>>>,
 }
 
 impl DisplayClock {
     /// Startet den Thread. Er rechnet während der Wiedergabe mit ~120 Hz und schläft (`park`)
     /// bei Pause. Nach jeder Änderung an der Clock [`Self::wake`] aufrufen. Am Songende hält er
     /// die Clock an und ruft `rebuild`, damit die View den Play-Button aktualisiert.
-    pub fn spawn(
-        clock: Arc<dyn Clock>,
-        timeline: Arc<Timeline>,
-        targets: LiveTargets,
-        rebuild: Waker,
-    ) -> DisplayClock {
+    pub fn spawn(clock: Arc<dyn Clock>, shown: Shown, rebuild: Waker) -> DisplayClock {
+        let shown = Arc::new(Mutex::new(Arc::new(shown)));
+        let slot = shown.clone();
         let handle = thread::Builder::new()
             .name("display-clock".into())
             .spawn(move || {
-                let mut frame = timeline.empty_frame();
+                let current = || slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let mut now = current();
+                let mut frame = now.timeline.empty_frame();
                 let mut last_seconds = None;
                 loop {
-                    if stop_at_end(clock.as_ref(), timeline.duration_s) {
+                    // Pro Tick ein `Arc`-Klon; nur bei einem neuen `Shown` wird allokiert.
+                    let next = current();
+                    if !Arc::ptr_eq(&next, &now) {
+                        now = next;
+                        frame = now.timeline.empty_frame();
+                        last_seconds = None;
+                    }
+                    if stop_at_end(clock.as_ref(), now.timeline.duration_s) {
                         rebuild();
                     }
-                    timeline.frame_into(clock.position(), &mut frame);
-                    targets.show(&frame, &mut last_seconds);
+                    now.timeline.frame_into(clock.position(), &mut frame);
+                    now.targets.show(&frame, &mut last_seconds);
                     if clock.is_playing() {
                         thread::sleep(TICK);
                     } else {
@@ -195,18 +243,25 @@ impl DisplayClock {
             .expect("Display-Clock-Thread starten");
         DisplayClock {
             thread: handle.thread().clone(),
+            shown,
         }
     }
 
     pub fn wake(&self) {
         self.thread.unpark();
     }
+
+    /// Tauscht Timeline und Live-Ziele aus (neue Stimmenwahl, neuer Song) und weckt den Thread.
+    pub fn show(&self, shown: Shown) {
+        *self.shown.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(shown);
+        self.wake();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::{Note, Track};
+    use crate::song::{Note, Voice};
 
     fn song(notes: &[(u8, f64, f64)]) -> Song {
         let notes: Vec<Note> = notes
@@ -216,25 +271,29 @@ mod tests {
                 start_s,
                 duration_s,
                 velocity: 100,
-                track: 0,
+                voice: 0,
                 channel: 0,
             })
             .collect();
         Song {
-            tracks: vec![Track {
-                name: None,
-                note_count: notes.len(),
-            }],
+            voices: vec![Voice::for_test(0, 0, notes.len())],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
             controls: Vec::new(),
         }
     }
 
+    const RED: Color = Color {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+
     fn timeline() -> Timeline {
         // C4 lange ab 0 s, E4 kurz ab 1 s, G4 ab 2 s
         let s = song(&[(60, 0.0, 3.0), (64, 1.0, 0.5), (67, 2.0, 1.0)]);
-        Timeline::new(&s, KeyRange::for_notes([60, 64, 67]), 100.0)
+        Timeline::new(&s, &[], KeyRange::for_notes([60, 64, 67]), 100.0, |_| RED)
     }
 
     fn lit(t: &Timeline, pos: f64) -> Vec<u8> {
@@ -268,8 +327,35 @@ mod tests {
         // Eine lange Note, danach viele kurze: die lange muss trotzdem gefunden werden.
         let mut notes = vec![(48, 0.0, 10.0)];
         notes.extend((0..50).map(|i| (72, 0.1 * f64::from(i), 0.05)));
-        let t = Timeline::new(&song(&notes), KeyRange::for_notes([48, 72]), 100.0);
+        let t = Timeline::new(
+            &song(&notes),
+            &[],
+            KeyRange::for_notes([48, 72]),
+            100.0,
+            |_| RED,
+        );
         assert!(lit(&t, 9.0).contains(&48));
+    }
+
+    /// Nur sichtbare Stimmen leuchten, in ihrer Farbe; bei zwei Stimmen auf einer Taste
+    /// gewinnt die später angeschlagene.
+    #[test]
+    fn hidden_voices_do_not_glow_and_colors_follow_the_voice() {
+        let mut s = song(&[(60, 0.0, 2.0), (60, 0.5, 1.0), (64, 0.0, 2.0)]);
+        s.notes[1].voice = 1;
+        s.notes[2].voice = 2;
+        s.voices = (0..3).map(|i| Voice::for_test(i, 0, 1)).collect();
+        let colors = [RED, DEFAULT_GLOW, Color::WHITE];
+        let mix = [VoiceMix::SHOWN, VoiceMix::SHOWN, VoiceMix::HEARD];
+        let t = Timeline::new(&s, &mix, KeyRange::for_notes([60]), 100.0, |v| colors[v]);
+        assert_eq!(lit(&t, 0.2), [60], "Stimme 2 (E4) ist ausgeblendet");
+        let c4 = t.range.index(60).unwrap();
+        assert_eq!(t.frame(0.2).key_color[c4], RED);
+        assert_eq!(
+            t.frame(1.0).key_color[c4],
+            DEFAULT_GLOW,
+            "spätere Note gewinnt"
+        );
     }
 
     #[test]

@@ -8,3 +8,5 @@
   - [[0002-rune-gepinnt]]
   - [[0003-zeitachse-live-bindings]]
   - [[0004-noten-paarung]]
+  - [[0005-soundfont]]
+  - [[0006-stimmen-spurwahl]]

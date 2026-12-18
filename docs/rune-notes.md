@@ -131,11 +131,27 @@ Werkzeuge zum Nachzählen: `tools/blank-window/` (README dort). Befund mit `16f6
   Der Start-Redraw nach „Fenster sichtbar“ kommt mit `4434ae9` weiter vor (minimal: 3/20 Starts mit zweitem View-Build), zeichnet aber jetzt vollständig.
 - Nebenbefund: Ein App-Wake (`Waker` aus `setup`) in den ersten ~300 ms führt oft erst ~1,15 s nach Start zu einem `poll`. Vermutlich hängt `WakeGate` (koalesziert, `pending`) in der Startphase. Ein Wake **vor** dem Host-Start wird ausdrücklich verworfen (`rune-host/src/window/host/events/user.rs`: `if !self.started { app_woken.clear(); return; }`). Folge bei uns: „Lädt Klänge…“ bleibt bis zu ~1 s länger stehen als nötig. Gemessen mit `16f6bb7` (Laden fertig bei ~200–335 ms → `poll` erst bei ~1 157–1 176 ms; Laden fertig bei ~2,1 s → `poll` sofort). Nur notiert, nicht weiter untersucht, mit `4434ae9` nicht nachgemessen.
 
+## Spurwahl, Dateien öffnen (Schritt 4)
+- **Dateidialog:** `tx.open_files(FileDialogOptions { title: "…".into(), ..Default::default() }.filter("MIDI", &["mid", "midi"]), |s: &mut S, result, tx| …)`. `result: Result<Option<Vec<PathBuf>>, _>`, `Ok(None)` = abgebrochen. `open_file` gibt es auch (einzeln). Einen `Tx` bekommt man in `.on_press(|s: &mut S, tx: &mut Tx| …)`, die Variante mit zwei Argumenten geht ohne Weiteres.
+  - Test: `rt.file_dialog() -> Option<(FileDialogKind, &FileDialogOptions)>`, dann `rt.resolve_file_dialog_files(Some(vec![pfad]))` und `rt.frame(…)`.
+- **Drag-and-drop:** `.on_drop_files(|s: &mut S, files: &[PathBuf], tx| …)` an der Wurzel der View deckt das ganze Fenster ab. `.accepts_extensions(&["mid", "midi"])` filtert ohne Groß-/Kleinschreibung. Trägt der Drag keine passende Datei, prallt er ab (der Handler läuft nicht). Weitere Hooks: `on_drop_hover`, `accepts_drag`, `on_drop_rejected`, `Tx::drag_paths` (Beispiel `examples/drop-files`). Im Test: `rt.drop_files(vec![pfad], rt.find("key"))`.
+  - `App::on_open_files` (Datei per Finder „Öffnen mit“) gibt es auch, nutzen wir noch nicht (braucht ein App-Bundle).
+- **Schalter:** `rune_kit::Switch::new(on).key(k).label(l).hide_label().on_toggle(|s: &mut S| …).build(&kit)` (Rolle `switch`, Space/Enter schalten). Ohne `hide_label` steht das Label daneben.
+- **Scrollen:** `.scroll(ScrollSpec::default())` auf einem Element mit begrenzter Höhe (bei uns `.grow(1.0)` in einer Spalte mit fester `h`). Laut README kollabiert ein gewachsenes Scroll-Element in einem Vorfahren ohne feste Höhe auf 0 pt.
+- **Zeilen in Listen:** `row()` ist so breit wie der Inhalt. Für rechtsbündige Spalten (Schalter unter Spaltenköpfen) braucht die Zeile `.w_full()` und das mittlere Kind `.grow(1.0)`; Kopfzeile und Zeilen müssen denselben `gap` haben.
+- **`live_fill(&Live<Color>)`** funktioniert zusammen mit `live_opacity` auf demselben Element (Tasten-Glow in Stimmenfarbe). `Color` ist ein `Copy`-Struct `{ r, g, b, a }` (f32, linear 0–1), als `const` anlegbar.
+- **Test-Runtime und direkte Zustandsänderungen:** `rt.state.foo()` gefolgt von `rt.frame(…)` baut die View **nicht** neu (nur Events, `poll → true` oder Waker tun das). Für Änderungen, die im Baum sichtbar sein sollen: `rt.update(|s, tx| …)`.
+- **Inspect-Socket, `action`:** `{"method":"action","params":{"key":"play","action":"click","revision":N}}`. `revision` ist Pflicht und ändert sich mit jedem View-Build, also vorher `windows` fragen. Aktionen: `click, focus, expand, collapse, increment, decrement, scrollIntoView, contextMenu, custom`.
+- **Inspect-Socket, `snap` kann fehlschlagen** (Antwort mit `error` statt `result`), z. B. direkt nach `window.foreground`. Dann wird **keine** Datei geschrieben, und eine alte Datei gleichen Namens bleibt liegen. Antworten immer prüfen und alte Snapshots vorher löschen (ist uns passiert: alte Bilder sahen aus wie eine stehende Uhr).
+
+### Messung Schritt 4: Schalter während der Wiedergabe
+Release, Test-Runtime, 960×700 pt, Scale 2, Bohemian Rhapsody: Preset „Alles“ (4810 sichtbare Noten) → Frame mit View-Rebuild 4,5–6,1 ms, nächster Frame 2,0 ms; „Nur Klavier“ (1920 Noten) → 3,0 ms, dann 0,9 ms. Zustand (Timeline, Roll-Noten, Live-Ziele) neu bauen: 0,1–0,2 ms. Im echten Fenster läuft die Roll beim Schalten nahtlos weiter (Inspect: Bass bei 0:19 eingeblendet, Anzeige 1 s später 0:21).
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)
 - [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
-- [ ] Datei-Dialog / Drag-and-drop (`examples/drop-files`)
+- [x] Datei-Dialog / Drag-and-drop (`examples/drop-files`), siehe *Spurwahl, Dateien öffnen*
 - [x] Tastatureingaben (`KeyEvent`) für Leertaste = Play/Pause
 - [ ] Wird `setup` auch headless aufgerufen? Bei uns egal (headless gibt es keinen Thread), aber unklar.
 - [ ] Woher genau die ~3,5 ms pro Frame beim Verschieben kommen (Culling aller Knoten?) und ob nur sichtbare Abschnitte zu mounten sie senkt

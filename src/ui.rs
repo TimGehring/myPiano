@@ -1,14 +1,16 @@
-//! Aufbau der View: Steuerleiste, Notenrolle, Klaviatur. Nur Aufbau, keine Logik.
+//! Aufbau der View: Steuerleiste, Stimmen-Seitenleiste, Notenrolle, Klaviatur. Nur Aufbau,
+//! keine Logik.
 //!
 //! Die Notenrolle ist EINE Ebene in Song-Koordinaten in einem geclippten Viewport. Bewegt wird sie
 //! ausschließlich über `live_offset`, der Tasten-Glow über `live_opacity` (siehe
 //! `display_clock`). Während der Wiedergabe läuft `view()` deshalb nicht.
 
 use rune::tok::{self, type_};
-use rune::{Color, Cx, El, TextStyle, col, el, row, text};
+use rune::{Color, Cx, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, text};
 
-use crate::State;
 use crate::keys::{KeyLayout, NOTE_NAMES, is_black, note_label};
+use crate::song::mix::Preset;
+use crate::{MIDI_EXTENSIONS, State};
 
 const PADDING: f32 = 20.0;
 const GAP: f32 = 12.0;
@@ -20,6 +22,10 @@ const NAME_MIN_W: f32 = 14.0;
 const NAME_MIN_H: f32 = 16.0;
 /// Hintergrund der Notenrolle.
 const ROLL_BG: u32 = 0x15161a;
+/// Breite der Stimmen-Seitenleiste.
+const SIDEBAR_W: f32 = 272.0;
+/// Breite einer Schalter-Spalte („Sehen“, „Hören“).
+const SWITCH_COL_W: f32 = 44.0;
 
 /// Dunkle Schrift für Notennamen auf hellen Balken.
 const LABEL_DARK: u32 = 0x15161a;
@@ -27,7 +33,7 @@ const LABEL_LIGHT: u32 = 0xffffff;
 /// Balken auf schwarzen Tasten sind dunkler (Anteil der Spurfarbe), wie bisher.
 const BLACK_KEY_SHADE: f64 = 0.55;
 
-/// Feste Farbe pro Spur (Index = `Song::tracks`), danach wiederholt. Gesättigte, helle Töne mit
+/// Feste Farbe pro Stimme (Index = `Song::voices`), danach wiederholt. Gesättigte, helle Töne mit
 /// großem Farbtonabstand (Blau, Orange, Grün, Rosa, Violett, Gelb, Türkis, Braun-Orange), alle
 /// mit Kontrast ≥ 4.5 : 1 auf [`ROLL_BG`]. Blau/Orange zuerst: die häufigste Kombination
 /// (Melodie/Begleitung) ist auch bei Rot-Grün-Schwäche gut unterscheidbar.
@@ -35,9 +41,9 @@ pub const TRACK_COLORS: [u32; 8] = [
     0x4c9dff, 0xff9f40, 0x3fcf7f, 0xff6b8b, 0xb48cff, 0xe8cf4a, 0x2ec8d8, 0xd99a6c,
 ];
 
-/// Balkenfarbe (sRGB) einer Note: Spurfarbe, auf schwarzen Tasten abgedunkelt.
-pub fn note_rgb(track: usize, black_key: bool) -> u32 {
-    let rgb = TRACK_COLORS[track % TRACK_COLORS.len()];
+/// Balkenfarbe (sRGB) einer Note: Farbe der Stimme, auf schwarzen Tasten abgedunkelt.
+pub fn note_rgb(voice: usize, black_key: bool) -> u32 {
+    let rgb = TRACK_COLORS[voice % TRACK_COLORS.len()];
     if black_key {
         scale_rgb(rgb, BLACK_KEY_SHADE)
     } else {
@@ -83,22 +89,57 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_builds.set(s.view_builds.get() + 1);
     let t = tok::theme(true);
     let (win_w, win_h) = cx.window_size();
-    let layout = KeyLayout::fit(s.timeline.range, win_w - 2.0 * PADDING, MAX_WHITE_KEY_W);
+    let sidebar_w = if s.show_voices { SIDEBAR_W + GAP } else { 0.0 };
+    let stage_w = (win_w - 2.0 * PADDING - sidebar_w).max(200.0);
+    let layout = KeyLayout::fit(s.timeline.range, stage_w, MAX_WHITE_KEY_W);
     let white_h = (layout.white_w * 5.0).clamp(80.0, 150.0);
     let roll_h = (win_h - 2.0 * PADDING - CONTROLS_H - white_h - 2.0 * GAP).max(MIN_ROLL_H);
+    let stage = col()
+        .w(stage_w)
+        .gap(GAP)
+        .items_center()
+        .child(note_roll(s, &layout, roll_h))
+        .child(keyboard(s, &layout, white_h));
+    let mut main = row().gap(GAP);
+    if s.show_voices {
+        main = main.child(voice_panel(s, roll_h + GAP + white_h));
+    }
     col()
         .w_full()
         .h_full()
         .padding(PADDING)
         .gap(GAP)
-        .items_center()
         .fill(t.bg)
         .child(controls(s))
-        .child(note_roll(s, &layout, roll_h))
-        .child(keyboard(s, &layout, white_h))
+        .child(main.child(stage))
+        // Drag-and-drop einer MIDI-Datei irgendwo aufs Fenster; andere Dateien prallen ab.
+        .accepts_extensions(&MIDI_EXTENSIONS)
+        .on_drop_files(|s: &mut State, files, _| {
+            if let Some(path) = files.first() {
+                s.open_song(path);
+            }
+        })
 }
 
-fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> El {
+/// Dialog „Öffnen…“ für eine MIDI-Datei.
+fn open_dialog(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Song öffnen".into(),
+        ..Default::default()
+    }
+    .filter("MIDI", &MIDI_EXTENSIONS);
+    tx.open_files(options, |s: &mut State, result, _| match result {
+        Ok(Some(files)) => {
+            if let Some(path) = files.first() {
+                s.open_song(path);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => s.song_notice = Some(format!("Dialog: {e}")),
+    });
+}
+
+fn button_base(key: &'static str, label: &'static str) -> El {
     let t = tok::theme(true);
     el().key(key)
         .role("button")
@@ -109,8 +150,11 @@ fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> E
         .radius(8.0)
         .fill(t.control_off)
         .hover(t.hover)
-        .on_press(move |s: &mut State| on_press(s))
         .child(text(label).font(type_::LABEL).color(t.text))
+}
+
+fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> El {
+    button_base(key, label).on_press(move |s: &mut State| on_press(s))
 }
 
 fn controls(s: &State) -> El {
@@ -125,7 +169,13 @@ fn controls(s: &State) -> El {
         .h(CONTROLS_H)
         .gap(8.0)
         .center_y()
-        .child(text("myPiano").font(type_::TITLE).color(t.text))
+        .child(
+            button_base("open", "Öffnen…")
+                .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx)),
+        )
+        .child(button("voices-toggle", "Stimmen", |s| {
+            s.show_voices = !s.show_voices
+        }))
         .child(
             text("0:00 / 0:00")
                 .key("time")
@@ -176,7 +226,7 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
         let height = (note.duration * pps).max(4.0);
         let width = layout.key_w(note.midi) - inset * 2.0;
         let top = layer_h - note.start * pps - height;
-        let fill = note_rgb(note.track, is_black(note.midi));
+        let fill = note_rgb(note.voice, is_black(note.midi));
         let mut bar = el()
             .size(width, height)
             .absolute(layout.key_x(note.midi) + inset, top)
@@ -198,26 +248,150 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
         .radius(8.0)
         .clip_soft(0.0)
         .child(layer);
-    match &s.audio_notice {
-        Some(notice) => roll.child(
-            el().key("audio-notice")
-                .absolute(12.0, 10.0)
+    let notices = [
+        ("song-notice", s.song_notice.as_deref()),
+        ("audio-notice", s.audio_notice.as_deref()),
+    ];
+    let mut stack = col().absolute(12.0, 10.0).gap(6.0);
+    for (key, notice) in notices {
+        if let Some(notice) = notice {
+            stack = stack.child(
+                el().key(key)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(6.0)
+                    .fill(Color::srgb(0x3a2a12))
+                    .child(text(notice).font(type_::LABEL).color(Color::srgb(0xffc266))),
+            );
+        }
+    }
+    roll.child(stack)
+}
+
+/// Seitenleiste: Songtitel, Presets, Liste der Stimmen mit Farbpunkt, Name, Notenanzahl und den
+/// Schaltern „Sehen“ und „Hören“.
+fn voice_panel(s: &State, height: f32) -> El {
+    let t = tok::theme(true);
+    let kit = rune_kit::Kit::neutral(true);
+    let mut presets = row().gap(6.0);
+    for preset in Preset::ALL {
+        presets = presets.child(
+            el().key(preset.key())
+                .role("button")
+                .label(preset.label())
+                .focusable(true)
                 .px(10.0)
                 .py(6.0)
                 .radius(6.0)
-                .fill(Color::srgb(0x3a2a12))
-                .child(
-                    text(notice.as_str())
-                        .font(type_::LABEL)
-                        .color(Color::srgb(0xffc266)),
-                ),
-        ),
-        None => roll,
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press(move |s: &mut State| s.apply_preset(preset))
+                .child(text(preset.label()).font(type_::LABEL).color(t.text)),
+        );
     }
+    let column_head = |label: &'static str| {
+        el().w(SWITCH_COL_W).center().child(
+            text(label)
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary),
+        )
+    };
+    // Gleicher Abstand wie in den Zeilen, damit die Köpfe über den Schaltern stehen.
+    let header = row()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("Stimme")
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary)
+                .grow(1.0),
+        )
+        .child(column_head("Sehen"))
+        .child(column_head("Hören"));
+
+    let mut list = col().key("voice-list").w_full().gap(2.0);
+    for (i, voice) in s.song.voices.iter().enumerate() {
+        let mix = s.mix[i];
+        let dot = el()
+            .size(10.0, 10.0)
+            .radius(5.0)
+            .fill(Color::srgb(note_rgb(i, false)));
+        let names = col()
+            .grow(1.0)
+            .child(text(voice.name.as_str()).font(type_::LABEL).color(t.text))
+            .child(
+                text(match voice.note_count {
+                    1 => "1 Note".to_string(),
+                    n => format!("{n} Noten"),
+                })
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary),
+            );
+        let switch = |key: String, label: String, on: bool, toggle: fn(&mut State, usize)| {
+            el().w(SWITCH_COL_W).center().child(
+                rune_kit::Switch::new(on)
+                    .key(key)
+                    .label(label)
+                    .hide_label()
+                    .on_toggle(move |s: &mut State| toggle(s, i))
+                    .build(&kit),
+            )
+        };
+        list = list.child(
+            row()
+                .key(format!("voice-{i}"))
+                .w_full()
+                .gap(8.0)
+                .py(4.0)
+                .center_y()
+                .child(dot)
+                .child(names)
+                .child(switch(
+                    format!("see-{i}"),
+                    format!("{} sehen", voice.name),
+                    mix.visible,
+                    State::toggle_visible,
+                ))
+                .child(switch(
+                    format!("hear-{i}"),
+                    format!("{} hören", voice.name),
+                    mix.audible,
+                    State::toggle_audible,
+                )),
+        );
+    }
+    if s.song.voices.is_empty() {
+        list = list.child(
+            text("Keine Noten im Song")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        );
+    }
+    col()
+        .key("voices")
+        .w(SIDEBAR_W)
+        .h(height)
+        .padding(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(t.card)
+        .child(
+            text(s.song_title.as_str())
+                .key("song-title")
+                .font(type_::SECTION)
+                .color(t.text),
+        )
+        .child(presets)
+        .child(header)
+        .child(
+            el().w_full()
+                .grow(1.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
 }
 
 fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {
-    let accent = tok::accent(0, true);
     let black_h = white_h * 0.62;
     let range = s.timeline.range;
     let mut board = el().key("keyboard").size(layout.width(), white_h);
@@ -237,19 +411,21 @@ fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {
             Color::srgb(0xf4f2ee)
         };
         let radius = (w * 0.2).min(4.0);
-        let glow = range.index(midi).map(|i| &s.live.key_glow[i]);
+        let glow = range
+            .index(midi)
+            .map(|i| (&s.live.key_glow[i], &s.live.key_color[i]));
         let mut key = el()
             .key(format!("key-{midi}"))
             .size(w, h)
             .absolute(layout.key_x(midi), 0.0)
             .radius(radius)
             .fill(base);
-        if let Some(glow) = glow {
+        if let Some((glow, color)) = glow {
             key = key.child(
                 el().key(format!("glow-{midi}"))
                     .size(w, h)
                     .radius(radius)
-                    .fill(accent)
+                    .live_fill(color)
                     .live_opacity(glow),
             );
         }

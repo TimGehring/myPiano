@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 3 umgesetzt (MIDI-Import, Zeitachse, Audio). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]].
+> Stand: 18.12.2026, Schritt 1 bis 4 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -20,7 +20,7 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetTrackGain { track, gain }`, später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
+- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetVoiceGain { voice, gain }` (siehe *Stimmen & Spurwahl*), später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
 - **Published** Audio → Display, nach jedem Puffer über `triple_buffer` (lock-frei, ein Schreiber; die Leser-Seite teilen sich UI und Display-Clock hinter einem Mutex, der Audio-Thread lockt nie):
   `{ anchor: ClockAnchor { pos, at, speed, playing }, applied, floor, buffer_frames, latency_s, callbacks }`
   - `pos` = Song-Position des **ersten Samples** dieses Puffers (= gerenderte Samples × Tempo), `at` = wann es **zu hören** ist: `timestamp().playback` von cpal (Callback-Zeit + Gerätepuffer + Gerätelatenz + Safety-Offset).
@@ -49,17 +49,54 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 - Reihenfolge bei gleicher Zeit: Controls → NoteOff → NoteOn (Instrument vor Note, Neuanschlag derselben Taste).
 - `seek(pos)`: `Reset` (alle Stimmen aus, Kanäle auf Grundzustand), alle Controls vor `pos` nachspielen, Noten mit `start < pos < end` **neu anschlagen**. NoteOff nur für Noten, die wirklich klingen.
 - Pause lässt klingende Noten los und übernimmt die Position der UI, Play schlägt die gehaltenen wieder an (intern ein Seek an die aktuelle Position, der auch Instrumente und Regler wiederherstellt).
-- Spur-Gains skalieren die Velocity neuer Noten; Gain 0 lässt die klingenden Noten der Spur sofort los.
+- Gains pro Stimme skalieren die Velocity neuer Noten; Gain 0 lässt die klingenden Noten der Stimme sofort los.
+
+## Stimmen & Spurwahl
+Begründung und Alternativen: [[0006-stimmen-spurwahl]].
+
+### Stimmen statt Spuren
+- **Stimme = (Spur, MIDI-Kanal).** Der Import (`song`) teilt jede Spur nach Kanal auf. Format-0-Dateien (alle Kanäle in einer Spur) zerfallen so automatisch in ihre Instrumente. Kanal 10 (Index 9) ist Schlagzeug und immer eine eigene Stimme.
+- `Song::voices` ersetzt `Song::tracks`, `Note::voice` ersetzt `Note::track`. Nur Stimmen mit Noten zählen. Reihenfolge: nach Spur, innerhalb der Spur nach Kanal.
+- `Voice { track, channel, name, program, note_count, mean_pitch }`. `program` = erster Program Change des Kanals in dieser Spur, sonst der erste des Kanals in der ganzen Datei, sonst `None`.
+- **Name:** Spurname, sonst deutscher GM-Instrumentname aus `program`, sonst „Stimme N“ (N = Position in der Liste, ab 1). Schlagzeug ohne Spurnamen heißt „Schlagzeug“.
+  - Zerfällt eine Spur in mehrere Stimmen, passt ihr Spurname auf keine davon allein (in Format 0 ist er meist der Songtitel). Dann gilt der Instrumentname.
+  - Doppelte Namen werden durchnummeriert: „Klavier“, „Klavier 2“.
+
+### Auswahl pro Stimme (`song::VoiceMix`)
+- Zwei Schalter: **sichtbar** (Notenrolle und Tasten-Glow) und **hörbar** (Gain 0 oder 1).
+- **Vorschlag beim Laden** (`song::suggest_mix`, reine Funktion):
+  - Klavier (GM-Programm 0–7, nicht Kanal 10): sichtbar und hörbar.
+  - Andere Stimmen: hörbar, nicht sichtbar.
+  - Schlagzeug: weder sichtbar noch hörbar.
+  - Gibt es kein Klavier: Die **Melodiestimme** wird sichtbar. Das ist die Stimme mit der höchsten mittleren Tonhöhe ohne Schlagzeug (bei Gleichstand die mit mehr Noten).
+  - Ohne Program Change ist das Instrument unbekannt und zählt nicht als Klavier (auch wenn der Synth dann laut GM Klavier spielt).
+- **Presets** (`song::Preset`, ebenfalls rein):
+  - **Nur Klavier:** Klavierstimmen sichtbar und hörbar, alles andere aus. Ohne Klavier: die Melodiestimme.
+  - **Melodie:** Melodiestimme sichtbar und hörbar, die übrigen Stimmen hörbar und unsichtbar, Schlagzeug aus.
+  - **Alles:** alle Stimmen hörbar, alle außer Schlagzeug sichtbar. Schlagzeug-Noten sind keine Klaviertasten.
+- **Tastenbereich** aus den Noten der **sichtbaren** Stimmen (wie bisher auf Oktaven gerundet, A0–C8). Ist nichts sichtbar: C4–H5.
+
+### Wirkung eines Schalters
+- **Hörbar:** `Clock::set_voice_gain(voice, gain)` schickt `Command::SetVoiceGain { voice, gain }` an den Audio-Thread. Gain 0 lässt klingende Noten der Stimme sofort los. Der Befehl ändert den Anker nicht und zählt deshalb nicht in die Bestätigung (`applied`/`sent`): Die Roll läuft ohne Vorhersage-Umweg weiter. Ohne Ton (Wanduhr, virtuelle Uhr) tut er nichts. Wechselt die Uhr zur `AudioClock`, schickt `State` die aktuellen Gains hinterher.
+- **Sichtbar:** baut `notes` (Roll), `Timeline` und `LiveTargets` neu, die View läuft einmal neu. Die Uhr bleibt unberührt, also bleibt auch die Position. Die neuen Live-Werte werden sofort für die aktuelle Position gesetzt, bevor die View sie bindet, damit die Roll nicht einen Frame bei 0 steht. Der Display-Clock-Thread bekommt Timeline und Ziele über `DisplayClock::show` (geteilter Slot hinter einem Mutex, pro Tick einmal ein `Arc` geklont). Er läuft dabei weiter.
+- **Kosten:** Ein Schalter baut die View einmal neu: gemessen 3–6 ms für den Frame mit Rebuild (Bohemian Rhapsody, bis 4810 sichtbare Noten, Release), der nächste Frame 1–2 ms. Das liegt unter dem 120-Hz-Budget, die Wiedergabe stockt nicht.
+- **Tasten-Glow** leuchtet in der Farbe der Stimme (`live_fill` pro Taste). Klingen zwei Stimmen auf derselben Taste, gewinnt die später angeschlagene.
+
+### Song öffnen
+- Button „Öffnen…“ (`Tx::open_files`, Filter `.mid`/`.midi`) und Drag-and-drop aufs Fenster (`on_drop_files` + `accepts_extensions(["mid", "midi"])`). Bei mehreren Dateien gilt die erste. `--song PFAD` bleibt.
+- Neuer Song: Wiedergabe stoppt, Position 0, neuer Vorschlag, Tempo bleibt.
+- **Audio:** Der Sequencer gehört zum Stream. Für einen neuen Song startet `State` einen neuen Stream mit neuem `Sequencer` und der **schon geladenen SoundFont** (`Arc<SoundFont>`, wird nicht neu gelesen), im Hintergrund wie beim Start (`spawn_reply`). Bis er läuft, gilt wieder die stumme `WallClock` (sonst spielte Play den alten Song). Die alte `AudioClock` und damit der alte Stream samt Engine werden im UI-Thread freigegeben, nie im Callback. Ein noch laufendes Laden für den vorigen Song wird verworfen.
+- Datei nicht lesbar: Hinweis über der Roll, der alte Song bleibt.
 
 ## Rendering
 ### Notenrolle
-- Eine **Ebene mit allen Noten in Song-Koordinaten**: `y = −(start + dauer) × px_pro_s`, `x` nach Taste. Sie wird einmal beim Laden oder bei Änderung der Spurwahl oder des Zooms gebaut.
+- Eine **Ebene mit allen Noten der sichtbaren Stimmen in Song-Koordinaten**: `y = −(start + dauer) × px_pro_s`, `x` nach Taste. Sie wird einmal beim Laden oder bei Änderung der Spurwahl oder des Zooms gebaut.
 - Die Ebene sitzt in einem **geclippten Viewport** (`.clip_soft(0.0)`) und bekommt `.live_offset(&roll_offset)` mit `roll_offset = [0, pos × px_pro_s]`.
 - **Das Tempo ändert keine Geometrie.** Die Roll ist in Song-Sekunden angelegt, das Tempo bestimmt nur, wie schnell `pos` wächst. Die Tonhöhe bleibt gleich, weil der Synth die Noten neu spielt. Das ist ein Vorteil von MIDI gegenüber Audio.
 - **Risiko:** sehr dichte Songs mit Tausenden Noten-Elementen. Erst messen. Gegenmittel: Noten in Abschnitte von etwa 10 s teilen (`memo` pro Abschnitt) oder nur sichtbare Abschnitte mounten.
 
 ### Klaviatur
-- Jede Taste hat eine Glow-Ebene mit `.live_opacity(&key_glow[i])` (`Live<f32>`). Die Display-Clock setzt sie nur, wenn sich der Wert ändert. Optional `.smooth(Spring)` für weiches Ausklingen.
+- Jede Taste hat eine Glow-Ebene mit `.live_opacity(&key_glow[i])` (`Live<f32>`) und `.live_fill(&key_color[i])` (`Live<Color>`, Farbe der Stimme). Die Display-Clock setzt sie nur, wenn sich der Wert ändert. Optional `.smooth(Spring)` für weiches Ausklingen.
 
 ### Akkordname
 - `LiveText`, wird von der Display-Clock gesetzt, wenn sich die Menge der klingenden Noten ändert.
@@ -67,13 +104,13 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { tracks, notes, controls, duration_s }`, `Track { name, note_count }` (nur Spuren mit Noten), `Note { midi, start_s, duration_s, velocity, track, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test` | `midly` |
+| `song` | `Song { voices, notes, controls, duration_s }`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden), Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys` |
 | `theory` | Notennamen (deutsch, H), Akkorderkennung aus Tonhöhenmenge | – |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyLayout` (Tastenbreite aus Fensterbreite), Notennamen | – |
-| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
-| `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `start` (SoundFont laden, Standardgerät, f32-Stream) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
-| `display_clock` | `Timeline` + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow pro Taste, Sekunden), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung) | `rune::Live` |
-| `ui` | `controls`, `note_roll` (Farbe pro Spur aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast), `keyboard`, Audio-Hinweis (später `track_picker`); nur Aufbau, keine Logik | `rune`, `rune-kit` |
+| `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain`, alles `&self`), `ClockAnchor`, `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo, `apply(Command)`, `render(frames)`); alles rein und ohne Soundkarte testbar | – |
+| `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
+| `display_clock` | `Timeline` (nur sichtbare Stimmen) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden), `LiveTargets::show`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele) | `rune::Live` |
+| `ui` | `controls` (Öffnen…, Stimmen, Play, Zurück, Tempo, Notennamen), `voice_panel` (Seitenleiste: Presets, Stimmenliste mit Farbpunkt, Name, Notenanzahl, Schaltern „Sehen“/„Hören“), `note_roll` (Farbe pro Stimme aus fester Palette `TRACK_COLORS`, Notenname weiß oder dunkel je nach Kontrast, Hinweise), `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit` |
 
 ## Headless & Tests
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
@@ -81,14 +118,16 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 - Scenes: `later` (pausiert bei 2 s), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
 - **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße und Latenz. Klick und Aufleuchten der Taste müssen zusammenfallen.
-- Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein.
+- Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein. `toggling_a_voice_while_playing_keeps_the_position` prüft, dass ein Schalter die Uhr nicht anfasst und die neue Roll sofort an der Position steht.
+- Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).
 - Noten außerhalb von A0–C8 haben keine Taste und werden (mit Log-Zeile) nicht gezeichnet; alle anderen liegen im Bereich, weil er aus den Noten folgt.
 
 ## Offene Punkte
 - Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Eigener Thread umgesetzt; Rendering-Messung siehe [[rune-notes]] (kein `memo` nötig).
 - ~~SoundFont: Auswahl und Lizenz~~ → [[0005-soundfont]]. Offen: fürs App-Bundle mitliefern oder beim ersten Start laden.
-- Die SoundFont lädt im Hintergrund, der Song noch in `init` (schnell). Für den Dateidialog (Song wechseln): Ein neuer Sequencer geht per Command an den Audio-Thread, und der alte darf **nicht** im Callback freigegeben werden (zurückschicken und im UI-Thread droppen).
+- Die SoundFont lädt im Hintergrund, der Song in `init` bzw. beim Öffnen synchron im UI-Thread (bisher schnell, Bohemian Rhapsody 51 KB). ~~Song wechseln per Command an den Audio-Thread~~ → neuer Stream mit gecachter SoundFont, siehe *Stimmen & Spurwahl*.
 - Gerätewechsel (Kopfhörer ab/an): cpal folgt beim Standardgerät selbst, die Latenz wird pro Callback neu gemeldet. Fällt der Stream ganz aus (Fehler-Callback), bleibt die Uhr stehen; dann auf `WallClock` umschalten und Hinweis zeigen (noch nicht umgesetzt).
-- Tasten-Glow ist noch einfarbig; mit Spurwahl (Schritt 4) in Spurfarbe (`live_fill`).
-- Spuren automatisch in Melodie/Begleitung aufteilen (Spurname, Kanal, mittlere Tonhöhe). Viele Dateien haben keine Spurnamen (z. B. Bohemian Rhapsody: 13 Spuren, alle ohne Namen), dann helfen Instrument (Program Change) und Kanal. Schlagzeug (Kanal 10) gehört nicht auf die Klaviatur.
-- Format-0-Dateien haben alle Kanäle in einer Spur: für die Spurwahl nach Kanal aufteilen.
+- ~~Tasten-Glow einfarbig~~ → Farbe der Stimme (`live_fill`).
+- ~~Spuren in Melodie/Begleitung aufteilen, Format 0 nach Kanal~~ → Stimmen, siehe *Stimmen & Spurwahl*. Offen: Hände einer Klavierstimme trennen (Backlog).
+- Melodie-Regel (höchste mittlere Tonhöhe) kann an kurzen hohen Effekt-Stimmen scheitern; bisher nicht beobachtet (Bohemian Rhapsody hat ein Klavier, dort greift sie nicht).
+- Spielen zwei sichtbare Stimmen dieselbe Taste gleichzeitig, liegen ihre Balken übereinander (die später gezeichnete Stimme oben).

@@ -5,7 +5,8 @@
 //!
 //! - [`WallClock`]: echte Uhr (`Instant`), wenn es keinen Ton gibt (keine SoundFont, kein Gerät).
 //! - [`VirtualClock`]: Zeit wird von außen gesetzt (Runes `poll` headless, Tests).
-//! - [`Sequencer`]: macht aus dem Song MIDI-Events für den Synth (`advance`, `seek`, Spur-Gains).
+//! - [`Sequencer`]: macht aus dem Song MIDI-Events für den Synth (`advance`, `seek`, Gains pro
+//!   Stimme).
 //! - [`Transport`]: Sequencer + Play/Pause + Tempo, verarbeitet [`Command`]s und rendert über
 //!   einen [`Synth`]. Läuft im Audio-Callback (`audio`), ist aber selbst ohne Soundkarte testbar.
 
@@ -27,6 +28,9 @@ pub trait Clock: Send + Sync {
     fn seek(&self, pos_s: f64);
     /// Übe-Tempo, 1.0 = Originaltempo.
     fn set_speed(&self, speed: f64);
+    /// Lautstärke einer Stimme (0 = stumm, 1 = original). Nur mit Ton wirksam, ohne Ton
+    /// (Wanduhr, virtuelle Uhr) gibt es nichts zu regeln.
+    fn set_voice_gain(&self, _voice: usize, _gain: f32) {}
 
     fn toggle(&self) {
         if self.is_playing() {
@@ -262,6 +266,9 @@ impl Clock for SwitchClock {
     fn set_speed(&self, speed: f64) {
         self.current().set_speed(speed)
     }
+    fn set_voice_gain(&self, voice: usize, gain: f32) {
+        self.current().set_voice_gain(voice, gain)
+    }
 }
 
 // ───────────────────────────── Sequencer ─────────────────────────────
@@ -292,7 +299,7 @@ struct SeqNote {
     key: u8,
     channel: u8,
     velocity: u8,
-    track: usize,
+    voice: usize,
     start: f64,
     end: f64,
 }
@@ -315,7 +322,7 @@ struct SeqEvent {
 /// Spielt einen Song als MIDI-Events ab, in Song-Sekunden (das Tempo kennt er nicht).
 ///
 /// Echtzeitsicher: Alles wird in [`Sequencer::new`] vorab angelegt, `advance`, `seek` und
-/// `set_track_gain` allokieren nicht und geben die Events an einen Callback.
+/// `set_voice_gain` allokieren nicht und geben die Events an einen Callback.
 ///
 /// Noten kommen aus den gepaarten `Song::notes`, nicht aus den rohen NoteOn/Off. So klingt
 /// genau das, was die Roll zeigt (siehe [[0004-noten-paarung]]).
@@ -342,7 +349,7 @@ impl Sequencer {
                 key: n.midi,
                 channel: n.channel,
                 velocity: n.velocity,
-                track: n.track,
+                voice: n.voice,
                 start: n.start_s,
                 end: n.end_s(),
             })
@@ -380,13 +387,13 @@ impl Sequencer {
             })
         });
         let max_duration = notes.iter().map(|n| n.end - n.start).fold(0.0, f64::max);
-        let track_count = song
-            .tracks
+        let voice_count = song
+            .voices
             .len()
-            .max(notes.iter().map(|n| n.track + 1).max().unwrap_or(0));
+            .max(notes.iter().map(|n| n.voice + 1).max().unwrap_or(0));
         Sequencer {
             sounding: vec![false; notes.len()],
-            gains: vec![1.0; track_count],
+            gains: vec![1.0; voice_count],
             notes,
             controls,
             events,
@@ -458,10 +465,10 @@ impl Sequencer {
         }
     }
 
-    /// Lautstärke einer Spur, 0 = stumm, 1 = original. Wirkt über die Velocity auf neue Noten;
-    /// bei 0 verstummen auch die gerade klingenden Noten der Spur.
-    pub fn set_track_gain(&mut self, track: usize, gain: f32, out: &mut impl FnMut(MidiEvent)) {
-        let Some(g) = self.gains.get_mut(track) else {
+    /// Lautstärke einer Stimme, 0 = stumm, 1 = original. Wirkt über die Velocity auf neue
+    /// Noten; bei 0 verstummen auch die gerade klingenden Noten der Stimme.
+    pub fn set_voice_gain(&mut self, voice: usize, gain: f32, out: &mut impl FnMut(MidiEvent)) {
+        let Some(g) = self.gains.get_mut(voice) else {
             return;
         };
         *g = if gain.is_finite() {
@@ -471,7 +478,7 @@ impl Sequencer {
         };
         if *g == 0.0 {
             for i in 0..self.notes.len() {
-                if self.notes[i].track == track {
+                if self.notes[i].voice == voice {
                     self.note_off(i, out);
                 }
             }
@@ -479,8 +486,8 @@ impl Sequencer {
     }
 
     #[cfg(test)]
-    pub fn track_gain(&self, track: usize) -> Option<f32> {
-        self.gains.get(track).copied()
+    pub fn voice_gain(&self, voice: usize) -> Option<f32> {
+        self.gains.get(voice).copied()
     }
 
     fn emit(&mut self, kind: EventKind, out: &mut impl FnMut(MidiEvent)) {
@@ -496,7 +503,7 @@ impl Sequencer {
 
     fn note_on(&mut self, i: usize, out: &mut impl FnMut(MidiEvent)) {
         let n = self.notes[i];
-        let gain = self.gains.get(n.track).copied().unwrap_or(1.0);
+        let gain = self.gains.get(n.voice).copied().unwrap_or(1.0);
         if gain <= 0.0 {
             return;
         }
@@ -534,10 +541,10 @@ pub enum Command {
     Seek(f64),
     /// Übe-Tempo, 1.0 = Original.
     SetSpeed(f64),
-    /// Lautstärke einer Spur (0 = stumm). Die UI dafür kommt mit der Spurwahl (Schritt 4).
-    #[cfg_attr(not(test), expect(dead_code, reason = "Spurwahl kommt in Schritt 4"))]
-    SetTrackGain {
-        track: usize,
+    /// Lautstärke einer Stimme (0 = stumm), siehe [`Sequencer::set_voice_gain`]. Ändert den
+    /// Anker nicht.
+    SetVoiceGain {
+        voice: usize,
         gain: f32,
     },
 }
@@ -612,7 +619,7 @@ impl Transport {
                     self.speed = speed.clamp(0.05, 4.0);
                 }
             }
-            Command::SetTrackGain { track, gain } => self.seq.set_track_gain(track, gain, out),
+            Command::SetVoiceGain { voice, gain } => self.seq.set_voice_gain(voice, gain, out),
         }
     }
 
@@ -724,29 +731,24 @@ mod tests {
 
     // ─────────── Sequencer ───────────
 
-    use crate::song::{ControlEvent, Note, Track};
+    use crate::song::{ControlEvent, Note, Voice};
 
-    /// (midi, start, dauer, spur, kanal)
+    /// (midi, start, dauer, stimme, kanal)
     fn song(notes: &[(u8, f64, f64, usize, u8)], controls: &[(f64, u8, ControlKind)]) -> Song {
         let notes: Vec<Note> = notes
             .iter()
-            .map(|&(midi, start_s, duration_s, track, channel)| Note {
+            .map(|&(midi, start_s, duration_s, voice, channel)| Note {
                 midi,
                 start_s,
                 duration_s,
                 velocity: 100,
-                track,
+                voice,
                 channel,
             })
             .collect();
-        let tracks = notes.iter().map(|n| n.track).max().map_or(0, |t| t + 1);
+        let voices = notes.iter().map(|n| n.voice).max().map_or(0, |v| v + 1);
         Song {
-            tracks: (0..tracks)
-                .map(|_| Track {
-                    name: None,
-                    note_count: 0,
-                })
-                .collect(),
+            voices: (0..voices).map(|i| Voice::for_test(i, 0, 0)).collect(),
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
             controls: controls
@@ -905,16 +907,16 @@ mod tests {
     }
 
     #[test]
-    fn track_gain_scales_velocity_and_mutes() {
+    fn voice_gain_scales_velocity_and_mutes() {
         let mut s = demo();
         let mut out = Vec::new();
-        s.set_track_gain(1, 0.5, &mut |e| out.push(e));
+        s.set_voice_gain(1, 0.5, &mut |e| out.push(e));
         assert!(out.is_empty());
         let events = advance(&mut s, 1.05);
         assert!(events.contains(&on(1, 64, 50)), "{events:?}");
         assert!(events.contains(&on(0, 60, 100)));
         // Stumm schalten: klingende Noten der Spur (E4, Snare) gehen aus, C4 nicht.
-        s.set_track_gain(1, 0.0, &mut |e| out.push(e));
+        s.set_voice_gain(1, 0.0, &mut |e| out.push(e));
         assert_eq!(out, [off(1, 64), off(9, 38)]);
         // Kein doppeltes NoteOff am regulären Ende, keine neuen Noten der Spur.
         assert_eq!(advance(&mut s, 0.5), [program(1, 40)]);
@@ -927,14 +929,14 @@ mod tests {
                 on(0, 60, 100)
             ]
         );
-        assert_eq!(s.track_gain(1), Some(0.0));
-        assert_eq!(s.track_gain(7), None);
+        assert_eq!(s.voice_gain(1), Some(0.0));
+        assert_eq!(s.voice_gain(7), None);
     }
 
     #[test]
     fn quiet_gain_never_turns_a_note_into_a_note_off() {
         let mut s = Sequencer::new(&song(&[(60, 0.0, 1.0, 0, 0)], &[]));
-        s.set_track_gain(0, 0.001, &mut |_| {});
+        s.set_voice_gain(0, 0.001, &mut |_| {});
         assert_eq!(advance(&mut s, 0.1), [on(0, 60, 1)]);
     }
 
@@ -1122,20 +1124,20 @@ mod tests {
     }
 
     #[test]
-    fn track_gain_command_reaches_the_sequencer() {
+    fn voice_gain_command_reaches_the_sequencer() {
         let mut t = Transport::new(demo());
         let mut synth = FakeSynth::default();
         t.apply(
-            Command::SetTrackGain {
-                track: 0,
+            Command::SetVoiceGain {
+                voice: 0,
                 gain: 0.0,
             },
             &mut synth,
         );
         t.apply(Command::Play, &mut synth);
         render_seconds(&mut t, &mut synth, 0.5);
-        assert!(note_on_times(&synth).is_empty(), "Spur 0 ist stumm");
-        assert_eq!(t.sequencer().track_gain(0), Some(0.0));
+        assert!(note_on_times(&synth).is_empty(), "Stimme 0 ist stumm");
+        assert_eq!(t.sequencer().voice_gain(0), Some(0.0));
     }
 
     #[test]

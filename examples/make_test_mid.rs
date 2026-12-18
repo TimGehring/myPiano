@@ -1,13 +1,20 @@
-//! Erzeugt `assets/midi/test.mid`, die Testdatei für `song::tests::imports_test_mid`.
+//! Erzeugt die Testdateien für `song::tests`:
+//! `assets/midi/test.mid` (Format 1) und `assets/midi/test-format0.mid` (Format 0).
 //!
 //! `cargo run --example make_test_mid`
 //!
-//! Inhalt (480 Ticks pro Viertel):
+//! Inhalt von `test.mid` (480 Ticks pro Viertel):
 //! - Spur 0 „Tempo“: 120 BPM, ab Tick 3840 (Takt 3, 4,0 s) 60 BPM. Keine Noten.
 //! - Spur 1 „Melodie“: 15 Viertel ab Tick 480 (C-Dur aufwärts bis H5, dann C6 außerhalb der
 //!   Klaviatur), danach zwei überlappende C4. NoteOffs als NoteOn mit Velocity 0.
 //! - Spur 2 „Begleitung“: 6 Basstöne unterhalb von C4, echte NoteOffs.
 //! - Spur 3 ohne Namen: ein G4.
+//!
+//! Inhalt von `test-format0.mid`: eine Spur „Testsong“ mit vier Kanälen (120 BPM):
+//! - Kanal 1, Programm 0 (Flügel): 4 Viertel C4 E4 G4 C5
+//! - Kanal 2, Programm 33 (E-Bass): 2 Halbe C2 G2
+//! - Kanal 4, Programm 0 (noch ein Flügel): 1 Ganze E5
+//! - Kanal 10 (Schlagzeug): 4 Bassdrums
 
 use midly::num::{u4, u7, u24, u28};
 use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
@@ -74,6 +81,47 @@ fn note_off(tick: u32, channel: u8, key: u8) -> (u32, TrackEventKind<'static>) {
     )
 }
 
+fn program(channel: u8, program: u8) -> (u32, TrackEventKind<'static>) {
+    (
+        0,
+        midi(
+            channel,
+            MidiMessage::ProgramChange {
+                program: u7::new(program),
+            },
+        ),
+    )
+}
+
+/// Format 0: alles in einer Spur, nach Kanal getrennt.
+fn format0() -> Smf<'static> {
+    let mut events = vec![
+        name("Testsong"),
+        program(0, 0),
+        program(1, 33),
+        program(3, 0),
+    ];
+    for (i, key) in [60u8, 64, 67, 72].into_iter().enumerate() {
+        let start = 480 * i as u32;
+        events.push(note_on(start, 0, key, 90));
+        events.push(note_off(start + 480, 0, key));
+        events.push(note_on(start, 9, 36, 100));
+        events.push(note_off(start + 120, 9, 36));
+    }
+    for (start, key) in [(0, 36u8), (960, 43)] {
+        events.push(note_on(start, 1, key, 80));
+        events.push(note_off(start + 960, 1, key));
+    }
+    events.push(note_on(0, 3, 76, 70));
+    events.push(note_off(1920, 3, 76));
+    let mut smf = Smf::new(Header::new(
+        Format::SingleTrack,
+        Timing::Metrical(480.into()),
+    ));
+    smf.tracks = vec![track(events)];
+    smf
+}
+
 fn main() -> std::io::Result<()> {
     let tempo = |tick, us| (tick, TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us))));
     let conductor = vec![name("Tempo"), tempo(0, 500_000), tempo(3840, 1_000_000)];
@@ -112,6 +160,10 @@ fn main() -> std::io::Result<()> {
     smf.tracks = vec![track(conductor), track(melody), track(bass), track(unnamed)];
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
     smf.save(path)?;
+    println!("geschrieben: {path}");
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
+    format0().save(path)?;
     println!("geschrieben: {path}");
     Ok(())
 }
