@@ -3,9 +3,12 @@
 Gelerntes über Rune. Rune hat kaum Doku, deshalb kommt hier **alles** rein, was wir aus Quellcode und Beispielen herausfinden.
 
 ## Pin
+**Rune-Bumps immer mit `tools/blank-window/` gegenprüfen** (je 20 Starts minimal + echte App, Ablauf im README dort).
+
 | Datum | rev | Notiz |
 |---|---|---|
 | 2026-12-18 | `16f6bb7b6fda7a6005981c8039d9f116fb24a0a1` | Projektstart |
+| 2026-12-18 | `4434ae9f6e82bdee833be66cec7bae3db52e33b3` | Fix für zufällig leeres Fenster (`0762f072`, siehe *Leeres Fenster*). Toolchain unverändert 1.99.1, keine API-Anpassungen nötig |
 
 ## Grundlagen (aus `examples/hello` und `crates/rune/README.md`)
 - App: `rune::run(AppSpec::new(title, (w, h), init_fn, view_fn))`; `scenes` für benannte Startzustände (headless: `--snap x.png --scene name`)
@@ -85,7 +88,52 @@ MacBook-Pro-Lautsprecher, Standardgerät, cpal 0.18 (CoreAudio), `BufferSize::De
 - **Erste Messung zeigte einen Sägezahn** (Δ springt zwischen −9 und −20 ms, also um einen Puffer). Ursache: `ClockAnchor::position` klemmt `now − at` auf ≥ 0, und weil die Latenz (14 ms) länger ist als ein Puffer (11,6 ms), lag `at` immer in der Zukunft. Die Position stand bis zum nächsten Puffer still. Fix: Audio-Anker ohne Klemme extrapolieren, nach unten durch `floor` (letztes Play/Seek) begrenzt. Test: `clock_is_smooth_when_latency_exceeds_a_buffer`.
 - Noch offen: Bluetooth-Kopfhörer (deutlich höhere Latenz, ob CoreAudio sie korrekt meldet) und Hörtest mit `--sync-test`.
 
+## Echtes Fenster prüfen (Inspect-Socket)
+Headless (`--snap`) ist ein eigener Render-Pfad. Um das **echte** Fenster zu sehen, gibt es Runes Inspect-Socket (JSON-RPC 2.0, eine Zeile pro Nachricht):
+
+```sh
+cargo build --release --features rune/tooling     # ohne tooling ist der Socket aus
+( sleep 4
+  echo '{"jsonrpc":"2.0","id":1,"method":"window.foreground","params":{}}'; sleep 1
+  echo '{"jsonrpc":"2.0","id":2,"method":"snap","params":{"path":"target/real.png"}}'; sleep 1
+  echo '{"jsonrpc":"2.0","id":3,"method":"quit","params":{"confirm":true}}'
+) | RUNE_INSPECT_SOCKET=stdin ./target/release/mypiano --song "…"
+```
+- Methoden (`hello` listet sie): `windows`, `tree`, `find`, `action`, `snap`, `input`, `wait`, `clock`, `window.resize`, `window.foreground`, `record.start/stop`, `quit`.
+- `snap` liest den nächsten tatsächlich gerenderten Frame (`frame_captures`), keine Offscreen-Kopie; Antwort enthält `frame`, Pixelgröße und `scale`. `windows` meldet u. a. `occluded` (verdeckt) und `idle`.
+- `quit` braucht `{"confirm": true}`, `action` braucht die aktuelle `revision` (aus `tree`/`windows`).
+- `window.resize {"width", "height"}` in Punkten; Antwort sagt `presented: true/false`.
+- `MTL_DEBUG_LAYER=1` schaltet die Metal-Validierung ein (meldet sich mit „Metal API Validation Enabled“ auf stderr).
+- Das Feature `rune/tooling` ändert nur Start/Devtools (`rune-host/src/app/start.rs`), nicht den Render-Pfad.
+
+### Untersuchung „leeres Fenster mit Bohemian Rhapsody“ (2026-12-18, nicht reproduziert)
+Verdacht: Die Roll-Ebene (~36 000 pt, ×2 ≈ 72 000 px) überschreitet das Metal-Texturlimit (16 384, `rune-gpu/src/metal`), sobald Rune sie als Textur zusammensetzt.
+- Rune legt Ebenen nur mit `El::cache()` als Textur an (opt-in, nutzen wir nicht); selbst gecachte Ebenen über dem Limit werden gekachelt (`rune-render-fx/src/layers/tiles.rs`).
+- Echtes Fenster, Release + `rune/tooling`, Metal-Validierung an, Apple Silicon, Retina (Scale 2): Bohemian vollständig gezeichnet, im Stand, beim Abspielen und bei 1700×1050 pt. Keine Metal-Fehler.
+- Gegenprobe mit einer noch längeren Ebene: `--sync-test` (600 s → 66 000 pt ≈ 132 000 px) wird ebenfalls vollständig gezeichnet.
+- **Ergebnis: Texturlimit als Ursache hier widerlegt.**
+
+### Leeres Fenster: zufällig, Rune-GPU-Startpfad (2026-12-18, behoben mit Rune `4434ae9`)
+Werkzeuge zum Nachzählen: `tools/blank-window/` (README dort). Befund mit `16f6bb7`:
+- **Achtung beim Prüfen:** `snap` erzwingt selbst einen Frame, `windows` sagt nicht, was auf dem Bildschirm steht. Verlässlich ist nur eine Aufnahme des Fensters von außen: `screencapture -x -o -l<CGWindowID> datei.png` (braucht die Freigabe „Bildschirmaufnahme“ für das Terminal/VS Code; die Fenster-ID liefert `CGWindowListCopyWindowInfo` zur PID).
+- Leer heißt: nur die Füllung der Wurzel ist zu sehen (mit roter Wurzel-Füllung gegengeprüft), alle Kinder fehlen. Der Inspect-Baum (`tree`) ist dabei vollständig und identisch mit dem guten Fall.
+- Häufigkeit (je 8–12 Starts, Release + tooling): Standard ~30–50 % leer, auch mit `--soundfont /nicht/da.sf2`, auch mit künstlich 2 s verzögertem Laden und **auch ganz ohne `setup`** (kein Thread, kein Laden, keine Wakes). Das SoundFont-Laden ist also nicht die Ursache.
+- `RUNE_CPU_FIRST=only` (nur CPU-Renderer): 0/10 leer. `RUNE_CPU_FIRST=0` (sofort GPU): 2/10. Also GPU-/Metal-Pfad.
+- Auslöser in der View: schon `col().padding().fill()` mit **einem großen schlichten Kind** (920×468 pt, kein Radius, kein `live_offset`, kein `clip_soft`) ist 6/10 leer. Klaviatur allein (viele kleine Rechtecke), Bedienleiste allein und `examples/hello`: je 0/10.
+- Signatur: Leere Läufe haben im Inspect `revision 2` statt 1, also einen zweiten View-Build ~60–100 ms nach dem ersten. Backtrace dieses Builds: `rune_window::macos::occlusion::imp_did_change_occlusion` → `Host::on_macos_window_uncovered_internal` → `Host::trigger_macos_launch_redraw` (`rune-host/src/window/host/create/first_frame.rs`, Zustandsautomat `rune-host/src/window/surface/launch_display.rs`): Das Start-Drawable vor dem Einblenden wurde verworfen, Rune zeichnet sofort neu. Nach diesem Redraw fehlen die Kinder **dauerhaft**: Weder ein späterer View-Rebuild (`poll` → `true`), noch eine `Live`-Änderung, noch `snap`, noch `window.resize` bringen sie zurück.
+- **Behoben** durch Rune `0762f072` „fix(macos,metal): stop clearing CAMetalLayer.contents on hide and recover stale Cover::System“, enthalten in `4434ae9`. Zählung je 20 Starts, Release + tooling, Apple M5, Retina:
+
+  | Fall | `16f6bb7` leer | `4434ae9` leer |
+  |---|---|---|
+  | minimal (Wurzel + großes Rechteck, ohne `setup`) | 3/20 | 0/20 |
+  | echte App (Test-Song, mit SoundFont) | 13/20 | 0/20 |
+
+  Der Start-Redraw nach „Fenster sichtbar“ kommt mit `4434ae9` weiter vor (minimal: 3/20 Starts mit zweitem View-Build), zeichnet aber jetzt vollständig.
+- Nebenbefund: Ein App-Wake (`Waker` aus `setup`) in den ersten ~300 ms führt oft erst ~1,15 s nach Start zu einem `poll`. Vermutlich hängt `WakeGate` (koalesziert, `pending`) in der Startphase. Ein Wake **vor** dem Host-Start wird ausdrücklich verworfen (`rune-host/src/window/host/events/user.rs`: `if !self.started { app_woken.clear(); return; }`). Folge bei uns: „Lädt Klänge…“ bleibt bis zu ~1 s länger stehen als nötig. Gemessen mit `16f6bb7` (Laden fertig bei ~200–335 ms → `poll` erst bei ~1 157–1 176 ms; Laden fertig bei ~2,1 s → `poll` sofort). Nur notiert, nicht weiter untersucht, mit `4434ae9` nicht nachgemessen.
+
 ## Offen / zu erforschen
+- [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
+- [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)
 - [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
 - [ ] Datei-Dialog / Drag-and-drop (`examples/drop-files`)
 - [x] Tastatureingaben (`KeyEvent`) für Leertaste = Play/Pause

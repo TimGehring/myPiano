@@ -12,9 +12,9 @@ path = "src/main.rs"
 [dependencies]
 # Rune ist pre-release: immer eine feste rev vom dev-Branch pinnen (dev wird nie umgeschrieben).
 # Bump: neue rev aus `git ls-remote https://github.com/anomalyco/rune dev`, dann in docs/rune-notes.md notieren.
-rune = { git = "https://github.com/anomalyco/rune", rev = "16f6bb7b6fda7a6005981c8039d9f116fb24a0a1" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
 # Fertige Controls (Slider); gleiche rev wie rune.
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "16f6bb7b6fda7a6005981c8039d9f116fb24a0a1", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3", default-features = false }
 # MIDI-Dateien parsen; ohne Default-Feature "parallel" (zieht rayon nach sich).
 midly = { version = "0.5.3", default-features = false, features = ["std"] }
 # SoundFont-Synthesizer (nur SF2, kein SF3), siehe docs/decisions/0005-soundfont.md
