@@ -70,3 +70,25 @@ Schritt 5 soll über der Klaviatur den Akkord zeigen, der gerade klingt, und den
 
 **Folge:** Wechselt die Harmonie mehrere Schläge lang **jeden Schlag** (z. B. chromatische Folgen), gilt keiner dieser Akkorde, und der letzte angenommene bleibt stehen. In der Queen-Datei steht dadurch Esm von T17 bis T25 (2/4-Takte), obwohl ab T19 As, As7, H, B, A … klingen.
 
+## Nachtrag 3: Grundton zuerst, veraltete Akkorde begrenzt (2026-12-18)
+**Anlass:** Nach Nachtrag 2 blieb in der Queen-Datei Esm von T17 bis T25 stehen (2/4-Takte), obwohl ab T19 pro Schlag As, As7, As, dann H, B, A, B, … klingen. Kein einzelner dieser Akkorde hielt 2 Schläge, also galt keiner, und der veraltete Akkord blieb. Das widerspricht „lieber nichts als falsch“.
+
+**Entscheidung:**
+1. **Grundton zuerst.** Hält derselbe Grundton ≥ 2 Schläge in Folge, aber die Varianten wechseln (As, As7, As), gilt er als Akkord. Angezeigt wird die **einfachste gemeinsame Form**: die gemeinsame Grundform (7, maj7, 6 → Dur; m7 → m; m7b5, dim7 → dim), der Bass nur, wenn alle Varianten ihn teilen (As/Es + As7 → As). Ohne gemeinsame Grundform (C und Cm, C und Csus4) gibt es keine und die Schläge gelten als abgelehnt. Hält danach eine Variante allein lang genug nach der bestehenden Regel (max(2 Schläge, halber Takt)), gilt sie selbst.
+2. **Veraltete Akkorde begrenzt.** Der gezeigte Akkord überbrückt höchstens **einen** abgelehnten Schlag. Ab dem zweiten abgelehnten Schlag in Folge ist die Anzeige leer, bis wieder ein Akkord gilt. Als abgelehnt zählen Schläge mit anderem Grundton oder ohne Akkord. Eine andere Variante desselben Grundtons zählt nicht (dieselbe Harmonie).
+
+**Ergebnis:**
+
+| Datei | ungeglättet | Nachtrag 2 | jetzt |
+|---|---|---|---|
+| Queen (2/4) | 254 | 81 | 101 |
+| Klavier-Solo (4/4) | 66 | 24 | 24 |
+
+Mehr Wechsel bei Queen sind hier gewollt: Statt eines veralteten Akkords stehen jetzt die richtigen (As ab T19) und Lücken (T21–T25, schnelle chromatische Folge).
+- Queen ab T17: vorher Esm 24,6 s bis Es bei 36,9 s; jetzt Esm (24,6–27,7 s), As (27,7–30,8 s), leer bis Es (36,9 s).
+- Solo: B beginnt einen Schlag früher (T18:4, B7/D → B), Cm endet bei T18:2 (danach ein leerer Schlag, Eaug, As/Es je einzeln), sonst gleich.
+
+**Alternativen:**
+- **Häufigster Akkord im Fenster der letzten Schläge:** glättet auch schnelle Folgen, zeigt dort aber einen Akkord, der nur zum Teil klingt.
+- **Grundton-Läufe ohne gemeinsame Grundform als „C?“ zeigen:** wäre eine neue Anzeigeform. Lieber nichts.
+

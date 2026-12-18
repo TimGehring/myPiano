@@ -332,14 +332,61 @@ const MIN_RUN_BEATS: usize = 2;
 /// 2er-Takten (2/4, 6/8 in punktierten Vierteln) wäre sonst jeder zweite Schlag eine Ausnahme.
 const DOWNBEAT_MIN_PER_BAR: u32 = 3;
 
-/// Glättung (siehe [[0007-akkorderkennung]], Nachträge): Ein Lauf gleicher Schläge mit anderem
-/// Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 eines Takts
-/// mit ≥ 3 Schlägen beginnt; bei gleichem Grundton (nur Erweiterung oder Bass anders) erst ab
-/// max(2 Schläge, halber Takt). Sonst bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein
-/// Akkord. Alles in Schlägen, nie in Sekunden (unabhängig vom Tempo).
+/// Grundform einer Variante: der Dreiklang, auf dem sie aufbaut (As7 → As, Am7 → Am,
+/// Hm7b5 → Hdim). sus-Akkorde und aug sind ihre eigene Grundform.
+fn base_triad(kind: ChordKind) -> ChordKind {
+    match kind {
+        ChordKind::Dom7 | ChordKind::Maj7 | ChordKind::Six => ChordKind::Major,
+        ChordKind::Min7 => ChordKind::Minor,
+        ChordKind::HalfDim7 | ChordKind::Dim7 => ChordKind::Dim,
+        other => other,
+    }
+}
+
+/// Einfachste gemeinsame Form der Akkorde eines Grundton-Laufs (alle mit demselben Grundton):
+/// die gemeinsame Grundform, der Bass nur, wenn alle denselben haben. Haben die Varianten keine
+/// gemeinsame Grundform (C und Cm, C und Csus4), gibt es keine: `None`.
+fn common_form(beats: &[BeatChord]) -> Option<Chord> {
+    let chords: Vec<Chord> = beats.iter().map(|b| b.chord).collect::<Option<_>>()?;
+    let first = *chords.first()?;
+    let kind = base_triad(first.kind);
+    if chords
+        .iter()
+        .any(|c| c.root != first.root || base_triad(c.kind) != kind)
+    {
+        return None;
+    }
+    let bass = first
+        .bass
+        .filter(|_| chords.iter().all(|c| c.bass == first.bass));
+    Some(Chord {
+        root: first.root,
+        kind,
+        bass,
+    })
+}
+
+/// Gleicher Grundton (beide ein Akkord)?
+fn same_root(a: Option<Chord>, b: Option<Chord>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.root == b.root)
+}
+
+/// Glättung (siehe [[0007-akkorderkennung]], Nachträge). Läufe gleicher Schläge, verglichen mit
+/// dem gezeigten Akkord:
+/// - gleiches Ergebnis: bleibt;
+/// - gleicher Grundton, andere Variante: gilt ab max(2 Schläge, halber Takt), sonst bleibt der
+///   gezeigte (das ist dieselbe Harmonie, kein abgelehnter Schlag);
+/// - sonst: gilt ab 2 Schlägen oder auf Schlag 1 eines Takts mit ≥ 3 Schlägen;
+/// - sonst **Grundton zuerst**: Hält derselbe Grundton ≥ 2 Schläge in Folge mit wechselnden
+///   Varianten (As, As7, As), gilt ab hier ihre einfachste gemeinsame Form ([`common_form`]);
+/// - sonst abgelehnt: Der gezeigte Akkord überbrückt **einen** abgelehnten Schlag, ab dem
+///   zweiten in Folge ist die Anzeige leer, bis wieder ein Akkord gilt.
+///
+/// „Kein Akkord“ zählt wie ein Akkord. Alles in Schlägen, nie in Sekunden.
 fn stabilize(beats: &[BeatChord]) -> Vec<BeatChord> {
     let mut out = Vec::with_capacity(beats.len());
     let mut shown: Option<Chord> = None;
+    let mut rejected = 0; // abgelehnte Schläge in Folge
     let mut i = 0;
     while i < beats.len() {
         let first = beats[i];
@@ -347,21 +394,45 @@ fn stabilize(beats: &[BeatChord]) -> Vec<BeatChord> {
             .iter()
             .take_while(|b| b.chord == first.chord)
             .count();
-        let accept = match (shown, first.chord) {
-            (now, next) if now == next => true,
-            (Some(now), Some(next)) if now.root == next.root => {
-                len >= MIN_RUN_BEATS.max(first.per_bar.div_ceil(2) as usize)
-            }
-            _ => len >= MIN_RUN_BEATS || (first.beat == 1 && first.per_bar >= DOWNBEAT_MIN_PER_BAR),
+        let half_bar = first.per_bar.div_ceil(2) as usize;
+        let downbeat = first.beat == 1 && first.per_bar >= DOWNBEAT_MIN_PER_BAR;
+        // Schläge mit demselben Grundton ab hier, über Variantenwechsel hinweg.
+        let root_len = beats[i..]
+            .iter()
+            .take_while(|b| same_root(b.chord, first.chord))
+            .count();
+        let decision = if first.chord == shown {
+            Some(shown)
+        } else if same_root(shown, first.chord) {
+            // Dieselbe Harmonie: Die Variante gilt erst, wenn sie lange genug allein hält.
+            Some(if len >= MIN_RUN_BEATS.max(half_bar) {
+                first.chord
+            } else {
+                shown
+            })
+        } else if len >= MIN_RUN_BEATS || downbeat {
+            Some(first.chord)
+        } else if root_len >= MIN_RUN_BEATS {
+            common_form(&beats[i..i + root_len]).map(Some)
+        } else {
+            None
         };
-        if accept {
-            shown = first.chord;
+        match decision {
+            Some(chord) => {
+                shown = chord;
+                rejected = 0;
+                out.extend(beats[i..i + len].iter().map(|b| BeatChord { chord, ..*b }));
+            }
+            None => {
+                for b in &beats[i..i + len] {
+                    rejected += 1;
+                    if rejected >= 2 {
+                        shown = None;
+                    }
+                    out.push(BeatChord { chord: shown, ..*b });
+                }
+            }
         }
-        out.extend(
-            beats[i..i + len]
-                .iter()
-                .map(|b| BeatChord { chord: shown, ..*b }),
-        );
         i += len;
     }
     out
@@ -735,10 +806,15 @@ mod tests {
     /// reicht nicht, ein Erweiterungswechsel braucht 2 Schläge, nicht nur einen halben Takt.
     #[test]
     fn two_beat_bars_are_as_calm_as_four_four() {
-        // Ein Schlag F auf Schlag 1 von Takt 2: gilt in 4/4, in 2/4 nicht.
-        let chords = [(C, 0.0, 2.0), (F, 2.0, 3.0), (G, 3.0, 4.0), (C, 4.0, 6.0)];
-        let t = timeline_of(&chords, &seconds(6), 2);
-        assert_eq!(spans(&t), [(0.0, 6.0, "C")]);
+        // Ein Schlag F auf Schlag 1 (Sekunde 4): gilt in 4/4, in 2/4 nicht.
+        let chords = [(C, 0.0, 4.0), (F, 4.0, 5.0), (C, 5.0, 8.0)];
+        let t = timeline_of(&chords, &seconds(8), 4);
+        assert_eq!(
+            spans(&t),
+            [(0.0, 4.0, "C"), (4.0, 5.0, "F"), (5.0, 8.0, "C")]
+        );
+        let t = timeline_of(&chords, &seconds(8), 2);
+        assert_eq!(spans(&t), [(0.0, 8.0, "C")]);
         // Zwei Schläge reichen auch in 2/4, egal wo.
         let t = timeline_of(&[(C, 0.0, 3.0), (AM, 3.0, 5.0)], &seconds(5), 2);
         assert_eq!(spans(&t), [(0.0, 3.0, "C"), (3.0, 5.0, "Am")]);
@@ -754,6 +830,138 @@ mod tests {
         // Eine Lücke von einem Schlag auf Schlag 1 macht die Anzeige nicht leer.
         let t = timeline_of(&[(C, 0.0, 2.0), (C, 3.0, 4.0)], &seconds(4), 2);
         assert_eq!(spans(&t), [(0.0, 4.0, "C")]);
+    }
+
+    const ESM: &[u8] = &[39, 42, 46];
+    const H: &[u8] = &[47, 51, 54];
+    const B: &[u8] = &[46, 50, 53];
+    const A: &[u8] = &[45, 49, 52];
+
+    /// Grundton zuerst: As, As7, As je einen Schlag ergeben zusammen As, auch mitten im Takt.
+    #[test]
+    fn the_same_root_over_changing_variants_counts_as_one_chord() {
+        // 2/4 wie in der Queen-Datei: Esm, dann As–As7–As je ein Schlag, dann wieder Esm.
+        let t = timeline_of(
+            &[
+                (ESM, 0.0, 2.0),
+                (AS, 2.0, 3.0),
+                (AS7, 3.0, 4.0),
+                (AS, 4.0, 5.0),
+                (ESM, 5.0, 7.0),
+            ],
+            &seconds(7),
+            2,
+        );
+        assert_eq!(
+            spans(&t),
+            [(0.0, 2.0, "Esm"), (2.0, 5.0, "As"), (5.0, 7.0, "Esm")]
+        );
+        // 4/4, mitten im Takt: As7–As je ein Schlag → As (gemeinsame Grundform).
+        let t = timeline_of(
+            &[
+                (C, 0.0, 1.0),
+                (C, 1.0, 2.0),
+                (AS7, 2.0, 3.0),
+                (AS, 3.0, 4.0),
+            ],
+            &seconds(4),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 2.0, "C"), (2.0, 4.0, "As")]);
+    }
+
+    /// Hält eine Variante allein lang genug, gilt sie selbst (nach der bestehenden Regel).
+    #[test]
+    fn a_variant_that_holds_long_enough_shows_itself() {
+        // As ein Schlag, dann As7 zwei Schläge (4/4, ab Schlag 2): As, dann As7.
+        let t = timeline_of(
+            &[(C, 0.0, 1.0), (AS, 1.0, 2.0), (AS7, 2.0, 4.0)],
+            &seconds(4),
+            4,
+        );
+        assert_eq!(
+            spans(&t),
+            [(0.0, 1.0, "C"), (1.0, 2.0, "As"), (2.0, 4.0, "As7")]
+        );
+        // As7 zwei Schläge gleich zu Beginn: As7 direkt.
+        let t = timeline_of(
+            &[(C, 0.0, 1.0), (AS7, 1.0, 3.0), (AS, 3.0, 4.0)],
+            &seconds(4),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 1.0, "C"), (1.0, 4.0, "As7")]);
+    }
+
+    /// Gemeinsame Form: Bass nur, wenn alle ihn teilen; ohne gemeinsame Grundform keine.
+    #[test]
+    fn common_form_of_variants() {
+        let beat = |chord| BeatChord {
+            from: 0.0,
+            to: 1.0,
+            chord: Some(chord),
+            beat: 2,
+            per_bar: 4,
+        };
+        let c = Chord::new(0, ChordKind::Major);
+        let c7 = Chord::new(0, ChordKind::Dom7);
+        let name = |cs: &[Chord]| {
+            common_form(&cs.iter().map(|&c| beat(c)).collect::<Vec<_>>()).map(|c| c.name())
+        };
+        assert_eq!(name(&[c, c7, c]).as_deref(), Some("C"));
+        assert_eq!(name(&[c.over(4), c7.over(4)]).as_deref(), Some("C/E"));
+        assert_eq!(name(&[c.over(4), c7]).as_deref(), Some("C"));
+        assert_eq!(
+            name(&[
+                Chord::new(9, ChordKind::Min7),
+                Chord::new(9, ChordKind::Minor)
+            ])
+            .as_deref(),
+            Some("Am")
+        );
+        assert_eq!(
+            name(&[c, Chord::new(0, ChordKind::Minor)]),
+            None,
+            "Dur/Moll"
+        );
+        assert_eq!(name(&[c, Chord::new(0, ChordKind::Sus4)]), None);
+        // In der Zeitleiste: C–Cm je ein Schlag ist kein Akkord (zwei abgelehnte Schläge).
+        let cm: &[u8] = &[48, 51, 55];
+        let t = timeline_of(
+            &[(F, 0.0, 2.0), (C, 2.0, 3.0), (cm, 3.0, 4.0)],
+            &seconds(4),
+            4,
+        );
+        assert_eq!(spans(&t), [(0.0, 3.0, "F")]);
+    }
+
+    /// Der alte Akkord überbrückt einen abgelehnten Schlag, ab dem zweiten ist die Anzeige leer,
+    /// bis wieder ein Akkord gilt.
+    #[test]
+    fn a_stale_chord_bridges_only_one_rejected_beat() {
+        // 2/4: C, dann H–B–A–B je ein Schlag (wie „easy come, easy go“).
+        let t = timeline_of(
+            &[
+                (C, 0.0, 2.0),
+                (H, 2.0, 3.0),
+                (B, 3.0, 4.0),
+                (A, 4.0, 5.0),
+                (B, 5.0, 6.0),
+                (F, 6.0, 8.0),
+            ],
+            &seconds(8),
+            2,
+        );
+        assert_eq!(spans(&t), [(0.0, 3.0, "C"), (6.0, 8.0, "F")]);
+        // Eine Lücke („kein Akkord“) und ein fremder Schlag zählen zusammen.
+        let t = timeline_of(&[(C, 0.0, 2.0), (G, 3.0, 4.0)], &seconds(4), 2);
+        assert_eq!(spans(&t), [(0.0, 3.0, "C")]);
+        // Eine andere Variante desselben Grundtons ist kein abgelehnter Schlag.
+        let t = timeline_of(
+            &[(C, 0.0, 2.0), (C7, 2.0, 3.0), (G, 3.0, 4.0), (C, 4.0, 6.0)],
+            &seconds(6),
+            2,
+        );
+        assert_eq!(spans(&t), [(0.0, 6.0, "C")]);
     }
 
     /// 3/4 bleibt wie bisher: Schlag 1 allein reicht, ein Erweiterungswechsel braucht 2 Schläge.

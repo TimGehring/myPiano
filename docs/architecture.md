@@ -124,11 +124,12 @@ Begründung und Alternativen: [[0007-akkorderkennung]].
   - Ein Lauf gleicher Schläge mit anderem Ergebnis als dem gezeigten gilt nur, wenn er ≥ 2 Schläge dauert oder auf Schlag 1 eines Takts mit ≥ 3 Schlägen beginnt (2/4 und 6/8 haben 2 Schläge: dort keine Schlag-1-Ausnahme).
   - Gleicher Grundton (nur Erweiterung oder Bass anders, z. B. As ↔ As7, C ↔ C/E): erst ab max(2 Schläge, halber Takt aufgerundet), Schlag 1 hilft nicht.
   - Alles in Schlägen, nie in Sekunden (unabhängig vom Tempo).
-  - Gilt ein Lauf nicht, bleibt der bisherige Akkord. „Kein Akkord“ zählt wie ein Akkord. Ein angenommener Akkord gilt ab Beginn seines Laufs (vorab berechnet, also ohne Verzögerung).
+  - **Grundton zuerst:** Hält derselbe Grundton ≥ 2 Schläge mit wechselnden Varianten (As, As7, As), gilt ab dort die einfachste gemeinsame Form (gemeinsame Grundform, Bass nur wenn gemeinsam; ohne gemeinsame Grundform, z. B. C/Cm, keine).
+  - Gilt ein Lauf nicht, bleibt der bisherige Akkord, aber nur für **einen** abgelehnten Schlag. Ab dem zweiten abgelehnten Schlag in Folge (anderer Grundton oder kein Akkord) ist die Anzeige leer, bis wieder ein Akkord gilt. „Kein Akkord“ zählt wie ein Akkord. Ein angenommener Akkord gilt ab Beginn seines Laufs (vorab berechnet, also ohne Verzögerung).
   - Gleiche Nachbarn werden zusammengelegt, Schläge ohne Akkord fallen weg (Lücken). `ChordTimeline::per_beat` liefert dasselbe ungeglättet. Ergebnis: `spans: Vec<ChordSpan { start, end, chord, name: Arc<str> }>`, sortiert, ohne Überlappung.
 - `ChordTimeline::at(pos) -> (aktuell, nächster)`: Binärsuche. Aktuell = Spanne mit `start ≤ pos < end`, nächster = erste Spanne mit `start > pos`.
 - Gebaut einmal pro Song (`Song::chords`, in `State::new` und beim Öffnen), geteilt als `Arc` in jeder `Timeline`. Ein Sichtbarkeits-Schalter rechnet sie nicht neu.
-- `--chords` druckt die Zeitleiste beim Laden (Takt:Schlag, Sekunde, Name, dazu die Anzahl ungeglättet), zum Vergleich mit den Noten. Takte zählen nach der Taktart der Datei (Queen-Datei: 2/4, also doppelt so viele Takte wie in 4/4-Noten).
+- `--chords` druckt die Zeitleiste beim Laden (Takt:Schlag, Beginn–Ende in Sekunden, Name, dazu die Anzahl ungeglättet), zum Vergleich mit den Noten. Takte zählen nach der Taktart der Datei (Queen-Datei: 2/4, also doppelt so viele Takte wie in 4/4-Noten).
 
 ### Anzeige
 - `Frame` trägt `chord` und `next_chord` als `Option<Arc<str>>` (Klon aus der Zeitleiste, keine Allokation). `LiveTargets::show` setzt die beiden `LiveText` nur, wenn sich der Name ändert (`ShowCache`, Vergleich per Zeiger). Die View bindet sie einmal; während der Wiedergabe läuft `view()` weiter nicht.

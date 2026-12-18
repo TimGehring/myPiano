@@ -154,7 +154,8 @@ fn song_chords(song: &song::Song) -> ChordTimeline {
     chords
 }
 
-/// Lesbare Liste der Akkorde mit Takt und Schlag ihres Beginns.
+/// Lesbare Liste der Akkorde mit Takt und Schlag ihres Beginns, Beginn und Ende in Sekunden
+/// (Lücken = keine Anzeige).
 fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String {
     let mut out = format!(
         "{} Akkordwechsel (ungeglättet {})\n",
@@ -168,8 +169,8 @@ fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String {
             .get(i)
             .map_or("?".to_string(), |b| format!("{}:{}", b.bar, b.beat));
         out.push_str(&format!(
-            "  T{at:<7} {:>7.2} s  {}\n",
-            span.start, span.name
+            "  T{at:<7} {:>7.2}–{:.2} s  {}\n",
+            span.start, span.end, span.name
         ));
     }
     out
