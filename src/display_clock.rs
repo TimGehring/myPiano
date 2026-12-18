@@ -38,6 +38,8 @@ pub struct Timeline {
     /// Längste Notendauer: begrenzt, wie weit vor `pos` eine noch klingende Note beginnen kann.
     max_duration: f64,
     pub range: KeyRange,
+    /// Tiefste und höchste Note in `range` (Zoom der Klaviatur), `None` ohne Noten.
+    pub note_span: Option<(u8, u8)>,
     pub duration_s: f64,
     pub px_per_s: f32,
     /// Akkorde des ganzen Songs (alle Stimmen, unabhängig von der Sichtbarkeit), geteilt.
@@ -97,10 +99,18 @@ impl Timeline {
             .collect();
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         let max_duration = notes.iter().map(|n| n.end - n.start).fold(0.0, f64::max);
+        let note_span = notes
+            .iter()
+            .map(|n| n.midi)
+            .filter(|&m| range.contains(m))
+            .fold(None, |acc: Option<(u8, u8)>, m| {
+                Some(acc.map_or((m, m), |(lo, hi)| (lo.min(m), hi.max(m))))
+            });
         Timeline {
             notes,
             max_duration,
             range,
+            note_span,
             duration_s: song.duration_s,
             px_per_s,
             chords,
@@ -164,18 +174,22 @@ pub struct LiveTargets {
     pub roll_offset: Live<[f32; 2]>,
     pub key_glow: Vec<Live<f32>>,
     pub key_color: Vec<Live<Color>>,
+    /// Aktuelle Zeit `m:ss` (die Gesamtdauer steht statisch daneben, siehe [`Self::total`]).
     pub time: LiveText,
     /// Aktueller Akkord (leer, wenn keiner erkannt ist).
     pub chord: LiveText,
     /// Nächster Akkord, blass daneben.
     pub next_chord: LiveText,
+    /// 1, wenn es einen nächsten Akkord gibt (Pfeil davor), sonst 0.
+    pub next_chord_shown: Live<f32>,
     /// Marke auf der Fortschrittsleiste: `[progress × Breite, 0]`.
     pub progress_offset: Live<[f32; 2]>,
     /// Breite der Leiste in Punkten (`f32`-Bits) und zuletzt gezeigter Anteil: Die Breite kennt
     /// nur die View ([`Self::set_progress_width`]), den Anteil nur die Display-Clock.
     progress_width: Arc<AtomicU32>,
     progress: Arc<AtomicU32>,
-    total: String,
+    /// Gesamtdauer `m:ss`.
+    pub total: String,
     /// Leerer Text, einmal angelegt (Setzen ohne Allokation).
     blank: Arc<str>,
 }
@@ -209,9 +223,10 @@ impl LiveTargets {
             key_color: (0..timeline.range.len())
                 .map(|_| Live::new(DEFAULT_GLOW))
                 .collect(),
-            time: LiveText::new(format!("{} / {total}", format_time(0))),
+            time: LiveText::new(format_time(0)),
             chord: LiveText::new(""),
             next_chord: LiveText::new(""),
+            next_chord_shown: Live::new(0.0),
             progress_offset: Live::new([0.0, 0.0]),
             progress_width: Arc::new(AtomicU32::new(0)),
             progress: Arc::new(AtomicU32::new(0)),
@@ -249,11 +264,7 @@ impl LiveTargets {
         }
         if cache.seconds != Some(frame.whole_seconds) {
             cache.seconds = Some(frame.whole_seconds);
-            self.time.set(format!(
-                "{} / {}",
-                format_time(frame.whole_seconds),
-                self.total
-            ));
+            self.time.set(format_time(frame.whole_seconds));
         }
         let changed = cache.chords.as_ref().is_none_or(|(chord, next)| {
             !same_name(chord, &frame.chord) || !same_name(next, &frame.next_chord)
@@ -262,6 +273,8 @@ impl LiveTargets {
             let text = |name: &Option<Arc<str>>| name.clone().unwrap_or_else(|| self.blank.clone());
             self.chord.set(text(&frame.chord));
             self.next_chord.set(text(&frame.next_chord));
+            self.next_chord_shown
+                .set(if frame.next_chord.is_some() { 1.0 } else { 0.0 });
             cache.chords = Some((frame.chord.clone(), frame.next_chord.clone()));
         }
     }
@@ -386,7 +399,7 @@ impl DisplayClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::{Note, Voice};
+    use crate::song::{Note, SongInfo, Voice};
 
     fn song(notes: &[(u8, f64, f64)]) -> Song {
         let notes: Vec<Note> = notes
@@ -401,6 +414,7 @@ mod tests {
             })
             .collect();
         Song {
+            info: SongInfo::default(),
             voices: vec![Voice::for_test(0, 0, notes.len())],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
@@ -527,7 +541,9 @@ mod tests {
         assert_eq!(live.roll_offset.get(), [0.0, 120.0]);
         assert_eq!(live.key_glow[t.range.index(64).unwrap()].get(), 1.0);
         assert_eq!(live.key_glow[t.range.index(67).unwrap()].get(), 0.0);
-        assert_eq!(&*live.time.get(), "0:01 / 0:03");
+        // Aktuelle Zeit live, Gesamtdauer statisch daneben (Schritt 7: Gesamtzeit in text-3).
+        assert_eq!(&*live.time.get(), "0:01");
+        assert_eq!(live.total, "0:03");
     }
 
     /// Akkorde kommen aus der Zeitleiste, auch von ausgeblendeten Stimmen.

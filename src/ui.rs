@@ -1,136 +1,108 @@
-//! Aufbau der View: Steuerleiste, Stimmen-Seitenleiste, Notenrolle, Klaviatur. Nur Aufbau,
-//! keine Logik.
+//! Aufbau der View (Schritt 7, `docs/design/ui-redesign.md`): Bedienleiste in drei Gruppen,
+//! Fortschrittsleiste, Stimmen-Seitenleiste (einklappbar), Notenrolle, Akkordzeile, Klaviatur.
+//! Nur Aufbau, keine Logik. Farben, Maße und Schriften kommen aus [`crate::style`].
 //!
 //! Die Notenrolle ist EINE Ebene in Song-Koordinaten in einem geclippten Viewport. Bewegt wird sie
 //! ausschließlich über `live_offset`, der Tasten-Glow über `live_opacity` (siehe
 //! `display_clock`). Während der Wiedergabe läuft `view()` deshalb nicht.
 
-use rune::tok::{self, type_};
-use rune::{Color, Cx, Drag, El, FileDialogOptions, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{
+    Cx, Drag, El, FileDialogOptions, Icon, ScrollSpec, Shape, Tx, canvas, col, el, icon, row, text,
+};
 
+use crate::icons;
 use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
+use crate::style::{self as st, rgb, rgba};
 use crate::theory::{note_label, note_name};
 use crate::{MIDI_EXTENSIONS, ProgressDrag, State};
 
-const PADDING: f32 = 20.0;
-const GAP: f32 = 12.0;
-const CONTROLS_H: f32 = 36.0;
-const MAX_WHITE_KEY_W: f32 = 56.0;
-const MIN_ROLL_H: f32 = 120.0;
-/// Höhe der Fortschrittsleiste unter der Bedienleiste.
-const PROGRESS_H: f32 = 22.0;
-/// Mindestabstand zweier Taktstriche auf der Leiste; bei engeren Takten nur jeder n-te.
-const MIN_TICK_GAP: f32 = 4.0;
-/// Loop-Bereich auf der Leiste (an/aus) und Hintergrund der Leiste.
-const LOOP_ON_RGB: u32 = 0x3f8f5f;
-const LOOP_OFF_RGB: u32 = 0x3a3d44;
-const PROGRESS_BG: u32 = 0x23252b;
-const TICK_RGB: u32 = 0x4a4d55;
-/// Höhe der Akkordleiste zwischen Roll und Klaviatur.
-const CHORD_H: f32 = 40.0;
-/// Schriftgröße des aktuellen und des nächsten Akkords.
-const CHORD_FONT: f32 = 30.0;
-const NEXT_CHORD_FONT: f32 = 20.0;
-/// Notennamen nur, wenn der Balken groß genug für ein Label ist.
-const NAME_MIN_W: f32 = 14.0;
-const NAME_MIN_H: f32 = 16.0;
-/// Hintergrund der Notenrolle.
-const ROLL_BG: u32 = 0x15161a;
-/// Breite der Stimmen-Seitenleiste.
-const SIDEBAR_W: f32 = 272.0;
-/// Breite einer Schalter-Spalte („Sehen“, „Hören“).
-const SWITCH_COL_W: f32 = 44.0;
-
-/// Dunkle Schrift für Notennamen auf hellen Balken.
-const LABEL_DARK: u32 = 0x15161a;
-const LABEL_LIGHT: u32 = 0xffffff;
-/// Balken auf schwarzen Tasten sind dunkler (Anteil der Spurfarbe), wie bisher.
-const BLACK_KEY_SHADE: f64 = 0.55;
-
-/// Feste Farbe pro Stimme (Index = `Song::voices`), danach wiederholt. Gesättigte, helle Töne mit
-/// großem Farbtonabstand (Blau, Orange, Grün, Rosa, Violett, Gelb, Türkis, Braun-Orange), alle
-/// mit Kontrast ≥ 4.5 : 1 auf [`ROLL_BG`]. Blau/Orange zuerst: die häufigste Kombination
-/// (Melodie/Begleitung) ist auch bei Rot-Grün-Schwäche gut unterscheidbar.
-pub const TRACK_COLORS: [u32; 8] = [
-    0x4c9dff, 0xff9f40, 0x3fcf7f, 0xff6b8b, 0xb48cff, 0xe8cf4a, 0x2ec8d8, 0xd99a6c,
-];
-
-/// Balkenfarbe (sRGB) einer Note: Farbe der Stimme, auf schwarzen Tasten abgedunkelt.
-pub fn note_rgb(voice: usize, black_key: bool) -> u32 {
-    let rgb = TRACK_COLORS[voice % TRACK_COLORS.len()];
-    if black_key {
-        scale_rgb(rgb, BLACK_KEY_SHADE)
-    } else {
-        rgb
-    }
+/// Was die View aus Fenstergröße und Zustand ableitet (eine Stelle für alle Maße).
+struct Metrics {
+    window_w: f32,
+    /// Freiraum links in der Bedienleiste für die Ampel (0 im Vollbild und ohne Ampel).
+    traffic_lights: f32,
+    narrow: bool,
+    sidebar_open: bool,
+    /// Höhe unter Bedien- und Fortschrittsleiste.
+    body_h: f32,
+    stage_w: f32,
+    roll_h: f32,
+    chord_h: f32,
+    keyboard_h: f32,
+    keys: KeyLayout,
 }
 
-/// Schriftfarbe für einen Notennamen auf `fill`: weiß oder dunkel, je nachdem was mehr
-/// Kontrast hat.
-pub fn label_rgb(fill: u32) -> u32 {
-    if contrast(LABEL_LIGHT, fill) >= contrast(LABEL_DARK, fill) {
-        LABEL_LIGHT
-    } else {
-        LABEL_DARK
-    }
-}
-
-fn scale_rgb(rgb: u32, f: f64) -> u32 {
-    let ch = |shift: u32| ((f64::from((rgb >> shift) & 0xff) * f).round() as u32).min(255) << shift;
-    ch(16) | ch(8) | ch(0)
-}
-
-/// Relative Leuchtdichte nach WCAG 2.
-fn luminance(rgb: u32) -> f64 {
-    let channel = |shift: u32| {
-        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
+impl Metrics {
+    fn of(s: &State, (w, h): (f32, f32), traffic_lights: f32) -> Metrics {
+        let narrow = st::is_narrow(w);
+        let open = s.sidebar_open_at(w);
+        let sidebar_w = if open {
+            st::SIDEBAR_W
         } else {
-            ((c + 0.055) / 1.055).powf(2.4)
+            st::SIDEBAR_COLLAPSED_W
+        };
+        let stage_w = (w - sidebar_w - 2.0 * st::MAIN_PADDING).max(200.0);
+        let keys = KeyLayout::fit_zoomed(
+            s.timeline.range,
+            s.timeline.note_span,
+            stage_w,
+            st::MIN_WHITE_KEY_W,
+            st::MAX_WHITE_KEY_W,
+        );
+        let (chord_h, keyboard_h) = if narrow {
+            (st::CHORD_H_NARROW, st::KEYBOARD_H_NARROW)
+        } else {
+            (st::CHORD_H, st::KEYBOARD_H)
+        };
+        let body_h = (h - st::TOOLBAR_H - st::PROGRESS_H).max(0.0);
+        let roll_h = (body_h - 2.0 * st::MAIN_PADDING - 2.0 * st::MAIN_GAP - chord_h - keyboard_h)
+            .max(st::MIN_ROLL_H);
+        Metrics {
+            window_w: w,
+            traffic_lights,
+            narrow,
+            sidebar_open: open,
+            body_h,
+            stage_w,
+            roll_h,
+            chord_h,
+            keyboard_h,
+            keys,
         }
-    };
-    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-}
-
-/// Kontrastverhältnis nach WCAG 2 (1 bis 21).
-fn contrast(a: u32, b: u32) -> f64 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_builds.set(s.view_builds.get() + 1);
-    let t = tok::theme(true);
-    let (win_w, win_h) = cx.window_size();
-    let sidebar_w = if s.show_voices { SIDEBAR_W + GAP } else { 0.0 };
-    let stage_w = (win_w - 2.0 * PADDING - sidebar_w).max(200.0);
-    let layout = KeyLayout::fit(s.timeline.range, stage_w, MAX_WHITE_KEY_W);
-    let white_h = (layout.white_w * 5.0).clamp(80.0, 150.0);
-    let roll_h = (win_h - 2.0 * PADDING - CONTROLS_H - PROGRESS_H - CHORD_H - white_h - 4.0 * GAP)
-        .max(MIN_ROLL_H);
-    let progress_w = (win_w - 2.0 * PADDING).max(200.0);
-    let stage = col()
-        .w(stage_w)
-        .gap(GAP)
-        .items_center()
-        .child(note_roll(s, &layout, roll_h))
-        .child(chord_bar(s, layout.width()))
-        .child(keyboard(s, &layout, white_h));
-    let mut main = row().gap(GAP);
-    if s.show_voices {
-        main = main.child(voice_panel(s, roll_h + CHORD_H + 2.0 * GAP + white_h));
-    }
+    // Ampel: Rune misst die rechte Kante des Zoom-Knopfs (0 im Vollbild). Davon geht der
+    // Innenabstand der Leiste schon ab, der Rest kommt als Freiraum vor „Öffnen“.
+    let insets = cx.chrome_insets();
+    let lights = insets.leading;
+    let traffic_lights = if lights > 0.0 {
+        (lights + st::TRAFFIC_LIGHT_GAP - st::TOOLBAR_PX).max(0.0)
+    } else {
+        0.0
+    };
+    // Vollbild: Fährt die Maus nach oben, blendet macOS Menü- und Titelleiste über dem Inhalt
+    // ein (`top` > 0, die View läuft dann von selbst neu). Den Inhalt darunter schieben, statt
+    // die Bedienleiste zu verdecken.
+    let top = insets.top;
+    let (w, h) = cx.window_size();
+    let m = Metrics::of(s, (w, h - top), traffic_lights);
+    let side = if m.sidebar_open {
+        voice_panel(s, &m)
+    } else {
+        voice_rail(s, &m)
+    };
     col()
         .w_full()
         .h_full()
-        .padding(PADDING)
-        .gap(GAP)
-        .fill(t.bg)
-        .child(controls(s))
-        .child(progress_bar(s, progress_w))
-        .child(main.child(stage))
+        .pt(top)
+        .fill(rgb(st::BG))
+        .child(toolbar(s, &m))
+        .child(progress_row(s, &m))
+        .child(row().w_full().h(m.body_h).child(side).child(stage(s, &m)))
         // Drag-and-drop einer MIDI-Datei irgendwo aufs Fenster; andere Dateien prallen ab.
         .accepts_extensions(&MIDI_EXTENSIONS)
         .on_drop_files(|s: &mut State, files, _| {
@@ -158,54 +130,255 @@ fn open_dialog(_: &mut State, tx: &mut Tx) {
     });
 }
 
-fn button_base(key: &'static str, label: &'static str) -> El {
-    let t = tok::theme(true);
-    el().key(key)
+// ─────────── Bausteine ───────────
+
+/// Quadratischer Icon-Button ohne Fläche (Hover hellt auf), mit Tooltip = Label.
+fn icon_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    ic: &'static Icon,
+    size: f32,
+    color: u32,
+) -> El {
+    let label = label.into();
+    el().key(key.into())
         .role("button")
-        .label(label)
+        .label(label.clone())
+        .help(label)
         .focusable(true)
-        .px(14.0)
-        .py(8.0)
-        .radius(8.0)
-        .fill(t.control_off)
-        .hover(t.hover)
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .size(size, size)
+        .radius(st::RADIUS_CONTROL)
+        .center()
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .child(icon(ic, st::ICON).color(rgb(color)))
 }
 
-fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> El {
-    button_base(key, label).on_press(move |s: &mut State| on_press(s))
-}
-
-fn controls(s: &State) -> El {
-    let t = tok::theme(true);
-    let kit = rune_kit::Kit::neutral(true);
-    let play_label = if s.clock.is_playing() {
-        "Pause"
+/// Icon-Schalter (Rolle `switch`): an = `on_icon` in `on_color`, aus = `off_icon` gedämpft.
+fn icon_toggle(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    on: bool,
+    (on_icon, off_icon): (&'static Icon, &'static Icon),
+    on_color: u32,
+) -> El {
+    let (ic, color) = if on {
+        (on_icon, on_color)
     } else {
-        "Play"
+        (off_icon, st::MUTED_ICON)
     };
+    icon_button(key, label, ic, st::SMALL_BTN, color)
+        .role("switch")
+        .checked(on)
+}
+
+fn divider() -> El {
+    el().size(1.0, 20.0).fill(rgb(st::CONTROL_BORDER))
+}
+
+// ─────────── Bedienleiste ───────────
+
+/// Drei Gruppen: links (Datei, Titel) und rechts (Ansicht) wachsen gleich, die Mitte
+/// (Wiedergabe) bleibt fest und damit genau in der Mitte. Was nicht passt, fällt weg
+/// (Tempo-Label → Infozeile → Gesamtdauer, siehe `style::HIDE_*`), nichts bricht um.
+/// Die Leiste ist zugleich die Titelleiste: freie Stellen ziehen das Fenster, Doppelklick
+/// zoomt (wie eine native Titelleiste, `.window_drag()`); links bleibt Platz für die Ampel,
+/// innerhalb der linken Gruppe, damit die Mitte zum Fenster zentriert bleibt.
+fn toolbar(s: &State, m: &Metrics) -> El {
     row()
-        .h(CONTROLS_H)
+        .key("toolbar")
+        .w_full()
+        .h(st::TOOLBAR_H)
+        .px(st::TOOLBAR_PX)
+        .gap(12.0)
+        .items_center()
+        .fill(rgb(st::SURFACE))
+        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(st::BORDER))
+        .window_drag()
+        .child(file_group(s, m))
+        .child(transport_group(s, m))
+        .child(view_group(s, m))
+}
+
+fn file_group(s: &State, m: &Metrics) -> El {
+    let mut open = row()
+        .key("open")
+        .role("button")
+        .label("Song öffnen")
+        .help("Song öffnen (MIDI)")
+        .focusable(true)
+        .h(st::SMALL_BTN)
+        .gap(6.0)
+        .items_center()
+        .radius(st::RADIUS_CONTROL)
+        .fill(rgb(st::SURFACE_2))
+        .border(1.0, rgb(st::CONTROL_BORDER))
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx))
+        .child(icon(&icons::FOLDER, st::ICON).color(rgb(st::TEXT_2)));
+    open = if m.narrow {
+        open.w(st::SMALL_BTN).justify_center()
+    } else {
+        open.px(10.0)
+            .child(text("Öffnen").font(st::BODY_MEDIUM).color(rgb(st::TEXT)))
+    };
+    let mut title = text(s.song_title.as_str())
+        .key("song-title")
+        .font(st::BODY_BOLD)
+        .color(rgb(st::TEXT))
+        .truncate()
+        .help_when_truncated(s.song_title.as_str());
+    if m.narrow {
+        title = title.max_w(st::TITLE_MAX_W_NARROW);
+    }
+    let mut names = col().shrink().min_w(0.0).gap(1.0).child(title);
+    if m.window_w >= st::HIDE_INFO_W {
+        names = names.child(
+            text(song_info(s))
+                .key("song-info")
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3))
+                .truncate(),
+        );
+    }
+    // Der Ampel-Freiraum sitzt in einer inneren Zeile: Als Padding der wachsenden Gruppe
+    // zählte er zu ihrer Grundgröße (flex-basis 0 + Padding), und die Mitte rückte um die Hälfte
+    // nach rechts.
+    row().key("file-group").grow(1.0).min_w(0.0).child(
+        row()
+            .shrink()
+            .min_w(0.0)
+            .pl(m.traffic_lights)
+            .gap(10.0)
+            .items_center()
+            .child(open)
+            .child(names),
+    )
+}
+
+/// „15 Stimmen · 4/4 · 120 BPM“ (Taktart und Tempo am Songanfang).
+fn song_info(s: &State) -> String {
+    let voices = match s.song.voices.len() {
+        1 => "1 Stimme".to_string(),
+        n => format!("{n} Stimmen"),
+    };
+    let (num, den) = s.song.info.meter;
+    match s.song.info.bpm {
+        Some(bpm) => format!("{voices} · {num}/{den} · {bpm:.0} BPM"),
+        None => format!("{voices} · {num}/{den}"),
+    }
+}
+
+fn transport_group(s: &State, m: &Metrics) -> El {
+    let playing = s.clock.is_playing();
+    let (play_label, play_icon) = if playing {
+        ("Pause", &icons::PAUSE)
+    } else {
+        ("Play", &icons::PLAY)
+    };
+    let play = el()
+        .key("play")
+        .role("button")
+        .label(play_label)
+        .help(format!("{play_label} (Leertaste)"))
+        .focusable(true)
+        .size(st::PLAY_BTN, st::PLAY_BTN)
+        .radius(st::PLAY_BTN / 2.0)
+        .center()
+        .fill(rgb(st::PRIMARY_BTN))
+        .hover(rgba(st::BLACK, st::PRIMARY_HOVER_ALPHA))
+        .on_press(|s: &mut State| s.toggle_play())
+        .child(icon(play_icon, st::ICON).color(rgb(st::PRIMARY_BTN_TEXT)));
+    let looping = s.loop_on;
+    let mut loop_btn = icon_button(
+        "loop",
+        "Loop (L)",
+        &icons::LOOP,
+        st::ICON_BTN,
+        if looping { st::ACCENT } else { st::TEXT_2 },
+    )
+    .role("switch")
+    .checked(looping)
+    .on_press(|s: &mut State| s.toggle_loop());
+    if looping {
+        loop_btn = loop_btn
+            .fill(rgb(st::ACCENT_SURFACE))
+            .border(1.0, rgb(st::ACCENT_BORDER));
+    }
+    let mut time = row().gap(5.0).items_center().child(
+        text("0:00")
+            .key("time")
+            .font(st::NUMBERS)
+            .color(rgb(st::TEXT))
+            .instant_changes()
+            .live_text_reflow(&s.live.time),
+    );
+    if m.window_w >= st::HIDE_TOTAL_W {
+        time = time.child(
+            text(format!("/ {}", s.live.total))
+                .key("total-time")
+                .font(st::NUMBERS)
+                .color(rgb(st::TEXT_3)),
+        );
+    }
+    row()
+        .key("transport")
         .gap(8.0)
-        .center_y()
+        .items_center()
         .child(
-            button_base("open", "Öffnen…")
-                .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx)),
+            icon_button(
+                "rewind",
+                "Zum Anfang",
+                &icons::SKIP_BACK,
+                st::ICON_BTN,
+                st::TEXT_2,
+            )
+            .on_press(|s: &mut State| s.rewind()),
         )
-        .child(button("voices-toggle", "Stimmen", |s| {
-            s.show_voices = !s.show_voices
-        }))
-        .child(
-            text("0:00 / 0:00")
-                .key("time")
-                .w(96.0)
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary)
-                .live_text(&s.live.time),
-        )
-        .child(button("play", play_label, State::toggle_play))
-        .child(button("rewind", "Zurück", State::rewind))
-        .child(text("Tempo").font(type_::LABEL).color(t.text_secondary))
+        .child(play)
+        .child(loop_btn)
+        .child(time.ml(4.0))
+}
+
+fn view_group(s: &State, m: &Metrics) -> El {
+    let mut kit = rune_kit::Kit::neutral(true);
+    kit.c.bg_accent = rgb(st::ACCENT);
+    let mut group = row()
+        .key("view-group")
+        .grow(1.0)
+        .min_w(0.0)
+        .justify_end()
+        .gap(8.0)
+        .items_center();
+    if !m.narrow {
+        group = group.child(text("Tempo").font(st::BODY).color(rgb(st::TEXT_2)));
+    }
+    let names_on = s.show_note_names;
+    let names = el()
+        .key("names")
+        .role("switch")
+        .label("Notennamen")
+        .help("Notennamen ein/aus")
+        .checked(names_on)
+        .focusable(true)
+        .size(st::SMALL_BTN, st::SMALL_BTN)
+        .radius(st::RADIUS_CONTROL)
+        .center()
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .on_press(|s: &mut State| s.show_note_names = !s.show_note_names)
+        .child(text("Aa").font(st::BODY_BOLD).color(rgb(if names_on {
+            st::TEXT
+        } else {
+            st::MUTED_ICON
+        })));
+    let names = if names_on {
+        names
+            .fill(rgb(st::SURFACE_2))
+            .border(1.0, rgb(st::CONTROL_BORDER))
+    } else {
+        names
+    };
+    let window_w = m.window_w;
+    group
         .child(
             rune_kit::Slider::new("speed", s.speed_pct)
                 .range(25.0..=100.0)
@@ -213,36 +386,94 @@ fn controls(s: &State) -> El {
                 .label("Tempo")
                 .hide_label()
                 .value_text(format!("{:.0} %", s.speed_pct))
-                .width(140.0)
+                .width(if m.narrow {
+                    st::SPEED_SLIDER_W_NARROW
+                } else {
+                    st::SPEED_SLIDER_W
+                })
                 .on_change(|s: &mut State, v, _| s.set_speed_pct(v))
                 .build(&kit),
         )
         .child(
             text(format!("{:.0} %", s.speed_pct))
-                .w(44.0)
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
+                .key("speed-value")
+                .w(40.0)
+                .font(st::NUMBERS)
+                .color(rgb(st::TEXT_2)),
         )
-        .child(button("names", "Notennamen", |s| {
-            s.show_note_names = !s.show_note_names
-        }))
+        .child(divider())
+        .child(names)
+        .child(
+            icon_toggle(
+                "voices-toggle",
+                "Seitenleiste",
+                m.sidebar_open,
+                (&icons::SIDEBAR, &icons::SIDEBAR),
+                st::TEXT_2,
+            )
+            .on_press(move |s: &mut State| s.toggle_sidebar(window_w)),
+        )
 }
 
-/// Fortschrittsleiste über den ganzen Song: Taktstriche, Loop-Bereich (an: grün, aus: grau),
-/// Positionsmarke. Die Marke bewegt sich nur über `live_offset` (Display-Clock), Striche und
-/// Bereich ändern sich nur mit Song, Loop oder Fenstergröße. Klick/Ziehen springt (Seek erst
-/// beim Loslassen), Shift+Ziehen zieht einen Loop auf (siehe [`State::progress_drag`]).
+// ─────────── Fortschrittsleiste ───────────
+
+/// Zeile unter der Bedienleiste: Leiste über den ganzen Song, rechts „Loop T. 24–30“, wenn
+/// der Loop an ist.
+fn progress_row(s: &State, m: &Metrics) -> El {
+    let label = s.active_loop().map(|span| {
+        let (a, b) = s.bars.bar_numbers(span);
+        if a == b {
+            format!("Loop T. {a}")
+        } else {
+            format!("Loop T. {a}–{b}")
+        }
+    });
+    let label_w = if label.is_some() {
+        st::LOOP_LABEL_W + 12.0
+    } else {
+        0.0
+    };
+    let width = (m.window_w - 2.0 * st::TOOLBAR_PX - label_w).max(100.0);
+    let mut r = row()
+        .key("progress-row")
+        .w_full()
+        .h(st::PROGRESS_H)
+        .px(st::TOOLBAR_PX)
+        .gap(12.0)
+        .items_center()
+        .fill(rgb(st::SURFACE))
+        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(st::BORDER))
+        .child(progress_bar(s, width));
+    if let Some(label) = label {
+        r = r.child(
+            text(label)
+                .key("loop-label")
+                .w(st::LOOP_LABEL_W)
+                .font(st::NUMBERS_SMALL)
+                .color(rgb(st::ACCENT))
+                .truncate(),
+        );
+    }
+    r
+}
+
+/// Fortschrittsleiste über den ganzen Song: Taktstriche (jeder 4. Takt volle Höhe), gespielter
+/// Teil aufgehellt, Loop-Bereich (an: Akzent, aus: neutral), Positionsmarke. Marke und
+/// gespielter Teil bewegen sich nur über `live_offset` (Display-Clock), Striche und Bereich
+/// ändern sich nur mit Song, Loop oder Fenstergröße. Klick/Ziehen springt (Seek erst beim
+/// Loslassen), Shift+Ziehen zieht einen Loop auf (siehe [`State::progress_drag`]).
 fn progress_bar(s: &State, width: f32) -> El {
     s.live.set_progress_width(width);
+    let h = st::PROGRESS_TRACK_H;
     let duration = s.timeline.duration_s.max(1e-9);
     let x_of = |t: f64| ((t / duration) as f32 * width).clamp(0.0, width);
     let mut bar = el()
         .key("progress")
         .role("slider")
         .label("Position im Song")
-        .size(width, PROGRESS_H)
-        .radius(4.0)
-        .fill(Color::srgb(PROGRESS_BG))
+        .size(width, h)
+        .radius(st::RADIUS_SEGMENT)
+        .fill(rgb(st::SURFACE_2))
         .clip_soft(0.0);
     if let Some((span, on)) = s
         .loop_preview
@@ -250,31 +481,51 @@ fn progress_bar(s: &State, width: f32) -> El {
         .or(s.loop_range.map(|l| (l, s.loop_on)))
     {
         let (x0, x1) = (x_of(span.start), x_of(span.end));
+        let (fill, edge) = if on {
+            (rgba(st::ACCENT, st::LOOP_FILL_ALPHA), rgb(st::ACCENT))
+        } else {
+            (rgba(st::WHITE, st::LOOP_OFF_ALPHA), rgb(st::MUTED_ICON))
+        };
         bar = bar.child(
             el().key(if on { "loop-on" } else { "loop-off" })
-                .size((x1 - x0).max(2.0), PROGRESS_H)
+                .size((x1 - x0).max(4.0), h)
                 .absolute(x0, 0.0)
-                .fill(Color::srgb(if on { LOOP_ON_RGB } else { LOOP_OFF_RGB })),
+                .fill(fill)
+                .border_sides([0.0, 2.0, 0.0, 2.0], edge),
         );
     }
     let starts = s.bars.starts();
     let spacing = width / starts.len().max(1) as f32;
-    let every = (MIN_TICK_GAP / spacing.max(1e-3)).ceil().max(1.0) as usize;
-    for &t in starts.iter().step_by(every).skip(1) {
+    // Nur jeder 2./4./8./… Takt, wenn sie zu eng stehen: Zweierpotenz, damit die Takte 1, 5, 9, …
+    // (volle Höhe) dabei bleiben.
+    let every =
+        ((st::MIN_TICK_GAP / spacing.max(1e-3)).ceil().max(1.0) as usize).next_power_of_two();
+    let tick = rgba(st::MUTED_ICON, st::TICK_ALPHA);
+    for (i, &t) in starts.iter().enumerate().step_by(every).skip(1) {
         if t >= duration {
             break;
         }
+        let tick_h = if i % 4 == 0 { h } else { h * 0.5 };
         bar = bar.child(
-            el().size(1.0, PROGRESS_H * 0.5)
-                .absolute(x_of(t), PROGRESS_H * 0.25)
-                .fill(Color::srgb(TICK_RGB)),
+            el().size(1.0, tick_h)
+                .absolute(x_of(t), h - tick_h)
+                .fill(tick),
         );
     }
     bar.child(
+        // Gespielter Teil: so breit wie die Leiste, links daneben; die Marken-Verschiebung
+        // schiebt seine rechte Kante genau an die Position (Rest abgeschnitten).
+        el().key("progress-played")
+            .size(width, h)
+            .absolute(-width, 0.0)
+            .fill(rgba(st::WHITE, st::PLAYED_ALPHA))
+            .live_offset(&s.live.progress_offset),
+    )
+    .child(
         el().key("progress-marker")
-            .size(2.0, PROGRESS_H)
+            .size(2.0, h)
             .absolute(-1.0, 0.0)
-            .fill(Color::WHITE)
+            .fill(rgb(st::TEXT))
             .live_offset(&s.live.progress_offset),
     )
     .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -292,45 +543,330 @@ fn progress_bar(s: &State, width: f32) -> El {
     })
 }
 
+// ─────────── Seitenleiste ───────────
+
+/// Farbpunkt einer Stimme (gestreift ab Stimme 17, blass, wenn ausgeblendet).
+fn voice_dot(voice: usize, visible: bool) -> El {
+    let alpha = if visible { 1.0 } else { st::HIDDEN_DOT_ALPHA };
+    let mut dot = el()
+        .size(st::VOICE_DOT, st::VOICE_DOT)
+        .radius(3.0)
+        .fill(rgba(st::voice_rgb(voice), alpha));
+    if st::is_striped(voice) {
+        dot = dot.child(stripes(st::VOICE_DOT, st::VOICE_DOT).absolute(0.0, 0.0));
+    }
+    dot
+}
+
+/// Seitenleiste: Kopf mit Zählern, Presets als Segment-Control, scrollende Stimmenliste mit
+/// Farbpunkt, Name („…“ + Tooltip), Notenanzahl und Icon-Schaltern Sehen/Hören.
+fn voice_panel(s: &State, m: &Metrics) -> El {
+    let shown = s.mix.iter().filter(|x| x.visible).count();
+    let heard = s.mix.iter().filter(|x| x.audible).count();
+    let header = col()
+        .px(16.0)
+        .pt(14.0)
+        .pb(12.0)
+        .gap(2.0)
+        .child(text("Stimmen").font(st::BODY_BOLD).color(rgb(st::TEXT)))
+        .child(
+            text(format!("{shown} sichtbar · {heard} hörbar"))
+                .key("voice-counts")
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3)),
+        );
+
+    let mut presets = row()
+        .key("presets")
+        .role("radiogroup")
+        .label("Vorauswahl")
+        .h(st::SEGMENT_H)
+        .mx(16.0)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(st::RADIUS_CONTROL)
+        .fill(rgb(st::BG))
+        .border(1.0, rgb(st::CONTROL_BORDER));
+    for preset in Preset::ALL {
+        let selected = preset.mix(&s.song.voices) == s.mix;
+        let mut seg = el()
+            .key(preset.key())
+            .role("radio")
+            .label(preset.label())
+            .checked(selected)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .radius(st::RADIUS_SEGMENT)
+            .center()
+            .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+            .on_press(move |s: &mut State| s.apply_preset(preset))
+            .child(
+                text(preset.label())
+                    .font(st::BODY_MEDIUM)
+                    .color(rgb(if selected { st::TEXT } else { st::TEXT_2 }))
+                    .truncate(),
+            );
+        if selected {
+            seg = seg.fill(rgb(st::SURFACE_2));
+        }
+        presets = presets.child(seg);
+    }
+
+    let mut list = col().key("voice-list").w_full().px(8.0).py(8.0).gap(2.0);
+    for (i, voice) in s.song.voices.iter().enumerate() {
+        let mix = s.mix[i];
+        let names = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(1.0)
+            .child(
+                text(voice.name.as_str())
+                    .font(st::BODY)
+                    .color(rgb(if mix.visible { st::TEXT } else { st::TEXT_2 }))
+                    .truncate()
+                    .help_when_truncated(voice.name.as_str()),
+            )
+            .child(
+                text(match voice.note_count {
+                    1 => "1 Note".to_string(),
+                    n => format!("{n} Noten"),
+                })
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3)),
+            );
+        let mut line = row()
+            .key(format!("voice-{i}"))
+            .w_full()
+            .h(st::VOICE_ROW_H)
+            .pl(10.0)
+            .pr(4.0)
+            .gap(10.0)
+            .items_center()
+            .radius(st::RADIUS_CONTROL)
+            .child(voice_dot(i, mix.visible))
+            .child(names)
+            .child(
+                icon_toggle(
+                    format!("see-{i}"),
+                    format!("{} sehen", voice.name),
+                    mix.visible,
+                    (&icons::EYE, &icons::EYE_OFF),
+                    st::TEXT,
+                )
+                .on_press(move |s: &mut State| s.toggle_visible(i)),
+            )
+            .child(
+                icon_toggle(
+                    format!("hear-{i}"),
+                    format!("{} hören", voice.name),
+                    mix.audible,
+                    (&icons::SPEAKER, &icons::SPEAKER_OFF),
+                    st::TEXT_2,
+                )
+                .on_press(move |s: &mut State| s.toggle_audible(i)),
+            );
+        if mix.visible {
+            line = line.fill(rgb(st::SURFACE_2));
+        }
+        list = list.child(line);
+    }
+    if s.song.voices.is_empty() {
+        list = list.child(
+            text("Keine Noten im Song")
+                .font(st::BODY)
+                .color(rgb(st::TEXT_2))
+                .px(10.0),
+        );
+    }
+    col()
+        .key("voices")
+        .w(st::SIDEBAR_W)
+        .h(m.body_h)
+        .fill(rgb(st::SURFACE))
+        .border_sides([0.0, 1.0, 0.0, 0.0], rgb(st::BORDER))
+        .child(header)
+        .child(presets)
+        .child(
+            col()
+                .key("voice-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .mt(8.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
+}
+
+/// Eingeklappte Seitenleiste: Aufklapp-Button und die Farbpunkte der sichtbaren Stimmen
+/// (Tooltip mit Name).
+fn voice_rail(s: &State, m: &Metrics) -> El {
+    let window_w = m.window_w;
+    let mut dots = col().w_full().items_center().gap(4.0);
+    for (i, voice) in s.song.voices.iter().enumerate() {
+        if !s.mix[i].visible {
+            continue;
+        }
+        dots = dots.child(
+            el().key(format!("rail-dot-{i}"))
+                .role("image")
+                .label(voice.name.as_str())
+                .help(voice.name.as_str())
+                .size(28.0, 24.0)
+                .center()
+                .child(voice_dot(i, true)),
+        );
+    }
+    col()
+        .key("voices-rail")
+        .w(st::SIDEBAR_COLLAPSED_W)
+        .h(m.body_h)
+        .pt(10.0)
+        .gap(10.0)
+        .items_center()
+        .fill(rgb(st::SURFACE))
+        .border_sides([0.0, 1.0, 0.0, 0.0], rgb(st::BORDER))
+        .child(
+            icon_button(
+                "voices-expand",
+                "Stimmen einblenden",
+                &icons::SIDEBAR,
+                st::SMALL_BTN,
+                st::TEXT_2,
+            )
+            .on_press(move |s: &mut State| s.toggle_sidebar(window_w)),
+        )
+        .child(
+            // `col()`: In einer Zeile würde die Liste quer auf die Höhe des Viewports
+            // gestreckt und liefe über sie hinaus, statt zu scrollen.
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(dots),
+        )
+}
+
+// ─────────── Hauptbereich ───────────
+
+fn stage(s: &State, m: &Metrics) -> El {
+    col()
+        .key("stage")
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(st::MAIN_PADDING)
+        .gap(st::MAIN_GAP)
+        .items_center()
+        .child(note_roll(s, m))
+        .child(chord_bar(s, m))
+        .child(keyboard(s, m))
+}
+
+/// Diagonale Streifen `/` als Polygone in einem `width × height`-Rechteck: Bänder
+/// `c ≤ x + y ≤ c + STRIPE_WIDTH` mit `c` im Abstand `STRIPE_PERIOD`, auf das Rechteck
+/// zugeschnitten (Sutherland–Hodgman gegen zwei Halbebenen).
+pub fn stripe_bands(width: f32, height: f32) -> Vec<Vec<[f32; 2]>> {
+    let rect = vec![[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
+    let mut bands = Vec::new();
+    let mut c = -st::STRIPE_WIDTH;
+    while c < width + height {
+        let lower = clip_half_plane(&rect, |p| p[0] + p[1] - c);
+        let band = clip_half_plane(&lower, |p| c + st::STRIPE_WIDTH - p[0] - p[1]);
+        if band.len() >= 3 {
+            bands.push(band);
+        }
+        c += st::STRIPE_PERIOD;
+    }
+    bands
+}
+
+/// Teil des konvexen Polygons mit `side(p) ≥ 0` (`side` ist affin).
+fn clip_half_plane(poly: &[[f32; 2]], side: impl Fn([f32; 2]) -> f32) -> Vec<[f32; 2]> {
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let (sa, sb) = (side(a), side(b));
+        if sa >= 0.0 {
+            out.push(a);
+        }
+        if (sa >= 0.0) != (sb >= 0.0) {
+            let t = sa / (sa - sb);
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
+    out
+}
+
+/// Streifen-Ebene für einen Balken (oder Farbpunkt) ab Stimme 17.
+fn stripes(width: f32, height: f32) -> El {
+    let color = rgba(st::BLACK, st::STRIPE_ALPHA);
+    let shape = stripe_bands(width, height)
+        .into_iter()
+        .fold(Shape::new(), |shape, band| shape.fill(band, color));
+    canvas(shape).size(width, height)
+}
+
 /// Viewport (geclippt) mit einer Ebene, die alle Noten in Song-Koordinaten enthält:
 /// Unterkante der Ebene = Song-Anfang, eine Note bei `start` liegt `start × px_pro_s` darüber.
 /// `live_offset = [0, pos × px_pro_s]` schiebt die Ebene nach unten, sodass Noten bei `pos`
-/// die Unterkante des Viewports (die Klaviatur) erreichen.
-fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
+/// die Unterkante des Viewports (die Klaviatur) erreichen. Darunter feste Führungslinien an
+/// jeder weißen Taste (an C kräftiger).
+fn note_roll(s: &State, m: &Metrics) -> El {
+    let keys = &m.keys;
+    let roll_h = m.roll_h;
     let pps = s.timeline.px_per_s;
+    let mut roll = el()
+        .key("roll")
+        .size(keys.width(), roll_h)
+        .fill(rgb(st::SURFACE))
+        .radius(st::RADIUS_CONTROL)
+        .clip_soft(0.0);
+    for midi in keys.range.iter().filter(|&m| !is_black(m)).skip(1) {
+        let alpha = if midi % 12 == 0 {
+            st::GUIDE_C_ALPHA
+        } else {
+            st::GUIDE_ALPHA
+        };
+        roll = roll.child(
+            el().size(1.0, roll_h)
+                .absolute(keys.key_x(midi), 0.0)
+                .fill(rgba(st::WHITE, alpha)),
+        );
+    }
     let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
     let mut layer = el()
         .key("roll-layer")
-        .size(layout.width(), layer_h)
+        .size(keys.width(), layer_h)
         .absolute(0.0, roll_h - layer_h)
         .live_offset(&s.live.roll_offset);
-    let inset = (layout.black_w * 0.08).clamp(1.0, 3.0);
-    for note in s.notes.iter() {
+    let inset = (keys.black_w * 0.08).clamp(1.0, 3.0);
+    // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
+    for note in s.notes.iter().filter(|n| keys.range.contains(n.midi)) {
         let height = (note.duration * pps).max(4.0);
-        let width = layout.key_w(note.midi) - inset * 2.0;
+        let width = keys.key_w(note.midi) - inset * 2.0;
         let top = layer_h - note.start * pps - height;
-        let fill = note_rgb(note.voice, is_black(note.midi));
+        let fill = st::bar_rgb(note.voice, is_black(note.midi));
         let mut bar = el()
             .size(width, height)
-            .absolute(layout.key_x(note.midi) + inset, top)
-            .radius((width * 0.25).min(5.0))
-            .fill(Color::srgb(fill));
-        if s.show_note_names && width >= NAME_MIN_W && height >= NAME_MIN_H {
-            bar = bar.center().child(
+            .absolute(keys.key_x(note.midi) + inset, top)
+            .radius(st::RADIUS_BAR.min(width * 0.5).min(height * 0.5))
+            .fill(rgb(fill));
+        if st::is_striped(note.voice) {
+            bar = bar.child(stripes(width, height).absolute(0.0, 0.0));
+        }
+        if s.show_note_names && st::note_name_fits(width, height) {
+            bar = bar.justify_center().items_end().pb(4.0).child(
                 text(note_name(note.midi))
-                    .font(type_::LABEL)
-                    .color(Color::srgb(label_rgb(fill))),
+                    .font(st::NOTE_NAME)
+                    .color(rgb(st::note_label_rgb(fill))),
             );
         }
         layer = layer.child(bar);
     }
-    let roll = el()
-        .key("roll")
-        .size(layout.width(), roll_h)
-        .fill(Color::srgb(ROLL_BG))
-        .radius(8.0)
-        .clip_soft(0.0)
-        .child(layer);
+    roll = roll.child(layer);
     let notices = [
         ("song-notice", s.song_notice.as_deref()),
         ("audio-notice", s.audio_notice.as_deref()),
@@ -342,220 +878,117 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
                 el().key(key)
                     .px(10.0)
                     .py(6.0)
-                    .radius(6.0)
-                    .fill(Color::srgb(0x3a2a12))
-                    .child(text(notice).font(type_::LABEL).color(Color::srgb(0xffc266))),
+                    .radius(st::RADIUS_SEGMENT)
+                    .fill(rgb(st::NOTICE_BG))
+                    .child(
+                        text(notice)
+                            .font(st::BODY_MEDIUM)
+                            .color(rgb(st::NOTICE_TEXT)),
+                    ),
             );
         }
     }
     roll.child(stack)
 }
 
-/// Akkordleiste über der Klaviatur: aktueller Akkord groß, der nächste blass daneben. Beide
-/// Texte sind `LiveText` und werden von der Display-Clock gesetzt (kein View-Rebuild).
-/// `live_text_reflow`, weil `live_text` nur in die beim Aufbau gemessene Box malt (Starttext ""
-/// = Breite 0); `instant_changes`, damit der nächste Akkord nicht animiert nachrutscht.
-fn chord_bar(s: &State, width: f32) -> El {
-    let t = tok::theme(true);
+/// Akkordzeile: aktueller Akkord groß und genau in der Mitte, rechts daneben „→ nächster“
+/// klein in text-3. Beide Texte sind `LiveText` und werden von der Display-Clock gesetzt (kein
+/// View-Rebuild), der Pfeil blendet über `live_opacity` ein, wenn es einen nächsten gibt.
+/// Links und rechts wachsen gleich, damit der aktuelle Akkord nicht wandert, wenn der nächste
+/// breiter wird. `live_text_reflow`, weil `live_text` nur in die beim Aufbau gemessene Box malt
+/// (Starttext "" = Breite 0); `instant_changes`, damit nichts animiert nachrutscht.
+fn chord_bar(s: &State, m: &Metrics) -> El {
+    let (current, next) = if m.narrow {
+        (st::CHORD_NARROW, st::NEXT_CHORD_NARROW)
+    } else {
+        (st::CHORD, st::NEXT_CHORD)
+    };
     row()
         .key("chord-bar")
-        .w(width)
-        .h(CHORD_H)
-        .gap(16.0)
-        .px(4.0)
-        .center_y()
+        .w(m.stage_w)
+        .h(m.chord_h)
+        .items_center()
+        .child(el().grow(1.0).min_w(0.0))
         .child(
             text("")
                 .key("chord")
-                .font(TextStyle::new(CHORD_FONT, 650.0))
-                .color(t.text)
+                .font(current)
+                .color(rgb(st::TEXT))
                 .instant_changes()
                 .live_text_reflow(&s.live.chord),
         )
         .child(
-            text("")
-                .key("next-chord")
-                .font(TextStyle::new(NEXT_CHORD_FONT, 500.0))
-                .color(t.text_secondary)
-                .opacity(0.6)
-                .instant_changes()
-                .live_text_reflow(&s.live.next_chord),
-        )
-}
-
-/// Seitenleiste: Songtitel, Presets, Liste der Stimmen mit Farbpunkt, Name, Notenanzahl und den
-/// Schaltern „Sehen“ und „Hören“.
-fn voice_panel(s: &State, height: f32) -> El {
-    let t = tok::theme(true);
-    let kit = rune_kit::Kit::neutral(true);
-    let mut presets = row().gap(6.0);
-    for preset in Preset::ALL {
-        presets = presets.child(
-            el().key(preset.key())
-                .role("button")
-                .label(preset.label())
-                .focusable(true)
-                .px(10.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(t.control_off)
-                .hover(t.hover)
-                .on_press(move |s: &mut State| s.apply_preset(preset))
-                .child(text(preset.label()).font(type_::LABEL).color(t.text)),
-        );
-    }
-    let column_head = |label: &'static str| {
-        el().w(SWITCH_COL_W).center().child(
-            text(label)
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
-        )
-    };
-    // Gleicher Abstand wie in den Zeilen, damit die Köpfe über den Schaltern stehen.
-    let header = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text("Stimme")
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary)
-                .grow(1.0),
-        )
-        .child(column_head("Sehen"))
-        .child(column_head("Hören"));
-
-    let mut list = col().key("voice-list").w_full().gap(2.0);
-    for (i, voice) in s.song.voices.iter().enumerate() {
-        let mix = s.mix[i];
-        let dot = el()
-            .size(10.0, 10.0)
-            .radius(5.0)
-            .fill(Color::srgb(note_rgb(i, false)));
-        let names = col()
-            .grow(1.0)
-            .child(text(voice.name.as_str()).font(type_::LABEL).color(t.text))
-            .child(
-                text(match voice.note_count {
-                    1 => "1 Note".to_string(),
-                    n => format!("{n} Noten"),
-                })
-                .font(type_::MONO_CAPTION)
-                .color(t.text_secondary),
-            );
-        let switch = |key: String, label: String, on: bool, toggle: fn(&mut State, usize)| {
-            el().w(SWITCH_COL_W).center().child(
-                rune_kit::Switch::new(on)
-                    .key(key)
-                    .label(label)
-                    .hide_label()
-                    .on_toggle(move |s: &mut State| toggle(s, i))
-                    .build(&kit),
-            )
-        };
-        list = list.child(
             row()
-                .key(format!("voice-{i}"))
-                .w_full()
-                .gap(8.0)
-                .py(4.0)
-                .center_y()
-                .child(dot)
-                .child(names)
-                .child(switch(
-                    format!("see-{i}"),
-                    format!("{} sehen", voice.name),
-                    mix.visible,
-                    State::toggle_visible,
-                ))
-                .child(switch(
-                    format!("hear-{i}"),
-                    format!("{} hören", voice.name),
-                    mix.audible,
-                    State::toggle_audible,
-                )),
-        );
-    }
-    if s.song.voices.is_empty() {
-        list = list.child(
-            text("Keine Noten im Song")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        );
-    }
-    col()
-        .key("voices")
-        .w(SIDEBAR_W)
-        .h(height)
-        .padding(12.0)
-        .gap(10.0)
-        .radius(8.0)
-        .fill(t.card)
-        .child(
-            text(s.song_title.as_str())
-                .key("song-title")
-                .font(type_::SECTION)
-                .color(t.text),
-        )
-        .child(presets)
-        .child(header)
-        .child(
-            el().w_full()
                 .grow(1.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
+                .min_w(0.0)
+                .pl(16.0)
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text("→")
+                        .key("next-arrow")
+                        .font(next)
+                        .color(rgb(st::TEXT_3))
+                        .live_opacity(&s.live.next_chord_shown),
+                )
+                .child(
+                    text("")
+                        .key("next-chord")
+                        .font(next)
+                        .color(rgb(st::TEXT_3))
+                        .instant_changes()
+                        .live_text_reflow(&s.live.next_chord),
+                ),
         )
 }
 
-fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {
-    let black_h = white_h * 0.62;
-    let range = s.timeline.range;
-    let mut board = el().key("keyboard").size(layout.width(), white_h);
+fn keyboard(s: &State, m: &Metrics) -> El {
+    let keys = &m.keys;
+    let white_h = m.keyboard_h;
+    let black_h = white_h * st::BLACK_KEY_H;
+    let range = keys.range;
+    let mut board = el().key("keyboard").size(keys.width(), white_h);
     // Weiße Tasten zuerst, schwarze darüber.
     let whites = range.iter().filter(|&m| !is_black(m));
     let blacks = range.iter().filter(|&m| is_black(m));
     for midi in whites.chain(blacks) {
         let black = is_black(midi);
         let (w, h) = if black {
-            (layout.black_w, black_h)
+            (keys.black_w, black_h)
         } else {
-            (layout.white_w - 1.0, white_h)
-        };
-        let base = if black {
-            Color::srgb(0x1b1b1f)
-        } else {
-            Color::srgb(0xf4f2ee)
+            (keys.white_w, white_h)
         };
         let radius = (w * 0.2).min(4.0);
-        let glow = range
-            .index(midi)
-            .map(|i| (&s.live.key_glow[i], &s.live.key_color[i]));
         let mut key = el()
             .key(format!("key-{midi}"))
             .size(w, h)
-            .absolute(layout.key_x(midi), 0.0)
-            .radius(radius)
-            .fill(base);
-        if let Some((glow, color)) = glow {
+            .absolute(keys.key_x(midi), 0.0)
+            .radius(radius);
+        key = if black {
+            key.fill(rgb(st::KEY_BLACK))
+        } else {
+            key.fill(rgb(st::KEY_WHITE))
+                .border(1.0, rgb(st::KEY_WHITE_BORDER))
+        };
+        // Glow-Arrays laufen über den ganzen Bereich der Timeline; der Zoom ist ein Teil davon.
+        if let Some(i) = s.timeline.range.index(midi) {
             key = key.child(
                 el().key(format!("glow-{midi}"))
                     .size(w, h)
+                    .absolute(0.0, 0.0)
                     .radius(radius)
-                    .live_fill(color)
-                    .live_opacity(glow),
+                    .live_fill(&s.live.key_color[i])
+                    .live_opacity(&s.live.key_glow[i]),
             );
         }
-        // Bei 88 Tasten ist nur für C Platz: dort Namen mit Oktave.
+        // Beschriftung nur an C, mit Oktave.
         if midi % 12 == 0 && s.show_note_names {
-            let font = (w * 0.45).clamp(7.0, 12.0);
             key = key.child(
-                el().size(w, font + 6.0)
-                    .absolute(0.0, h - font - 8.0)
-                    .center()
-                    .child(
-                        text(note_label(midi))
-                            .font(TextStyle::new(font, 500.0))
-                            .color(Color::srgb(0x6b6b70)),
-                    ),
+                el().size(w, 14.0).absolute(0.0, h - 18.0).center().child(
+                    text(note_label(midi))
+                        .font(st::KEY_NAME)
+                        .color(rgb(st::KEY_LABEL)),
+                ),
             );
         }
         board = board.child(key);
@@ -567,35 +1000,32 @@ fn keyboard(s: &State, layout: &KeyLayout, white_h: f32) -> El {
 mod tests {
     use super::*;
 
-    #[test]
-    fn track_colors_stand_out_on_the_roll() {
-        for c in TRACK_COLORS {
-            assert!(
-                contrast(c, ROLL_BG) >= 4.5,
-                "{c:06x}: {}",
-                contrast(c, ROLL_BG)
-            );
-        }
+    fn area(poly: &[[f32; 2]]) -> f32 {
+        let n = poly.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f32>()
+            .abs()
+            / 2.0
     }
 
+    /// Streifen bleiben im Balken und decken etwa Breite/Periode der Fläche.
     #[test]
-    fn track_colors_are_distinct_and_repeat() {
-        let mut sorted = TRACK_COLORS.to_vec();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(sorted.len(), TRACK_COLORS.len());
-        assert_eq!(note_rgb(0, false), note_rgb(TRACK_COLORS.len(), false));
-        assert_ne!(note_rgb(0, false), note_rgb(1, false));
-    }
-
-    #[test]
-    fn note_names_are_readable_on_every_bar() {
-        for track in 0..TRACK_COLORS.len() {
-            for black in [false, true] {
-                let fill = note_rgb(track, black);
-                let c = contrast(label_rgb(fill), fill);
-                assert!(c >= 4.5, "track {track} black {black}: {c}");
+    fn stripes_stay_inside_the_bar() {
+        for (w, h) in [(20.0, 100.0), (12.0, 6.0), (40.0, 300.0), (10.0, 10.0)] {
+            let bands = stripe_bands(w, h);
+            assert!(!bands.is_empty(), "{w}×{h}");
+            for p in bands.iter().flatten() {
+                assert!(p[0] >= -1e-3 && p[0] <= w + 1e-3, "{p:?}");
+                assert!(p[1] >= -1e-3 && p[1] <= h + 1e-3, "{p:?}");
             }
+            let covered: f32 = bands.iter().map(|b| area(b)).sum();
+            let share = covered / (w * h);
+            let expected = st::STRIPE_WIDTH / st::STRIPE_PERIOD;
+            assert!((share - expected).abs() < 0.12, "{w}×{h}: {share}");
         }
     }
 }

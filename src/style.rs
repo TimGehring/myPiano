@@ -1,0 +1,352 @@
+//! Design-Tokens aus `docs/design/ui-redesign.md` (Schritt 7): Farben, Radien, Schriften, Maße,
+//! Stimmenpalette und die kleinen Regeln, die daran hängen. Die View (`ui`) nimmt Farben und
+//! Maße nur von hier, keine Hex-Werte in `ui.rs`.
+//!
+//! Farben stehen als `0xRRGGBB` (sRGB), weil `rune::Color::srgb` kein `const fn` ist;
+//! [`rgb`] macht daraus eine `Color`.
+
+use rune::{Color, TextStyle};
+
+// ─────────── Farben ───────────
+
+/// Fenster.
+pub const BG: u32 = 0x0e0f12;
+/// Bedienleiste, Seitenleiste, Roll-Fläche.
+pub const SURFACE: u32 = 0x121418;
+/// Buttons, ausgewählte Zeile, ausgewähltes Segment.
+pub const SURFACE_2: u32 = 0x1a1d22;
+/// Trennlinien.
+pub const BORDER: u32 = 0x1d2026;
+/// Rahmen von Buttons und Controls.
+pub const CONTROL_BORDER: u32 = 0x2a2e36;
+/// Primärtext.
+pub const TEXT: u32 = 0xe8eaed;
+/// Sekundärtext (≥ 4,5 : 1 auf `SURFACE`).
+pub const TEXT_2: u32 = 0x9aa0a6;
+/// Notenanzahl, Nebeninfos, Gesamtdauer, nächster Akkord.
+pub const TEXT_3: u32 = 0x858b94;
+/// Ausgeschaltete Icons.
+pub const MUTED_ICON: u32 = 0x6f757e;
+/// Akzent, nur für UI-Zustände (Loop aktiv, Tempo-Regler), nie für Stimmen.
+pub const ACCENT: u32 = 0x9db8ff;
+pub const ACCENT_SURFACE: u32 = 0x1b2a47;
+pub const ACCENT_BORDER: u32 = 0x3a5ea8;
+/// Play/Pause: helle Fläche, dunkles Icon.
+pub const PRIMARY_BTN: u32 = 0xf2f3f5;
+pub const PRIMARY_BTN_TEXT: u32 = BG;
+/// Klaviatur.
+pub const KEY_WHITE: u32 = 0xf4f2ee;
+pub const KEY_WHITE_BORDER: u32 = 0xc9c6bf;
+pub const KEY_BLACK: u32 = 0x1b1c20;
+/// Beschriftung „C4“ auf weißen Tasten. Nicht in der Spezifikation: dunkles Grau mit
+/// ≥ 4,5 : 1 auf [`KEY_WHITE`] (`MUTED_ICON` hätte nur 4,3 : 1).
+pub const KEY_LABEL: u32 = 0x5f646c;
+/// Notenname auf einem Balken.
+pub const NOTE_LABEL: u32 = BG;
+/// Notenname auf abgedunkelten Balken (schwarze Tasten), wenn er dort mehr Kontrast hat als
+/// [`NOTE_LABEL`]. Ergänzung zur Spezifikation: #0e0f12 erreicht auf den ~35 % dunkleren
+/// Balken nur 3,3–5,6 : 1, die bessere der beiden Farben mit [`BLACK_KEY_PALETTE`] überall
+/// ≥ 4,6 : 1.
+pub const NOTE_LABEL_LIGHT: u32 = WHITE;
+/// Hinweise über der Roll („Lädt Klänge…“, Fehler). Nicht in der Spezifikation: gedämpftes
+/// Bernstein, damit sie weder wie Akzent noch wie eine Stimme aussehen.
+pub const NOTICE_BG: u32 = 0x3a2a12;
+pub const NOTICE_TEXT: u32 = 0xffc266;
+
+/// Reines Weiß und Schwarz, nur mit Deckkraft verwendet (Überlagerungen, Linien, Streifen).
+pub const WHITE: u32 = 0xffffff;
+pub const BLACK: u32 = 0x000000;
+
+/// Führungslinien in der Roll: weiß mit dieser Deckkraft an jeder weißen Taste, stärker an C.
+pub const GUIDE_ALPHA: f32 = 0.035;
+pub const GUIDE_C_ALPHA: f32 = 0.10;
+/// Fortschrittsleiste: Loop-Bereich (Akzent) und gespielter Teil (weiß) als Deckkraft.
+pub const LOOP_FILL_ALPHA: f32 = 0.18;
+pub const PLAYED_ALPHA: f32 = 0.06;
+/// Ausgeschalteter Loop auf der Leiste (nicht in der Spezifikation): neutral statt Akzent.
+pub const LOOP_OFF_ALPHA: f32 = 0.07;
+/// Taktstriche auf der Leiste (nicht in der Spezifikation): `MUTED_ICON` mit dieser Deckkraft.
+pub const TICK_ALPHA: f32 = 0.55;
+/// Hover über transparenten Icon-Buttons (nicht in der Spezifikation): weiß, 5 %.
+pub const HOVER_ALPHA: f32 = 0.05;
+/// Hover über dem hellen Play-Button: schwarz, 8 %.
+pub const PRIMARY_HOVER_ALPHA: f32 = 0.08;
+/// Farbpunkt einer ausgeblendeten Stimme.
+pub const HIDDEN_DOT_ALPHA: f32 = 0.55;
+/// Streifen auf Balken ab Stimme 17: schwarz mit dieser Deckkraft (über dunklem Grund
+/// unsichtbar, falls ein Streifen über eine abgerundete Ecke ragt).
+pub const STRIPE_ALPHA: f32 = 0.28;
+
+pub fn rgb(c: u32) -> Color {
+    Color::srgb(c)
+}
+
+pub fn rgba(c: u32, alpha: f32) -> Color {
+    Color::srgb(c).alpha(alpha)
+}
+
+// ─────────── Stimmenpalette ───────────
+
+/// 16 Stimmenfarben, Reihenfolge = Zuweisung (Index = `Song::voices`).
+pub const VOICE_PALETTE: [u32; 16] = [
+    0x5b9bff, 0xff9f43, 0x2ec4b6, 0xff6b9a, 0xf7d154, 0xa78bfa, 0x6bcb77, 0xff7a6b, 0x4fd1e8,
+    0xc4e05a, 0xe36bff, 0xffc08a, 0x8ab4ff, 0x7fe0c2, 0xffa3c7, 0xd4b8ff,
+];
+
+/// Balken auf schwarzen Tasten: dieselbe Farbe, ~35 % dunkler, pro Farbe so gewählt, dass der
+/// Notenname (dunkel oder weiß, siehe [`note_label_rgb`]) mindestens 4,6 : 1 erreicht. Faktor
+/// je Kanal möglichst nah an 0,65: 0,64 für Orange (2) und Grün (7), 0,66 für Rosa (15), sonst
+/// 0,65. Mit fest 0,65 kam Grün nur auf 4,499 : 1.
+pub const BLACK_KEY_PALETTE: [u32; 16] = [
+    0x3b65a6, 0xa3662b, 0x1e7f76, 0xa64664, 0xa18837, 0x6d5aa2, 0x44824c, 0xa64f46, 0x338897,
+    0x7f923a, 0x9446a6, 0xa67d5a, 0x5a75a6, 0x53927e, 0xa86c83, 0x8a78a6,
+];
+
+/// Farbe einer Stimme (Farbpunkt, Glow, Balken auf weißen Tasten). Ab Stimme 17 wiederholt.
+pub fn voice_rgb(voice: usize) -> u32 {
+    VOICE_PALETTE[voice % VOICE_PALETTE.len()]
+}
+
+/// Ab Stimme 17 (Index 16) wiederholt sich die Palette; diese Balken sind diagonal gestreift.
+pub fn is_striped(voice: usize) -> bool {
+    voice >= VOICE_PALETTE.len()
+}
+
+/// Balkenfarbe einer Note: Farbe der Stimme, auf schwarzen Tasten abgedunkelt.
+pub fn bar_rgb(voice: usize, black_key: bool) -> u32 {
+    if black_key {
+        BLACK_KEY_PALETTE[voice % BLACK_KEY_PALETTE.len()]
+    } else {
+        voice_rgb(voice)
+    }
+}
+
+/// Schriftfarbe für einen Notennamen auf `fill`: [`NOTE_LABEL`], außer [`NOTE_LABEL_LIGHT`]
+/// hat mehr Kontrast (nur auf den dunkleren Balken schwarzer Tasten).
+pub fn note_label_rgb(fill: u32) -> u32 {
+    if contrast(NOTE_LABEL_LIGHT, fill) > contrast(NOTE_LABEL, fill) {
+        NOTE_LABEL_LIGHT
+    } else {
+        NOTE_LABEL
+    }
+}
+
+/// Relative Leuchtdichte nach WCAG 2.
+pub fn luminance(rgb: u32) -> f64 {
+    let channel = |shift: u32| {
+        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/// Kontrastverhältnis nach WCAG 2 (1 bis 21).
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+// ─────────── Radien ───────────
+
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_SEGMENT: f32 = 6.0;
+pub const RADIUS_BAR: f32 = 5.0;
+
+// ─────────── Schrift ───────────
+// Systemschrift (SF Pro, Runes Standard), 13 pt Standard, 11 pt klein, Zahlen tabellarisch.
+
+pub const FONT: f32 = 13.0;
+pub const FONT_SMALL: f32 = 11.0;
+const TNUM: &str = "'tnum' 1";
+
+pub const BODY: TextStyle = TextStyle::new(FONT, 400.0);
+pub const BODY_MEDIUM: TextStyle = TextStyle::new(FONT, 500.0);
+pub const BODY_BOLD: TextStyle = TextStyle::new(FONT, 650.0);
+pub const SMALL: TextStyle = TextStyle::new(FONT_SMALL, 400.0);
+/// Zahlen (Zeit, Tempo): tabellarische Ziffern, damit nichts springt.
+pub const NUMBERS: TextStyle = TextStyle {
+    features: TNUM,
+    ..TextStyle::new(FONT, 500.0)
+};
+pub const NUMBERS_SMALL: TextStyle = TextStyle {
+    features: TNUM,
+    ..TextStyle::new(FONT_SMALL, 500.0)
+};
+/// Notenname auf einem Balken: 11 pt fett.
+pub const NOTE_NAME: TextStyle = TextStyle::new(FONT_SMALL, 700.0);
+/// „C4“ auf der Klaviatur.
+pub const KEY_NAME: TextStyle = TextStyle::new(10.0, 500.0);
+/// Akkordzeile: aktueller Akkord (breit / schmal) und nächster Akkord.
+pub const CHORD: TextStyle = TextStyle::new(44.0, 700.0);
+pub const CHORD_NARROW: TextStyle = TextStyle::new(32.0, 700.0);
+pub const NEXT_CHORD: TextStyle = TextStyle::new(22.0, 500.0);
+pub const NEXT_CHORD_NARROW: TextStyle = TextStyle::new(18.0, 500.0);
+
+// ─────────── Maße ───────────
+
+/// Unter dieser Fensterbreite gilt das schmale Layout: Seitenleiste automatisch eingeklappt,
+/// „Öffnen“ nur als Icon, kein „Tempo“-Label, kürzerer Regler, Titel höchstens 150 pt.
+pub const NARROW_W: f32 = 1100.0;
+/// Was in der Bedienleiste zuerst wegfällt, wenn sie nicht mehr passt (Reihenfolge laut
+/// Spezifikation: Tempo-Label → Infozeile → Gesamtdauer). Das Tempo-Label fällt schon bei
+/// [`NARROW_W`]. Die beiden Schwellen sind aus den Breiten der Gruppen geschätzt (Mitte fest
+/// ~250 pt, rechts schmal ~260 pt, links Icon + Titel).
+pub const HIDE_INFO_W: f32 = 860.0;
+pub const HIDE_TOTAL_W: f32 = 780.0;
+/// Kleinstes Fenster, bis zu dem die Bedienleiste noch ohne Umbruch passt.
+pub const MIN_WINDOW: (f32, f32) = (720.0, 560.0);
+
+pub fn is_narrow(window_w: f32) -> bool {
+    window_w < NARROW_W
+}
+
+/// Bedienleiste = Titelleiste des Fensters (`App::titlebar`): macOS zentriert die Ampel darin.
+pub const TOOLBAR_H: f32 = 52.0;
+pub const TOOLBAR_PX: f32 = 16.0;
+/// Abstand zwischen Ampel und „Öffnen“. Die Ampel selbst meldet Rune
+/// (`Cx::chrome_insets().leading`, rechte Kante des Zoom-Knopfs, im Vollbild 0).
+pub const TRAFFIC_LIGHT_GAP: f32 = 14.0;
+pub const TITLE_MAX_W_NARROW: f32 = 150.0;
+pub const ICON_BTN: f32 = 36.0;
+pub const PLAY_BTN: f32 = 40.0;
+pub const SMALL_BTN: f32 = 32.0;
+pub const ICON: f32 = 16.0;
+pub const SPEED_SLIDER_W: f32 = 140.0;
+pub const SPEED_SLIDER_W_NARROW: f32 = 80.0;
+
+pub const PROGRESS_H: f32 = 44.0;
+pub const PROGRESS_TRACK_H: f32 = 24.0;
+/// Platz für „Loop T. 24–30“ rechts neben der Leiste.
+pub const LOOP_LABEL_W: f32 = 96.0;
+/// Mindestabstand zweier Taktstriche; bei engeren Takten nur jeder 2./4./8./… .
+pub const MIN_TICK_GAP: f32 = 4.0;
+
+pub const SIDEBAR_W: f32 = 288.0;
+pub const SIDEBAR_COLLAPSED_W: f32 = 56.0;
+pub const VOICE_ROW_H: f32 = 44.0;
+pub const VOICE_DOT: f32 = 10.0;
+pub const SEGMENT_H: f32 = 28.0;
+
+/// Hauptbereich: Innenabstand und Abstände zwischen Roll, Akkordzeile und Klaviatur.
+pub const MAIN_PADDING: f32 = 16.0;
+pub const MAIN_GAP: f32 = 8.0;
+pub const MIN_ROLL_H: f32 = 120.0;
+pub const CHORD_H: f32 = 64.0;
+pub const CHORD_H_NARROW: f32 = 48.0;
+pub const KEYBOARD_H: f32 = 150.0;
+pub const KEYBOARD_H_NARROW: f32 = 112.0;
+/// Schwarze Tasten: Anteil der Höhe (die Breite, 60 %, steht in `keys`).
+pub const BLACK_KEY_H: f32 = 0.62;
+/// Weiße Taste mindestens so breit; sonst Zoom auf die sichtbaren Noten (`KeyLayout::fit_zoomed`).
+pub const MIN_WHITE_KEY_W: f32 = 18.0;
+pub const MAX_WHITE_KEY_W: f32 = 56.0;
+
+/// Notenname nur auf Balken, die mindestens so breit und hoch sind.
+pub const NAME_MIN_W: f32 = 22.0;
+pub const NAME_MIN_H: f32 = 24.0;
+
+/// Passt ein Notenname auf einen Balken dieser Größe (≥ 22 × 24 pt)?
+pub fn note_name_fits(width: f32, height: f32) -> bool {
+    width >= NAME_MIN_W && height >= NAME_MIN_H
+}
+
+/// Streifen ab Stimme 17: Abstand (Periode) und Breite eines Streifens, entlang der Waagrechten.
+pub const STRIPE_PERIOD: f32 = 8.0;
+pub const STRIPE_WIDTH: f32 = 3.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_has_16_distinct_colors_that_stand_out_on_the_roll() {
+        let mut sorted = VOICE_PALETTE.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 16);
+        for c in VOICE_PALETTE {
+            assert!(
+                contrast(c, SURFACE) >= 4.5,
+                "{c:06x}: {}",
+                contrast(c, SURFACE)
+            );
+        }
+    }
+
+    /// Stimme 1–16 je eine eigene Farbe ohne Streifen, ab Stimme 17 dieselben Farben gestreift.
+    #[test]
+    fn voices_from_17_repeat_the_palette_striped() {
+        for (v, &c) in VOICE_PALETTE.iter().enumerate() {
+            assert!(!is_striped(v), "Stimme {}", v + 1);
+            assert_eq!(voice_rgb(v), c);
+        }
+        for v in 16..40 {
+            assert!(is_striped(v), "Stimme {}", v + 1);
+            assert_eq!(voice_rgb(v), voice_rgb(v - 16));
+        }
+        assert_ne!(voice_rgb(0), voice_rgb(1));
+    }
+
+    /// Jede Farbe auf schwarzen Tasten ist dieselbe Farbe, 34–36 % dunkler (gleicher Faktor
+    /// auf allen Kanälen, auf ±1 gerundet).
+    #[test]
+    fn bars_on_black_keys_are_about_35_percent_darker() {
+        assert_eq!(bar_rgb(0, false), 0x5b9bff);
+        assert_eq!(bar_rgb(16, true), bar_rgb(0, true));
+        for (v, (&c, &dark)) in VOICE_PALETTE.iter().zip(&BLACK_KEY_PALETTE).enumerate() {
+            assert_eq!(bar_rgb(v, true), dark);
+            let fits = (64..=66).any(|f| {
+                let f = f64::from(f) / 100.0;
+                (0..3).all(|i| {
+                    let ch = |x: u32| f64::from((x >> (8 * i)) & 0xff);
+                    (ch(c) * f - ch(dark)).abs() <= 1.0
+                })
+            });
+            assert!(
+                fits,
+                "Stimme {}: {dark:06x} ist nicht {c:06x} × 0,64–0,66",
+                v + 1
+            );
+        }
+    }
+
+    #[test]
+    fn note_names_need_22_by_24_points() {
+        assert!(note_name_fits(22.0, 24.0));
+        assert!(note_name_fits(40.0, 100.0));
+        assert!(!note_name_fits(21.9, 100.0), "zu schmal");
+        assert!(!note_name_fits(40.0, 23.9), "zu niedrig");
+    }
+
+    /// Auf weißen Tasten immer der dunkle Name (Spezifikation), auf allen Balken ≥ 4,5 : 1,
+    /// streng (4,499 gilt als nicht bestanden).
+    #[test]
+    fn note_names_are_readable_on_every_bar() {
+        for v in 0..16 {
+            assert_eq!(note_label_rgb(bar_rgb(v, false)), NOTE_LABEL);
+            for black in [false, true] {
+                let fill = bar_rgb(v, black);
+                let c = contrast(note_label_rgb(fill), fill);
+                assert!(c >= 4.5, "Stimme {} schwarz {black}: {c:.3}", v + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_text_and_key_labels_are_readable() {
+        assert!(contrast(TEXT_2, SURFACE) >= 4.5);
+        assert!(contrast(KEY_LABEL, KEY_WHITE) >= 4.5);
+    }
+
+    #[test]
+    fn narrow_below_1100() {
+        assert!(is_narrow(1099.0));
+        assert!(!is_narrow(1100.0));
+        assert!(!is_narrow(1440.0));
+        const { assert!(HIDE_TOTAL_W < HIDE_INFO_W && HIDE_INFO_W < NARROW_W) };
+    }
+}

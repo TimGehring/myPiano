@@ -1,4 +1,4 @@
-//! myPiano – Schritt 6: Fortschrittsleiste & Loop.
+//! myPiano – Schritt 7: UI/UX-Pass (Layout und Tokens siehe `ui`, `style`).
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -14,16 +14,19 @@
 //!   Klänge…“), bis dahin und ohne SoundFont läuft die App stumm mit der Wanduhr
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
-//! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio)
+//! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
+//!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody)
 
 #![forbid(unsafe_code)]
 
 mod audio;
 mod bars;
 mod display_clock;
+mod icons;
 mod keys;
 mod playback;
 mod song;
+mod style;
 mod theory;
 mod ui;
 
@@ -94,8 +97,10 @@ pub struct State {
     driver: Driver,
     pub live: LiveTargets,
     pub show_note_names: bool,
-    /// Seitenleiste mit den Stimmen offen.
-    pub show_voices: bool,
+    /// Seitenleiste per Button auf- oder zugeklappt (siehe [`sidebar_open`]). Die View vergisst
+    /// die Wahl, sobald das Fenster die Schwelle überquert ([`State::sidebar_open_at`]), daher
+    /// `Cell`.
+    pub sidebar_choice: Cell<Option<SidebarChoice>>,
     pub speed_pct: f32,
     /// Hinweis, wenn (noch) kein Ton läuft: „Lädt Klänge…“ oder der Grund.
     pub audio_notice: Option<String>,
@@ -135,9 +140,29 @@ pub struct ProgressDrag {
     pub cancelled: bool,
 }
 
+/// Die Seitenleiste per Button auf- oder zugeklappt, bei schmalem oder breitem Fenster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarChoice {
+    pub open: bool,
+    /// Fenster beim Klick schmal (< [`style::NARROW_W`]).
+    pub narrow: bool,
+}
+
+/// Ist die Seitenleiste bei dieser Fensterbreite offen? Ohne Wahl: offen ab
+/// [`style::NARROW_W`], darunter eingeklappt. Eine Wahl per Button gilt, solange das Fenster
+/// auf derselben Seite der Schwelle bleibt; zieht man es darüber, gilt wieder die Automatik
+/// (wird es schmal, klappt die Leiste also zu, auch wenn sie vorher von Hand offen war).
+pub fn sidebar_open(window_w: f32, choice: Option<SidebarChoice>) -> bool {
+    let narrow = style::is_narrow(window_w);
+    match choice {
+        Some(c) if c.narrow == narrow => c.open,
+        _ => !narrow,
+    }
+}
+
 /// Farbe einer Stimme in Roll und Glow.
 fn voice_color(voice: usize) -> rune::Color {
-    rune::Color::srgb(ui::note_rgb(voice, false))
+    style::rgb(style::voice_rgb(voice))
 }
 
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
@@ -243,7 +268,7 @@ impl State {
             clock,
             driver,
             show_note_names: true,
-            show_voices: true,
+            sidebar_choice: Cell::new(None),
             speed_pct: 100.0,
             audio_notice,
             song_notice: None,
@@ -430,6 +455,25 @@ impl State {
         self.speed_pct = pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
         self.clock_changed();
+    }
+
+    /// Seitenleiste umschalten, ausgehend von dem, was bei `window_w` gerade zu sehen ist.
+    pub fn toggle_sidebar(&mut self, window_w: f32) {
+        self.sidebar_choice.set(Some(SidebarChoice {
+            open: !sidebar_open(window_w, self.sidebar_choice.get()),
+            narrow: style::is_narrow(window_w),
+        }));
+    }
+
+    /// Für die View: Ist die Seitenleiste bei `window_w` offen? Hat das Fenster seit der Wahl
+    /// die Schwelle überquert, wird die Wahl vergessen (danach gilt wieder die Automatik, auch
+    /// wenn das Fenster zurückkommt).
+    pub fn sidebar_open_at(&self, window_w: f32) -> bool {
+        let choice = self.sidebar_choice.get();
+        if choice.is_some_and(|c| c.narrow != style::is_narrow(window_w)) {
+            self.sidebar_choice.set(None);
+        }
+        sidebar_open(window_w, self.sidebar_choice.get())
     }
 
     pub fn toggle_visible(&mut self, voice: usize) {
@@ -791,6 +835,13 @@ fn main() {
                 let span = s.bars.span_around(4.0, 7.9);
                 s.set_loop(span, true);
             }),
+            // Review-Stand Schritt 7 (mit `--song "assets/midi/Queen - Bohemian Rhapsody.mid"`):
+            // 1:41, Loop über die Takte um die Position an.
+            ("review", |s| {
+                s.seek(101.0);
+                let span = s.bars.span_around(99.0, 104.0);
+                s.set_loop(span, true);
+            }),
             ("slow", |s| {
                 s.set_speed_pct(50.0);
                 s.toggle_play()
@@ -799,9 +850,15 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("myPiano", (960.0, 700.0), initial_state, ui::view)
+        min_size: Some(style::MIN_WINDOW),
+        ..AppSpec::new("myPiano", (1280.0, 800.0), initial_state, ui::view)
     };
-    rune::App::new(spec).on_key_capture(on_key_capture).run();
+    rune::App::new(spec)
+        // Bedienleiste als Titelleiste: Inhalt bis ganz oben, Ampel in der Leiste zentriert,
+        // Fenster ziehen über `.window_drag()` (siehe `ui::toolbar`).
+        .titlebar(rune::Titlebar::new(style::TOOLBAR_H))
+        .on_key_capture(on_key_capture)
+        .run();
 }
 
 #[cfg(test)]
@@ -811,12 +868,16 @@ mod tests {
 
     const FORMAT0_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
 
+    const WIDE: (f32, f32) = (1440.0, 900.0);
+    const NARROW: (f32, f32) = (960.0, 640.0);
+
     fn test_state() -> State {
         State::new(load_song(DEFAULT_SONG), "test".into(), true)
     }
 
     fn runtime() -> Runtime<State> {
-        let mut rt = Runtime::new(test_state(), ui::view, (960.0, 700.0), Env::new(true, 1.0));
+        // Breit (Artboard „Hauptfenster breit“): Seitenleiste offen.
+        let mut rt = Runtime::new(test_state(), ui::view, WIDE, Env::new(true, 1.0));
         rt.poll = Some(poll);
         rt.hooks.on_key_capture = Some(on_key_capture);
         rt.on_key = Some(on_key);
@@ -894,6 +955,146 @@ mod tests {
         assert!(rt.find("voices").is_none(), "Seitenleiste eingeklappt");
         click(&mut rt, "voices-toggle");
         assert!(rt.find("voices").is_some());
+    }
+
+    #[test]
+    fn sidebar_choice_holds_until_the_window_crosses_1100() {
+        assert!(sidebar_open(1440.0, None));
+        assert!(!sidebar_open(1099.0, None));
+        let closed_wide = Some(SidebarChoice {
+            open: false,
+            narrow: false,
+        });
+        assert!(!sidebar_open(1440.0, closed_wide));
+        assert!(!sidebar_open(960.0, closed_wide), "schmal: Automatik = zu");
+        let open_narrow = Some(SidebarChoice {
+            open: true,
+            narrow: true,
+        });
+        assert!(sidebar_open(960.0, open_narrow));
+        assert!(
+            sidebar_open(1440.0, open_narrow),
+            "breit: Automatik = offen"
+        );
+    }
+
+    /// Fenster von breit nach schmal ziehen: Die Seitenleiste klappt von selbst zu (Leiste mit
+    /// Farbpunkten bleibt), lässt sich schmal von Hand öffnen und klappt bei breit wieder auf.
+    #[test]
+    fn sidebar_collapses_automatically_in_a_narrow_window() {
+        let mut rt = runtime();
+        assert!(rt.find("voices").is_some(), "breit: offen");
+        assert!(rt.find("voices-rail").is_none());
+
+        rt.set_viewport(NARROW, 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("voices").is_none(), "schmal: eingeklappt");
+        assert!(rt.find("voices-rail").is_some());
+        assert!(
+            rt.find("rail-dot-0").is_some(),
+            "Farbpunkt der sichtbaren Stimme"
+        );
+        assert!(rt.find("rail-dot-1").is_none(), "nur sichtbare Stimmen");
+        let w = rect(&rt, "voices-rail")[2];
+        assert!((w - style::SIDEBAR_COLLAPSED_W).abs() < 0.5, "{w}");
+
+        click(&mut rt, "voices-expand");
+        assert!(rt.find("voices").is_some(), "von Hand geöffnet");
+        rt.set_viewport((1000.0, 640.0), 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("voices").is_some(), "bleibt offen, solange schmal");
+        rt.set_viewport(WIDE, 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("voices").is_some());
+        rt.set_viewport(NARROW, 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("voices").is_none(), "wieder schmal: wieder zu");
+
+        // Breit von Hand zugeklappt, nach schmal und zurück: wieder offen (Wahl vergessen).
+        rt.set_viewport(WIDE, 1.0);
+        rt.frame(0.0);
+        click(&mut rt, "voices-toggle");
+        assert!(rt.find("voices").is_none(), "breit von Hand zu");
+        rt.set_viewport(NARROW, 1.0);
+        rt.frame(0.0);
+        rt.set_viewport(WIDE, 1.0);
+        rt.frame(0.0);
+        assert!(rt.find("voices").is_some(), "Automatik nach dem Überqueren");
+    }
+
+    /// Ampel: Ihr Platz bleibt frei (vor „Öffnen“), die Wiedergabe-Gruppe bleibt in der
+    /// Fenstermitte, die Leiste zieht das Fenster. Im Vollbild (keine Ampel) fällt der Platz weg.
+    #[test]
+    fn toolbar_leaves_room_for_the_traffic_lights() {
+        let mut rt = runtime();
+        let center = |rt: &Runtime<State>| {
+            let r = rect(rt, "transport");
+            r[0] + r[2] * 0.5
+        };
+        // Wie macOS sie in einer 52-pt-Leiste meldet: rechte Kante des Zoom-Knopfs.
+        rt.set_chrome_insets(rune::ChromeInsets::new(70.0, 0.0, style::TOOLBAR_H));
+        rt.frame(0.0);
+        let open = rect(&rt, "open");
+        assert!(
+            (open[0] - (70.0 + style::TRAFFIC_LIGHT_GAP)).abs() < 0.5,
+            "{open:?}"
+        );
+        assert!(
+            (center(&rt) - WIDE.0 * 0.5).abs() < 0.5,
+            "Mitte {}",
+            center(&rt)
+        );
+        let toolbar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("toolbar"))
+            .expect("toolbar");
+        assert!((toolbar.rect[3] - style::TOOLBAR_H).abs() < 0.5);
+
+        // Vollbild: keine Ampel, kein Freiraum.
+        rt.set_chrome_insets(rune::ChromeInsets::new(0.0, 0.0, style::TOOLBAR_H));
+        rt.frame(0.0);
+        assert!((rect(&rt, "open")[0] - style::TOOLBAR_PX).abs() < 0.5);
+        assert!((center(&rt) - WIDE.0 * 0.5).abs() < 0.5);
+        // Vollbild, Maus oben: macOS blendet Menü- und Titelleiste ein, die Leiste rückt darunter.
+        rt.set_chrome_insets(rune::ChromeInsets::new(0.0, 0.0, style::TOOLBAR_H).with_top(32.0));
+        rt.frame(0.0);
+        assert!((rect(&rt, "toolbar")[1] - 32.0).abs() < 0.5);
+        let roll = rect(&rt, "roll");
+        let keyboard = rect(&rt, "keyboard");
+        assert!(
+            keyboard[1] + keyboard[3] <= WIDE.1 + 0.5,
+            "Klaviatur bleibt im Fenster"
+        );
+        assert!(roll[1] > 32.0 + style::TOOLBAR_H);
+    }
+
+    /// Die Stimmenliste scrollt, wenn sie nicht in die Seitenleiste passt.
+    #[test]
+    fn voice_list_scrolls() {
+        let mut rt = runtime();
+        rt.set_viewport((1440.0, 320.0), 1.0);
+        rt.frame(0.0);
+        let panel = rect(&rt, "voice-scroll");
+        let bottom = |r: [f32; 4]| r[1] + r[3];
+        let last = rect(&rt, "voice-3");
+        assert!(
+            bottom(last) > bottom(panel) + 1.0,
+            "letzte Zeile ragt heraus"
+        );
+        let (x, y) = (panel[0] + panel[2] * 0.5, panel[1] + panel[3] * 0.5);
+        rt.wheel(x, y, -200.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        // `elements()` meldet Layout-Rects ohne Scroll-Versatz; der Versatz steht am Container.
+        let (_, dy) = rt.scroll_offset_f64("voice-scroll").expect("scrollt");
+        let overflow = f64::from(bottom(last) - bottom(panel));
+        assert!(dy > 1.0, "gescrollt: {dy}");
+        assert!(
+            dy <= overflow + 20.0,
+            "höchstens bis zur letzten Zeile (+ Innenabstand): {dy} / {overflow}"
+        );
     }
 
     /// Neuer Song (Dialog): Wiedergabe stoppt, Position 0, neuer Vorschlag.
@@ -1090,7 +1291,7 @@ mod tests {
 
     fn window_runtime() -> Runtime<State> {
         let state = State::new(load_song(DEFAULT_SONG), "test".into(), false);
-        let mut rt = Runtime::new(state, ui::view, (960.0, 700.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(state, ui::view, WIDE, Env::new(true, 1.0));
         rt.poll = Some(poll);
         rt.frame(0.0);
         rt

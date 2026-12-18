@@ -10,3 +10,7 @@
   - [[0004-noten-paarung]]
   - [[0005-soundfont]]
   - [[0006-stimmen-spurwahl]]
+  - [[0007-akkorderkennung]]
+  - [[0008-loop-und-fortschrittsleiste]]
+  - [[0009-ui-tokens-und-responsive]]
+- Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

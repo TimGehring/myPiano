@@ -64,6 +64,36 @@ impl KeyRange {
     pub fn white_count(&self) -> u32 {
         global_white_index(self.last) - global_white_index(self.first) + 1
     }
+
+    /// Kleinster Bereich mit `lo` und `hi`, der auf weißen Tasten beginnt und endet (eine
+    /// schwarze Randtaste nimmt ihre weiße Nachbarin dazu). Begrenzt auf A0–C8.
+    pub fn spanning(lo: u8, hi: u8) -> KeyRange {
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let first = if is_black(lo) { lo - 1 } else { lo };
+        let last = if is_black(hi) { hi + 1 } else { hi };
+        KeyRange {
+            first: first.clamp(LOWEST_MIDI, HIGHEST_MIDI),
+            last: last.clamp(LOWEST_MIDI, HIGHEST_MIDI),
+        }
+    }
+
+    /// Eine weiße Taste weiter nach unten (`None` an A0).
+    fn grow_down(&self) -> Option<KeyRange> {
+        let step = if is_black(self.first.checked_sub(1)?) {
+            2
+        } else {
+            1
+        };
+        let first = self.first.checked_sub(step).filter(|&m| m >= LOWEST_MIDI)?;
+        Some(KeyRange { first, ..*self })
+    }
+
+    /// Eine weiße Taste weiter nach oben (`None` an C8).
+    fn grow_up(&self) -> Option<KeyRange> {
+        let step = if is_black(self.last + 1) { 2 } else { 1 };
+        let last = Some(self.last + step).filter(|&m| m <= HIGHEST_MIDI)?;
+        Some(KeyRange { last, ..*self })
+    }
 }
 
 /// Tastengeometrie für eine Klaviaturbreite in Punkten.
@@ -83,6 +113,39 @@ impl KeyLayout {
             white_w,
             black_w: white_w * BLACK_WIDTH_RATIO,
         }
+    }
+
+    /// Wie [`Self::fit`], aber jede weiße Taste mindestens `min_white_w` breit: Reicht `width`
+    /// für `range` nicht, zeigt die Klaviatur nur die Noten `notes` (tiefste, höchste) und so viel
+    /// Umgebung aus `range`, wie bei `min_white_w` noch passt, abwechselnd unten und oben.
+    /// Passen schon die Noten allein nicht, werden die Tasten schmaler als `min_white_w`.
+    pub fn fit_zoomed(
+        range: KeyRange,
+        notes: Option<(u8, u8)>,
+        width: f32,
+        min_white_w: f32,
+        max_white_w: f32,
+    ) -> KeyLayout {
+        let fits = |r: &KeyRange| r.white_count() as f32 * min_white_w <= width + 1e-3;
+        let Some((lo, hi)) = notes.filter(|_| !fits(&range)) else {
+            return KeyLayout::fit(range, width, max_white_w);
+        };
+        let mut zoomed = KeyRange::spanning(lo, hi);
+        let mut down = true;
+        loop {
+            let (first, second) = if down {
+                (zoomed.grow_down(), zoomed.grow_up())
+            } else {
+                (zoomed.grow_up(), zoomed.grow_down())
+            };
+            let inside = |r: &KeyRange| r.first >= range.first && r.last <= range.last;
+            match first.or(second).filter(|r| inside(r) && fits(r)) {
+                Some(r) => zoomed = r,
+                None => break,
+            }
+            down = !down;
+        }
+        KeyLayout::fit(zoomed, width, max_white_w)
     }
 
     pub fn width(&self) -> f32 {
@@ -169,6 +232,48 @@ mod tests {
         assert_eq!(l.key_x(72), 350.0); // C5
         assert!(l.key_x(61) > l.key_x(60) && l.key_x(61) < l.key_x(62));
         assert!(l.key_x(83) + l.key_w(83) <= l.width());
+    }
+
+    #[test]
+    fn spanning_widens_black_edges_to_white_keys() {
+        assert_eq!(
+            KeyRange::spanning(61, 70),
+            KeyRange {
+                first: 60,
+                last: 71
+            }
+        );
+        assert_eq!(
+            KeyRange::spanning(64, 64),
+            KeyRange {
+                first: 64,
+                last: 64
+            }
+        );
+    }
+
+    /// Passt der ganze Bereich bei 18 pt pro weißer Taste, bleibt er; sonst Zoom auf die Noten
+    /// mit so viel Umgebung, wie bei 18 pt passt.
+    #[test]
+    fn zoomed_layout_keeps_a_minimum_key_width() {
+        let full = KeyRange::for_notes([21, 108]); // 52 weiße Tasten
+        let wide = KeyLayout::fit_zoomed(full, Some((30, 100)), 1120.0, 18.0, 56.0);
+        assert_eq!(wide.range, full);
+        assert!(wide.white_w >= 18.0);
+
+        let narrow = KeyLayout::fit_zoomed(full, Some((40, 90)), 600.0, 18.0, 56.0);
+        assert!(narrow.white_w >= 18.0, "{}", narrow.white_w);
+        assert!(narrow.range.contains(40) && narrow.range.contains(90));
+        assert!(narrow.range.white_count() as f32 * 18.0 <= 600.0);
+        assert!(narrow.width() <= 600.0 + 1e-3);
+        // Mehr Umgebung passt nicht mehr (eine weiße Taste mehr wäre unter 18 pt).
+        assert!((narrow.range.white_count() + 1) as f32 * 18.0 > 600.0);
+        assert!(!is_black(narrow.range.first) && !is_black(narrow.range.last));
+
+        // Noten allein schon zu breit: alle Noten bleiben sichtbar, Tasten werden schmaler.
+        let tight = KeyLayout::fit_zoomed(full, Some((21, 108)), 600.0, 18.0, 56.0);
+        assert_eq!(tight.range, full);
+        assert!(tight.white_w < 18.0);
     }
 
     #[test]

@@ -167,7 +167,7 @@ pub fn visible_range(song: &Song, mix: &[VoiceMix]) -> KeyRange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::Note;
+    use crate::song::{Note, SongInfo};
 
     /// (Kanal, Programm, mittlere Tonhöhe, Noten)
     fn voices(specs: &[(u8, Option<u8>, f32, usize)]) -> Vec<Voice> {
@@ -263,6 +263,7 @@ mod tests {
             channel: 0,
         };
         let song = Song {
+            info: SongInfo::default(),
             voices: voices(&[(0, None, 70.0, 2), (1, None, 36.0, 1)]),
             notes: vec![note(62, 0), note(79, 0), note(30, 1)],
             controls: Vec::new(),

@@ -505,7 +505,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::{Note, Voice};
+    use crate::song::{Note, SongInfo, Voice};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Default)]
@@ -535,6 +535,7 @@ mod tests {
             channel: 0,
         }];
         Song {
+            info: SongInfo::default(),
             voices: vec![Voice::for_test(0, 0, 1)],
             duration_s: 2.0,
             notes,

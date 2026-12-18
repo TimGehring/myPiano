@@ -10,10 +10,20 @@
 
 ## Nach dem MVP
 - [x] **6. Fortschrittsleiste & Loop:** Leiste über den ganzen Song mit Taktstrichen und Positionsmarke (Live-Binding), Klick/Ziehen zum Springen, Loop A–B auf Taktgrenzen (Shift+Ziehen, Tasten A/B, L an/aus), Loop sample-genau im Sequencer, ← / → springen einen Takt ([[0008-loop-und-fortschrittsleiste]])
-- [ ] **7. UI/UX-Pass:** erst Design-Mockup, dann Umsetzung. Mängelliste:
-  - *Fehler:* Stimmen-Schalter werden bei langen Namen aus der Spalte geschoben (Name muss umbrechen oder gekürzt werden); Songtitel ohne „…“ abgeschnitten; Notennamen-Plaketten breiter als dünne Balken; Seitenleiste scrollt nicht.
-  - *Lesbarkeit:* nur 8 Farben für bis zu 15+ Stimmen (Dopplungen); keine Führungslinien in der Roll; Akkordanzeige zu klein und links; bei 7 Oktaven zu schmale Tasten (Mindestbreite, Zoom/Scroll).
-  - *Struktur/Responsive:* Bedienleiste ohne Gruppen (Datei | Wiedergabe | Ansicht), Umbruch bei schmalem Fenster; Seitenleiste mit fester Breite, soll einklappbar sein und bei kleinem Fenster automatisch zugehen.
+- [x] **7. UI/UX-Pass:** Design-Mockup und Spezifikation ([[ui-redesign]]), Umsetzung mit zentralen Tokens (`style.rs`), SVG-Icons, einklappbarer Seitenleiste und Klaviatur-Zoom ([[0009-ui-tokens-und-responsive]]). Mängelliste:
+  - *Fehler:*
+    - [x] Stimmen-Schalter aus der Spalte geschoben: Name wird mit „…“ gekürzt (Tooltip mit vollem Namen), Icon-Buttons haben feste 32 pt.
+    - [x] Songtitel ohne „…“ abgeschnitten: „…“ + Tooltip, schmal höchstens 150 pt.
+    - [x] Notennamen-Plaketten breiter als dünne Balken: Name nur auf Balken ≥ 22 × 24 pt, unten im Balken (Test `note_names_need_22_by_24_points`).
+    - [x] Seitenleiste scrollt nicht: Ursache war der Scroll-Container `el()` (eine Zeile, die Liste wurde quer auf seine Höhe gestreckt), jetzt `col()` (Test `voice_list_scrolls`).
+  - *Lesbarkeit:*
+    - [x] Nur 8 Farben: 16er-Palette, ab Stimme 17 gestreift (Test `voices_from_17_repeat_the_palette_striped`).
+    - [x] Keine Führungslinien: Linie an jeder weißen Taste, an C kräftiger.
+    - [x] Akkordanzeige zu klein und links: zentriert, 44 pt (schmal 32), nächster Akkord daneben.
+    - [x] Zu schmale Tasten bei 7 Oktaven: mindestens 18 pt, sonst Zoom auf die sichtbaren Noten (Test `zoomed_layout_keeps_a_minimum_key_width`). Scrollen statt Zoom nicht umgesetzt: Der Zoom reicht, Scrollen bräuchte synchrone Roll und mehr Bedienung ([[0009-ui-tokens-und-responsive]]).
+  - *Struktur/Responsive:*
+    - [x] Bedienleiste ohne Gruppen: Datei | Wiedergabe | Ansicht, Mitte fest zentriert, bricht nie um. Was nicht passt, fällt in der festgelegten Reihenfolge weg.
+    - [x] Seitenleiste fest: einklappbar (56 pt mit Farbpunkten), unter 1100 pt automatisch zu (Tests `sidebar_collapses_automatically_in_a_narrow_window`, `sidebar_choice_holds_until_the_window_crosses_1100`).
 - [ ] **8. App-Bundle:** `rune bundle` (.app/.dmg), Assets und SoundFont aus dem Bundle statt `CARGO_MANIFEST_DIR`, „Öffnen mit“ (`App::on_open_files`)
 - [ ] **9. Auswahl pro Song & zuletzt geöffnet:** Stimmenwahl (und Loop, Tempo) pro Song speichern und beim nächsten Öffnen wiederherstellen; Liste der zuletzt geöffneten Songs
 - [ ] **10. Hände trennen:** eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar

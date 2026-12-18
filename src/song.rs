@@ -114,6 +114,26 @@ pub struct Song {
     pub beats: Vec<Beat>,
     /// Ende der letzten Note.
     pub duration_s: f64,
+    /// Taktart und Tempo am Songanfang, für die Infozeile unter dem Titel.
+    pub info: SongInfo,
+}
+
+/// Taktart und Tempo am Songanfang (Tick 0), nur zur Anzeige. Spätere Wechsel zählen nicht.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SongInfo {
+    /// Zähler und Nenner, z. B. `(4, 4)`. Ohne Angabe 4/4.
+    pub meter: (u8, u8),
+    /// Viertel pro Minute. Ohne Tempo-Event 120; SMPTE-Zeitbasis: `None`.
+    pub bpm: Option<f64>,
+}
+
+impl Default for SongInfo {
+    fn default() -> SongInfo {
+        SongInfo {
+            meter: (4, 4),
+            bpm: Some(120.0),
+        }
+    }
 }
 
 /// Ein Schlag im Takt (siehe [[0007-akkorderkennung]]).
@@ -324,12 +344,21 @@ impl Song {
             Timing::Metrical(tpb) => beat_grid(&tempo, tpb.as_int(), &meters, duration_s),
             Timing::Timecode(..) => Beat::regular(TIMECODE_BEAT_S, 4, duration_s),
         };
+        let meter = meters
+            .first()
+            .filter(|m| m.tick == 0)
+            .map_or((4, 4), |m| (m.numerator, 1u8 << m.denominator_pow.min(6)));
+        let bpm = match smf.header.timing {
+            Timing::Metrical(_) => Some(60_000_000.0 / f64::from(tempo.us_per_beat_at_start())),
+            Timing::Timecode(..) => None,
+        };
         Song {
             voices,
             notes,
             controls,
             beats,
             duration_s,
+            info: SongInfo { meter, bpm },
         }
     }
 
@@ -371,6 +400,7 @@ impl Song {
     /// Ein leerer Song (z. B. wenn eine Datei nicht lesbar ist).
     pub fn empty() -> Song {
         Song {
+            info: SongInfo::default(),
             voices: Vec::new(),
             notes: Vec::new(),
             controls: Vec::new(),
@@ -396,6 +426,7 @@ impl Song {
             .collect();
         let duration_s = notes.iter().map(Note::end_s).fold(0.0, f64::max);
         Song {
+            info: SongInfo::default(),
             voices: vec![Voice {
                 track: 0,
                 channel: 0,
@@ -548,6 +579,14 @@ impl TempoMap {
                 ticks_per_beat,
                 segments,
             },
+        }
+    }
+
+    /// Mikrosekunden pro Viertel an Tick 0 (SMPTE: Standardwert).
+    pub fn us_per_beat_at_start(&self) -> u32 {
+        match &self.kind {
+            TempoKind::Metrical { segments, .. } => segments[0].us_per_beat,
+            TempoKind::Timecode { .. } => DEFAULT_US_PER_BEAT,
         }
     }
 

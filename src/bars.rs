@@ -110,6 +110,15 @@ impl Bars {
         self.span_around(t, t)
     }
 
+    /// Erster und letzter Takt (ab 1) eines Loops, für „Loop T. 24–30“. Takt = Nummer der
+    /// Taktgrenze, an der er beginnt; das Ende zählt den Takt vor `span.end`.
+    pub fn bar_numbers(&self, span: LoopSpan) -> (usize, usize) {
+        let starts = self.starts();
+        let first = starts.partition_point(|&t| t <= span.start + EPS).max(1);
+        let last = starts.partition_point(|&t| t < span.end - EPS).max(first);
+        (first, last)
+    }
+
     /// Ziel von ←: Anfang des aktuellen Takts, außer man steht kurz dahinter (weniger als
     /// `tolerance`); dann der Anfang des vorigen. So springt zweimal ← auch während der
     /// Wiedergabe zwei Takte zurück.
@@ -138,6 +147,15 @@ mod tests {
         empty.duration_s = 3.0;
         assert_eq!(Bars::of(&empty).starts(), [0.0, 3.0]);
         assert_eq!(Bars::of(&Song::empty()).starts(), [0.0]);
+    }
+
+    #[test]
+    fn loop_bar_numbers_start_at_one() {
+        let b = bars();
+        let numbers = |a, e| b.bar_numbers(LoopSpan::new(a, e).unwrap());
+        assert_eq!(numbers(4.0, 8.0), (3, 4));
+        assert_eq!(numbers(2.0, 4.0), (2, 2), "ein Takt");
+        assert_eq!(numbers(0.0, 9.0), (1, 5));
     }
 
     #[test]
