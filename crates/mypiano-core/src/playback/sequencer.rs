@@ -2,6 +2,7 @@
 
 use crate::song::{ControlKind, Song};
 
+use super::count_in::{CLICK_CHANNEL, Click};
 use super::*;
 
 /// Eine MIDI-Nachricht an den Synth.
@@ -138,6 +139,15 @@ pub struct Sequencer {
     /// Externes Gerät: Lautstärke pro Kanal über CC7 statt über die Velocity (siehe
     /// [`Sequencer::with_channel_volume`]).
     volume: Option<ChannelVolume>,
+    /// Scharfer Vorzähler: darin sind die Song-Noten stumm, und es klickt (gesetzt von
+    /// [`Self::seek_counted`] und vom Umbruch eines Loops mit Vorzähler).
+    armed: Option<CountIn>,
+    /// Nächster Klick des scharfen Vorzählers (Index).
+    next_click: u32,
+    /// Taste des klingenden Klicks (Kanal [`CLICK_CHANNEL`]).
+    click_key: Option<u8>,
+    /// Loop-Umbrüche seit dem Anlegen.
+    wraps: u64,
 }
 
 /// Lautstärke einer Stimme als CC7 ihres Kanals (externes Gerät, [[0013-externes-midi-geraet-als-klangquelle]]).
@@ -221,7 +231,30 @@ impl Sequencer {
             slot_before: vec![None; CONTROL_SLOTS],
             slot_touched: vec![false; CONTROL_SLOTS],
             volume: None,
+            armed: None,
+            next_click: 0,
+            click_key: None,
+            wraps: 0,
         }
+    }
+
+    /// Der scharfe Vorzähler, falls die Position in ihm liegt.
+    pub fn count_in(&self) -> Option<CountIn> {
+        self.armed
+    }
+
+    /// Loop-Umbrüche seit dem Anlegen (für „Tempo steigern“).
+    pub fn wraps(&self) -> u64 {
+        self.wraps
+    }
+
+    /// Ab wo der Warte-Modus Haltepunkte sucht: die Position, im scharfen Vorzähler dessen
+    /// Ende (der Vorlauf wartet nie).
+    pub fn wait_from(&self) -> f64 {
+        let pos = self.position();
+        self.armed
+            .filter(|c| c.contains(pos))
+            .map_or(pos, |c| c.end)
     }
 
     /// Für ein externes Gerät: Gains pro Stimme wirken über CC7 ihres Kanals (`round(CC7 des
@@ -360,7 +393,79 @@ impl Sequencer {
         }
     }
 
+    /// Events < `end`. Im scharfen Vorzähler stumm mit Klicks; wer sein Ende überschreitet,
+    /// verlässt ihn ([`Self::leave_count_in`]) und spielt normal weiter.
     fn emit_until(&mut self, end: f64, out: &mut impl FnMut(MidiEvent)) {
+        if let Some(c) = self.armed {
+            self.emit_counted(end.min(c.end), c, out);
+            if end <= c.end {
+                return;
+            }
+            self.leave_count_in(c, out);
+        }
+        self.emit_plain(end, out);
+    }
+
+    /// Im Vorzähler: Song-Events < `upto` ohne NoteOn (Regler laufen weiter, damit die
+    /// Instrumente danach stimmen), dazwischen die Klicks in zeitlicher Reihenfolge.
+    fn emit_counted(&mut self, upto: f64, c: CountIn, out: &mut impl FnMut(MidiEvent)) {
+        loop {
+            let event = self
+                .events
+                .get(self.cursor)
+                .copied()
+                .filter(|e| e.time < upto);
+            let click = c.click(self.next_click).filter(|k| k.time < upto);
+            match (event, click) {
+                (None, None) => return,
+                (Some(e), Some(k)) if e.time < k.time => self.emit_muted(e.kind, out),
+                (_, Some(k)) => self.emit_click(k, out),
+                (Some(e), None) => self.emit_muted(e.kind, out),
+            }
+        }
+    }
+
+    fn emit_muted(&mut self, kind: EventKind, out: &mut impl FnMut(MidiEvent)) {
+        self.cursor += 1;
+        if !matches!(kind, EventKind::On(_)) {
+            self.emit(kind, out);
+        }
+    }
+
+    fn emit_click(&mut self, click: Click, out: &mut impl FnMut(MidiEvent)) {
+        self.release_click(out);
+        out(MidiEvent::NoteOn {
+            channel: CLICK_CHANNEL,
+            key: click.key(),
+            velocity: click.velocity(),
+        });
+        self.click_key = Some(click.key());
+        self.next_click += 1;
+    }
+
+    fn release_click(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        if let Some(key) = self.click_key.take() {
+            out(MidiEvent::NoteOff {
+                channel: CLICK_CHANNEL,
+                key,
+            });
+        }
+    }
+
+    /// Ende des Vorzählers: Klick los, Noten, die über sein Ende klingen, anschlagen (wie bei A).
+    fn leave_count_in(&mut self, c: CountIn, out: &mut impl FnMut(MidiEvent)) {
+        self.armed = None;
+        self.release_click(out);
+        self.strike_held(c.end, out);
+    }
+
+    /// Schärft einen Vorzähler, der an `pos` beginnt oder `pos` enthält.
+    fn arm(&mut self, count_in: Option<CountIn>, pos: f64) {
+        self.armed = count_in.filter(|c| c.contains(pos));
+        self.next_click = self.armed.map_or(0, |c| c.click_index_at(pos));
+    }
+
+    fn emit_plain(&mut self, end: f64, out: &mut impl FnMut(MidiEvent)) {
         while let Some(&event) = self.events.get(self.cursor) {
             if event.time >= end {
                 break;
@@ -408,6 +513,7 @@ impl Sequencer {
     /// Umbruch an B: klingende Noten mit NoteOff loslassen (kein `Reset`, damit sie
     /// ausklingen), Regler auf den Stand bei A, gehaltene Noten bei A neu anschlagen. Was genau
     /// auf A beginnt, kommt regulär über den Cursor.
+    /// Mit Vorzähler (`l.count_in`) geht es an dessen Beginn weiter, scharf (stumm, Klicks).
     fn wrap(&mut self, l: LoopSpan, out: &mut impl FnMut(MidiEvent)) {
         self.release_all(out);
         // Erst die Instrumente der Stelle B (= bei A, außer sie ändern sich in [A, B)), dann
@@ -417,13 +523,20 @@ impl Sequencer {
             let (channel, kind) = self.restore[i];
             self.control(channel, kind, out);
         }
-        self.strike_held(l.start, out);
-        self.cursor = self.events.partition_point(|e| e.time < l.start);
-        self.pos = l.start;
+        let target = l.wrap_start();
+        self.wraps += 1;
+        self.arm(l.count_in, target);
+        self.strike_held(target, out);
+        self.cursor = self.events.partition_point(|e| e.time < target);
+        self.pos = target;
     }
 
-    /// Schlägt an, was an `pos` klingt (Start vor `pos`, Ende danach).
+    /// Schlägt an, was an `pos` klingt (Start vor `pos`, Ende danach). Im scharfen Vorzähler
+    /// nichts (dort ist es stumm).
     fn strike_held(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
+        if self.armed.is_some_and(|c| c.contains(pos)) {
+            return;
+        }
         let upto = self.notes.partition_point(|n| n.start < pos);
         let from = self.notes[..upto].partition_point(|n| n.start < pos - self.max_duration);
         for i in from..upto {
@@ -461,12 +574,13 @@ impl Sequencer {
         };
         self.slot_before.fill(None);
         self.slot_touched.fill(false);
+        let from = l.wrap_start();
         for &(time, channel, kind) in &self.controls {
             if time >= l.end {
                 break;
             }
             if let Some(slot) = control_slot(channel, kind) {
-                if time < l.start {
+                if time < from {
                     self.slot_before[slot] = Some(kind);
                 } else {
                     self.slot_touched[slot] = true;
@@ -488,7 +602,18 @@ impl Sequencer {
     /// dann neu angeschlagen, was an `pos` klingt (Start vor `pos`, Ende danach). Was genau
     /// bei `pos` beginnt, kommt mit dem nächsten `advance`.
     pub fn seek(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
-        let pos = pos.max(0.0);
+        self.seek_armed(pos.max(0.0), None, out);
+    }
+
+    /// Wie [`Self::seek`], aber an den Beginn des Vorzählers (darf negativ sein), scharf: bis
+    /// zu seinem Ende stumm mit Klicks.
+    pub fn seek_counted(&mut self, count_in: CountIn, out: &mut impl FnMut(MidiEvent)) {
+        self.seek_armed(count_in.start, Some(count_in), out);
+    }
+
+    fn seek_armed(&mut self, pos: f64, count_in: Option<CountIn>, out: &mut impl FnMut(MidiEvent)) {
+        self.release_click(out);
+        self.arm(count_in, pos);
         out(MidiEvent::Reset);
         self.sounding.fill(false);
         if let Some(v) = self.volume.as_mut() {
@@ -518,13 +643,15 @@ impl Sequencer {
             "set_position mit klingenden Noten"
         );
         let pos = pos.max(0.0);
+        self.armed = None;
         self.cursor = self.events.partition_point(|e| e.time < pos);
         self.pos = pos;
         self.engaged = LoopSpan::engages_at(self.loop_span, pos).is_some();
     }
 
-    /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause.
+    /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause. Auch den Klick.
     pub fn release_all(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        self.release_click(out);
         for i in 0..self.notes.len() {
             self.note_off(i, out);
         }

@@ -105,6 +105,7 @@ impl State {
         self.clock.set_loop(None);
         self.fonts.song = None;
         self.fonts.song_out = None;
+        self.aids = AidsState::new(self.speed_pct);
         if let Some(saved) = saved {
             self.apply_settings(saved);
         }

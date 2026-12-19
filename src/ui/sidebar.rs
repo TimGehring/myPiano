@@ -19,16 +19,16 @@ pub(super) fn voice_dot(look: st::VoiceLook, visible: bool) -> El {
 }
 
 /// Ein Segment: Schlüssel, Beschriftung, gewählt, Aktion (mit dem Index `arg`).
-struct Segment {
-    key: &'static str,
-    label: &'static str,
-    selected: bool,
-    action: fn(&mut State, usize),
-    arg: usize,
+pub(super) struct Segment {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub selected: bool,
+    pub action: fn(&mut State, usize),
+    pub arg: usize,
 }
 
 /// Segment-Control (Rolle `radiogroup`).
-fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
+pub(super) fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
     let mut group = row()
         .key(key)
         .role("radiogroup")
@@ -75,7 +75,7 @@ fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
 }
 
 /// Kleiner Text-Button (Trennpunkt −/+, „Auto“), mit Tooltip im Hinweis-Stil.
-fn text_button(s: &State, key: &str, label: &str, hint: Hint, caption: &str) -> El {
+pub(super) fn text_button(s: &State, key: &str, label: &str, hint: Hint, caption: &str) -> El {
     let btn = el()
         .key(key)
         .role("button")
@@ -128,15 +128,22 @@ pub fn info_hint(topic: InfoTopic) -> Hint {
             "Bei „Auto“ teilt myPiano die Noten nach Lage und Handspanne auf. Landen Noten in \
              der falschen Hand, verschieb die Grenze mit − / +. Gilt nur für diesen Song.",
         ),
+        InfoTopic::Aids => Hint::new(
+            "Übe-Hilfen",
+            "Der Vorzähler klickt einen oder zwei Takte vor dem Start (Taste V), auf Wunsch vor \
+             jedem Loop-Durchlauf. Tempo steigern macht jeden Loop-Durchlauf etwas schneller, \
+             bis das Ziel erreicht ist. Beides gilt nur für diesen Song.",
+        ),
     }
 }
 
 /// „i“-Knopf (22 pt, rund): öffnet die Info-Box darunter, erneuter Klick oder Esc schließt.
-fn info_button(s: &State, topic: InfoTopic) -> El {
+pub(super) fn info_button(s: &State, topic: InfoTopic) -> El {
     let open = s.info == Some(topic);
     let (key, label) = match topic {
         InfoTopic::Practice => ("info-practice", "Was bedeutet Üben?"),
         InfoTopic::Split => ("info-split", "Was ist der Trennpunkt?"),
+        InfoTopic::Aids => ("info-aids", "Was sind Übe-Hilfen?"),
     };
     let (fill, border, color) = if open {
         (st::ACCENT_SURFACE, st::ACCENT, st::ACCENT_TEXT)
@@ -159,10 +166,11 @@ fn info_button(s: &State, topic: InfoTopic) -> El {
 }
 
 /// Die geöffnete Info-Box (gleicher Stil wie ein Tooltip, aber in der Spalte und volle Breite).
-fn info_box(topic: InfoTopic) -> El {
+pub(super) fn info_box(topic: InfoTopic) -> El {
     let key = match topic {
         InfoTopic::Practice => "info-practice-box",
         InfoTopic::Split => "info-split-box",
+        InfoTopic::Aids => "info-aids-box",
     };
     hint_box(key, &info_hint(topic)).w_full()
 }
@@ -492,6 +500,7 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
         if let Some(hands) = hand_panel(s) {
             panel = panel.child(hands);
         }
+        panel = panel.child(super::aids::aids_panel(s));
     }
     panel.child(
         col()

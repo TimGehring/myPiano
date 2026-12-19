@@ -104,6 +104,8 @@ cargo build --release --features rune/tooling     # ohne tooling ist der Socket 
 - `snap` liest den nächsten tatsächlich gerenderten Frame (`frame_captures`), keine Offscreen-Kopie; Antwort enthält `frame`, Pixelgröße und `scale`. `windows` meldet u. a. `occluded` (verdeckt) und `idle`.
 - `quit` braucht `{"confirm": true}`, `action` braucht die aktuelle `revision` (aus `tree`/`windows`).
 - `window.resize {"width", "height"}` in Punkten; Antwort sagt `presented: true/false`.
+- `find {"key": "…"}` liefert das Element mit `text` (bzw. `label` bei Text mit fetten Teilen), `rect` und `revision`; gut, um Live-Texte wie die Zeit (`time`) im laufenden Fenster abzulesen. Eine `action` auf einen Schlüssel, den es in dieser Revision nicht gibt, antwortet mit Fehler `-32008` („live element key … not found“).
+- Für längere Abläufe die App als Unterprozess mit `RUNE_INSPECT_SOCKET=stdin` starten und Zeilen über stdin/stdout austauschen (Antwort per `id` zuordnen); vor jeder `action` die `revision` frisch aus `windows` holen.
 - `MTL_DEBUG_LAYER=1` schaltet die Metal-Validierung ein (meldet sich mit „Metal API Validation Enabled“ auf stderr).
 - Das Feature `rune/tooling` ändert nur Start/Devtools (`rune-host/src/app/start.rs`), nicht den Render-Pfad.
 

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use rune_json::Value;
 
+use crate::aids::{CountInSettings, RampSettings};
 use crate::hands::{Hand, HandMode};
 use crate::library::*;
 use crate::playback::LoopSpan;
@@ -96,6 +97,28 @@ fn entry_json(e: &SongEntry) -> Value {
         }
         if let Some(key) = s.hand_split {
             fields.push(("hand_split", Value::Uint(u64::from(key))));
+        }
+        if s.count_in.on() {
+            fields.push((
+                "count_in",
+                obj(vec![
+                    ("bars", Value::Uint(u64::from(s.count_in.bars))),
+                    ("each_pass", Value::Bool(s.count_in.each_pass)),
+                ]),
+            ));
+        }
+        let r = s.tempo_ramp;
+        if r != RampSettings::default() {
+            fields.push((
+                "tempo_ramp",
+                obj(vec![
+                    ("on", Value::Bool(r.on)),
+                    ("start_pct", Value::Uint(u64::from(r.start_pct))),
+                    ("target_pct", Value::Uint(u64::from(r.target_pct))),
+                    ("step_pct", Value::Uint(u64::from(r.step_pct))),
+                    ("clean_only", Value::Bool(r.clean_only)),
+                ]),
+            ));
         }
         let voices = s
             .voices
@@ -266,6 +289,8 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
                 .and_then(Value::as_str)
                 .and_then(Hand::from_key),
         ),
+        count_in: count_in_from(v.get("count_in")),
+        tempo_ramp: ramp_from(v.get("tempo_ramp")),
         // Nur Tasten A0–C8.
         hand_split: v
             .get("hand_split")
@@ -273,6 +298,43 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
             .and_then(|k| u8::try_from(k).ok())
             .filter(|k| (21..=108).contains(k)),
     })
+}
+
+/// Vorzähler: fehlt (ältere Einträge) oder unbrauchbar = aus.
+fn count_in_from(v: Option<&Value>) -> CountInSettings {
+    let Some(v) = v else {
+        return CountInSettings::default();
+    };
+    CountInSettings {
+        bars: v
+            .get("bars")
+            .and_then(Value::as_u64)
+            .filter(|&b| b <= u64::from(CountInSettings::MAX_BARS))
+            .map_or(0, |b| b as u32),
+        each_pass: get_bool(v, "each_pass", false),
+    }
+}
+
+/// Tempo steigern: fehlende Felder = Standard, Werte in die Grenzen.
+fn ramp_from(v: Option<&Value>) -> RampSettings {
+    let d = RampSettings::default();
+    let Some(v) = v else {
+        return d;
+    };
+    let pct = |key, default: u32| {
+        v.get(key)
+            .and_then(Value::as_f64)
+            .filter(|x| x.is_finite())
+            .map_or(default, |x| x.round().clamp(0.0, 1000.0) as u32)
+    };
+    RampSettings {
+        on: get_bool(v, "on", d.on),
+        start_pct: pct("start_pct", d.start_pct),
+        target_pct: pct("target_pct", d.target_pct),
+        step_pct: pct("step_pct", d.step_pct),
+        clean_only: get_bool(v, "clean_only", d.clean_only),
+    }
+    .fitted()
 }
 
 /// Ein Eintrag braucht Schlüssel und Pfad, alles andere hat einen Standard.
@@ -392,6 +454,47 @@ mod tests {
         let text = to_json(&lib);
         assert!(text.contains("\"schema\": 1"), "{text}");
         assert_eq!(from_json(&text), Ok(lib));
+    }
+
+    /// Einträge von vor Schritt 15 (ohne `count_in`/`tempo_ramp`): Vorzähler aus, Steigern mit
+    /// Standardwerten aus; der Rest bleibt, wie er war. Unbrauchbare Werte fallen auf den
+    /// Standard bzw. in die Grenzen.
+    #[test]
+    fn entries_before_step_15_get_practice_aids_off() {
+        let lib = from_json(
+            r#"{"schema": 1, "songs": [
+            { "key": "aa", "path": "/x.mid", "title": "x", "duration_s": 10, "speed_pct": 70,
+              "loop": { "start": 2, "end": 4, "on": true }, "position_s": 3,
+              "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true } ] },
+            { "key": "bb", "path": "/y.mid", "speed_pct": 80,
+              "count_in": { "bars": 7, "each_pass": "ja" },
+              "tempo_ramp": { "on": true, "start_pct": 10, "target_pct": 300, "step_pct": 0 } }
+            ]}"#,
+        )
+        .unwrap();
+        let old = lib.songs[0].settings.as_ref().unwrap();
+        assert_eq!(old.count_in, CountInSettings::default());
+        assert!(!old.count_in.on());
+        assert_eq!(old.tempo_ramp, RampSettings::default());
+        assert_eq!(old.speed_pct, 70.0);
+        assert!(old.loop_on);
+        let odd = lib.songs[1].settings.as_ref().unwrap();
+        assert_eq!(odd.count_in.bars, 0, "mehr als 2 Takte gibt es nicht");
+        assert!(!odd.count_in.each_pass);
+        assert_eq!(
+            odd.tempo_ramp,
+            RampSettings {
+                on: true,
+                start_pct: 25,
+                target_pct: 100,
+                step_pct: 1,
+                clean_only: false,
+            }
+        );
+        // Standardwerte schreiben nichts (die Datei bleibt so knapp wie vorher).
+        let text = to_json(&lib);
+        assert_eq!(text.matches("count_in").count(), 0, "{text}");
+        assert_eq!(text.matches("tempo_ramp").count(), 1, "{text}");
     }
 
     #[test]

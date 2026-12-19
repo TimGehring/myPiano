@@ -9,7 +9,7 @@ use rune::{Color, Live, LiveText};
 use crate::keys::KeyRange;
 use crate::practice::KeySet;
 use crate::style;
-use crate::timeline::{Frame, Timeline, format_time};
+use crate::timeline::{Frame, Timeline, format_signed_time, format_time};
 
 /// So lange bleibt das Feedback (grün/rot) voll stehen, bevor es ausblendet (`Live::pulse`).
 pub const FEEDBACK_HOLD: Duration = Duration::from_millis(140);
@@ -67,7 +67,7 @@ pub struct LiveTargets {
 /// (und die Zeit nur dann formatiert) wird. `default()` = noch nichts gesetzt.
 #[derive(Debug, Default)]
 pub struct ShowCache {
-    seconds: Option<u32>,
+    seconds: Option<i32>,
     chords: Option<ChordNames>,
 }
 
@@ -186,7 +186,7 @@ impl LiveTargets {
         }
         if cache.seconds != Some(frame.whole_seconds) {
             cache.seconds = Some(frame.whole_seconds);
-            self.time.set(format_time(frame.whole_seconds));
+            self.time.set(format_signed_time(frame.whole_seconds));
         }
         let changed = cache.chords.as_ref().is_none_or(|(chord, next)| {
             !same_name(chord, &frame.chord) || !same_name(next, &frame.next_chord)

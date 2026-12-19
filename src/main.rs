@@ -42,7 +42,7 @@
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
 pub use mypiano_core::{
-    bars, engine, hands, input, keys, library, midi_out, playback, ports, practice, song,
+    aids, bars, engine, hands, input, keys, library, midi_out, playback, ports, practice, song,
     soundfonts, theory, timeline,
 };
 

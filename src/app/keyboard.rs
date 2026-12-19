@@ -35,6 +35,8 @@ pub struct InputState {
     /// „Meine Töne über die App spielen“ (global gespeichert), geteilt mit dem Leser.
     pub play_own: bool,
     sound: Arc<AtomicBool>,
+    /// Falsche Noten während der Wiedergabe (zählt `InputSide`, „nur wenn fehlerfrei“).
+    wrong: Arc<std::sync::atomic::AtomicU32>,
     /// Hinweis (Gerät im Warte-Modus abgezogen).
     pub notice: Option<String>,
     /// Display-Clock-Thread, sobald er läuft: der Feed weckt ihn nach jedem Anschlag.
@@ -56,14 +58,16 @@ impl InputState {
             }
         }));
         let sound = Arc::new(AtomicBool::new(false));
+        let wrong = Arc::new(std::sync::atomic::AtomicU32::new(0));
         InputState {
             status: DeviceStatus::default(),
             slot: Arc::default(),
-            side: Some(InputSide::new(feed.clone(), sound.clone())),
+            side: Some(InputSide::new(feed.clone(), sound.clone(), wrong.clone())),
             feed,
             wait_on: false,
             play_own: false,
             sound,
+            wrong,
             notice: None,
             display_thread,
             chosen: None,
@@ -74,6 +78,11 @@ impl InputState {
 
     pub fn device(&self) -> Option<&str> {
         self.status.connected.as_deref()
+    }
+
+    /// Falsche Noten bisher (monoton, läuft über).
+    pub fn wrong_notes(&self) -> u32 {
+        self.wrong.load(Ordering::Relaxed)
     }
 }
 

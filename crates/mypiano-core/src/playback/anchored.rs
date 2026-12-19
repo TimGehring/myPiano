@@ -7,20 +7,38 @@ use crate::practice::{self, WaitPlan, Waiter};
 
 use super::*;
 
-/// Zustand einer Anker-Uhr: Anker, eingestellter Loop, Warte-Modus.
+/// Zustand einer Anker-Uhr: Anker, eingestellter Loop, Warte-Modus, Vorzähler, Durchläufe.
 struct Anchored {
     anchor: ClockAnchor,
     span: Option<LoopSpan>,
     waiter: Waiter,
+    /// Vorzähler des letzten `play_counted` (bis zum nächsten Sprung oder Umbruch).
+    once: Option<CountIn>,
+    /// Loop-Umbrüche bis zum Anker.
+    wraps: u64,
 }
 
 impl Anchored {
+    /// Umbrüche seit dem Anker mitzählen; gab es welche, den Anker auf `now` nachziehen
+    /// (sonst zählten sie beim nächsten Mal doppelt). Ein Umbruch beendet den einmaligen
+    /// Vorzähler.
+    fn tally(&mut self, now: f64) {
+        let wraps = self.anchor.wraps(now);
+        if wraps > 0 {
+            self.wraps += wraps;
+            self.once = None;
+            self.anchor = self.anchor.rebase(now);
+            self.bound();
+        }
+    }
+
     /// Warte-Modus: Position bis `now` nachziehen. Haltepunkte, über die sie gelaufen ist, sind
     /// passiert (sie waren frei, sonst stünde sie davor), ein Loop-Umbruch setzt den `Waiter`
     /// auf A. Danach steht der Anker auf (Position, `now`) mit neuer Grenze. Ohne Warte-Modus
     /// nichts (der Anker bleibt, wie er ist).
     fn sync(&mut self, now: f64) {
         if !self.waiter.is_active() {
+            self.tally(now);
             return;
         }
         let a = self.anchor;
@@ -28,6 +46,9 @@ impl Anchored {
         if let Some(l) = a.looping
             && linear >= l.end
         {
+            self.wraps += a.wraps(now);
+            self.once = None;
+            // Haltepunkte erst ab A, nicht im Vorzähler davor.
             self.waiter.seek(l.start);
         }
         let pos = a.fold(linear);
@@ -57,6 +78,8 @@ impl<F: Fn() -> f64 + Send + Sync> AnchoredClock<F> {
                 anchor: ClockAnchor::START,
                 span: None,
                 waiter: Waiter::default(),
+                once: None,
+                wraps: 0,
             }),
         }
     }
@@ -80,6 +103,7 @@ impl<F: Fn() -> f64 + Send + Sync> AnchoredClock<F> {
         if seeks {
             let pos = state.anchor.pos;
             state.waiter.seek(pos);
+            state.once = None;
         }
         state.bound();
     }
@@ -101,8 +125,19 @@ impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
     fn play(&self) {
         self.update(false, |a, now| a.play(now));
     }
+    /// Im Vorzähler an dessen Ende (siehe [`super::count_in::pause_target`]).
     fn pause(&self) {
-        self.update(false, |a, now| a.pause(now));
+        let now = (self.now)();
+        let mut state = self.state();
+        state.sync(now);
+        let paused = state.anchor.pause(now);
+        let pos = super::count_in::pause_target(paused.pos, state.once, paused.looping);
+        state.once = None;
+        state.anchor = ClockAnchor { pos, ..paused }.engage(state.span);
+        if pos != paused.pos {
+            state.waiter.seek(pos);
+        }
+        state.bound();
     }
     fn seek(&self, pos_s: f64) {
         self.update(true, |a, now| a.seek(now, pos_s));
@@ -130,8 +165,32 @@ impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
         state.sync(now);
         state.anchor = state.anchor.rebase(now);
         let pos = state.anchor.pos;
-        state.waiter.set_plan(plan, pos);
+        // Im Vorlauf wartet nichts: ab seinem Ende.
+        let from = state
+            .once
+            .filter(|c| c.contains(pos))
+            .map_or(pos, |c| c.end);
+        state.waiter.set_plan(plan, from);
         state.bound();
+    }
+    fn play_counted(&self, count_in: CountIn) {
+        let now = (self.now)();
+        let mut state = self.state();
+        state.sync(now);
+        if state.anchor.playing {
+            return;
+        }
+        let span = state.span;
+        state.anchor = state.anchor.play_counted(now, &count_in).engage(span);
+        state.waiter.seek(count_in.end);
+        state.once = Some(count_in);
+        state.bound();
+    }
+    fn loop_passes(&self) -> u64 {
+        let now = (self.now)();
+        let mut state = self.state();
+        state.sync(now);
+        state.wraps
     }
     fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
         self.state().waiter.plan().cloned()
@@ -217,6 +276,8 @@ macro_rules! delegate_clock {
             fn note_input(&self, key: u8, velocity: u8, sound: bool) {
                 self.$($field)+.note_input(key, velocity, sound)
             }
+            fn play_counted(&self, count_in: CountIn) { self.$($field)+.play_counted(count_in) }
+            fn loop_passes(&self) -> u64 { self.$($field)+.loop_passes() }
         }
     };
 }

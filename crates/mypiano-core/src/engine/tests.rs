@@ -602,3 +602,48 @@ fn keyboard_notes_reach_the_live_synth_only_when_wanted() {
     // Ändert den Anker nicht: keine Vorhersage nötig, Bestätigung bleibt gültig.
     assert_eq!(clock.side().sent, 0);
 }
+
+/// Vorzähler über die Audio-Uhr: Vorhersage sofort im Negativen, bestätigt läuft es mit dem
+/// Ton weiter, Pause im Vorlauf steht an der Startstelle, Umbrüche kommen im Anker mit.
+#[test]
+fn audio_clock_counts_in_and_reports_loop_passes() {
+    use crate::playback::CountIn;
+    use crate::song::Beat;
+    let (mut engine, clock, now) = setup(2);
+    let mut data = vec![0.0; 480 * 2]; // 10 ms
+    let beats = Beat::regular(0.5, 4, 4.0);
+    let c = CountIn::before(&beats, 0.0, 1).unwrap();
+    set_now(&now, 1.0);
+    clock.play_counted(c);
+    assert!(clock.is_playing());
+    assert_eq!(clock.position(), -2.0, "vorhergesagt");
+    let mut t = 1.0;
+    for _ in 0..50 {
+        engine.process(&mut data, t, 0.0);
+        t += 0.010;
+    }
+    set_now(&now, t);
+    assert!(
+        (clock.position() + 1.5).abs() < 1e-6,
+        "{}",
+        clock.position()
+    );
+    clock.pause();
+    assert_eq!(
+        clock.position(),
+        0.0,
+        "Pause im Vorlauf: an die Startstelle"
+    );
+    engine.process(&mut data, t, 0.0);
+    assert_eq!(clock.position(), 0.0);
+    assert_eq!(engine.transport.position(), 0.0);
+
+    // Loop 0–0,1 s: zehn Umbrüche pro Sekunde.
+    clock.set_loop(LoopSpan::new(0.0, 0.1));
+    clock.play();
+    for _ in 0..25 {
+        engine.process(&mut data, t, 0.0);
+        t += 0.010;
+    }
+    assert_eq!(clock.loop_passes(), 2, "0,25 s mit Loop 0–0,1 s");
+}

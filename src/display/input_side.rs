@@ -1,7 +1,7 @@
 //! Töne vom MIDI-Keyboard im Display-Clock-Thread: Kontur, Feedback, Weitergabe an die Uhr.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::input::InputFeed;
 use crate::playback::Clock;
@@ -17,15 +17,18 @@ pub struct InputSide {
     feed: InputFeed,
     /// „Meine Töne über die App spielen“, gesetzt vom UI-Thread.
     sound: Arc<AtomicBool>,
+    /// Falsche Anschläge während der Wiedergabe (für „Tempo steigern, nur wenn fehlerfrei“).
+    wrong: Arc<AtomicU32>,
     held: KeySet,
     generation: u64,
 }
 
 impl InputSide {
-    pub fn new(feed: InputFeed, sound: Arc<AtomicBool>) -> InputSide {
+    pub fn new(feed: InputFeed, sound: Arc<AtomicBool>, wrong: Arc<AtomicU32>) -> InputSide {
         InputSide {
             feed,
             sound,
+            wrong,
             held: KeySet::EMPTY,
             generation: 0,
         }
@@ -42,6 +45,7 @@ impl InputSide {
             self.held = KeySet::EMPTY;
         }
         let held = &mut self.held;
+        let wrong = &self.wrong;
         self.feed.drain(|msg| {
             if msg.velocity > 0 {
                 *held = held.with(msg.key);
@@ -50,6 +54,9 @@ impl InputSide {
                     let window = practice::window(clock.speed());
                     let ok = practice::judge(&timeline.onsets, clock.position(), msg.key, window);
                     targets.flash(msg.key, ok);
+                    if !ok {
+                        wrong.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             } else {
                 *held = held.without(msg.key);

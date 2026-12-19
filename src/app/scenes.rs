@@ -83,6 +83,33 @@ pub const SCENES: &[Scene] = &[
         s.output_notice = Some(sound::output_lost_notice("MB PRO.DX"));
         s.seek(2.0)
     }),
+    // Schritt 15: Übe-Hilfen. Vorzähler 1 Takt am Song-Anfang, Position am Beginn des Vorlaufs
+    // (negative Zeit).
+    ("count-in", |s| {
+        s.set_count_in_bars(1);
+        s.seek(0.0);
+        s.toggle_play();
+    }),
+    // Loop Takt 1–2, Vorzähler vor jedem Durchlauf, Tempo steigern an und schon gestiegen.
+    ("aids", |s| {
+        s.seek(1.0);
+        let span = s.bars.span_around(0.0, 3.9);
+        s.set_loop(span, true);
+        s.set_count_in_bars(1);
+        s.set_count_in_each_pass(true);
+        s.toggle_ramp();
+        s.aids.ramp.pass_done(None);
+        s.aids.ramp.pass_done(None);
+        let pct = s.aids.ramp.current_pct();
+        s.apply_speed(pct);
+    }),
+    // Tempo steigern ohne Loop: ausgegraut, Tooltip offen.
+    ("aids-noloop", |s| {
+        s.seek(2.0);
+        s.set_count_in_bars(1);
+        s.hint.hovered = Some("ramp".into());
+        s.hint.shown = true;
+    }),
     // Tooltip über der Sanduhr (kein Keyboard): Wartezeit schon um.
     ("hint", |s| {
         s.seek(2.0);

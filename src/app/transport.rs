@@ -52,7 +52,7 @@ impl State {
     /// Loop-Einstellung an die Uhr geben. Liegt die Position hinter einem eingeschalteten
     /// Loop, springt sie auf A (sonst griffe er nicht, siehe [`LoopSpan`]).
     pub(crate) fn apply_loop(&mut self) {
-        let span = self.active_loop();
+        let span = self.clock_loop();
         self.clock.set_loop(span);
         if let Some(l) = span
             && self.clock.position() >= l.end
@@ -172,10 +172,18 @@ impl State {
         }
         self.input.notice = None;
         self.output_notice = None;
-        if !self.clock.is_playing() && self.clock.position() >= self.timeline.duration_s {
-            self.clock.seek(0.0); // am Ende: von vorn
+        if self.clock.is_playing() {
+            self.clock.pause();
+        } else {
+            if self.clock.position() >= self.timeline.duration_s {
+                self.clock.seek(0.0); // am Ende: von vorn
+            }
+            // Vorzähler vor der Startstelle (Schritt 15).
+            match self.count_in_at(self.clock.position()) {
+                Some(count_in) => self.clock.play_counted(count_in),
+                None => self.clock.play(),
+            }
         }
-        self.clock.toggle();
         self.clock_changed();
     }
 
@@ -189,7 +197,14 @@ impl State {
         self.clock_changed();
     }
 
+    /// Tempo-Regler (von Hand): „Tempo steigern“ übernimmt den Wert als neuen Stand.
     pub fn set_speed_pct(&mut self, pct: f32) {
+        self.apply_speed(pct);
+        self.aids.ramp.adopt(self.speed_pct);
+    }
+
+    /// Tempo an die Uhr (auch von „Tempo steigern“).
+    pub(crate) fn apply_speed(&mut self, pct: f32) {
         self.speed_pct = pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
         self.clock_changed();

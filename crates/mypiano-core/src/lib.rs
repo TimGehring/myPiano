@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod aids;
 pub mod bars;
 pub mod engine;
 pub mod hands;

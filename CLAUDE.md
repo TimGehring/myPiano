@@ -9,6 +9,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - `midir` (MIDI-Keyboard, siehe `docs/decisions/0012-midi-keyboard-und-warte-modus.md`)
 
 ## Arbeitsweise
+- Den Nutzer mit „du“ ansprechen (nicht „Sie“).
 - Architektur, Planung und Backlog entstehen im Chat und landen in `docs/`. Implementiert wird hier mit Claude Code.
 - **Vor jeder Aufgabe lesen:** `docs/architecture.md`, `docs/roadmap.md`, `docs/rune-notes.md`.
 - Rune hat kaum Doku. Bei API-Fragen in dieser Reihenfolge nachsehen: Rune-Quellcode der gepinnten rev (`~/.cargo/git/checkouts/rune-*`), `crates/rune/README.md`, `examples/` (Start: `examples/hello`). **Alles Neue, was du über Rune lernst, in `docs/rune-notes.md` eintragen.**

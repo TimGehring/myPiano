@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use crate::practice::{WaitPlan, Waiter};
 
+use super::CountIn;
+
 /// Gemeinsame Sicht auf eine Wiedergabe-Uhr. Alle Methoden nehmen `&self`, damit UI-Thread und
 /// Display-Clock-Thread dieselbe Uhr über ein `Arc` teilen können.
 pub trait Clock: Send + Sync {
@@ -34,6 +36,12 @@ pub trait Clock: Send + Sync {
     /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). `sound`: über die App spielen
     /// (nur mit Ton wirksam). Zählt für den Warte-Modus.
     fn note_input(&self, key: u8, velocity: u8, sound: bool);
+    /// Play mit Vorzähler: Position auf `count_in.start` (darf negativ sein), dort sind die
+    /// Song-Noten stumm und es klickt, ab `count_in.end` geht es normal weiter (siehe
+    /// [`CountIn`]). Der Warte-Modus beginnt erst danach.
+    fn play_counted(&self, count_in: CountIn);
+    /// Loop-Umbrüche seit Start der Uhr (monoton): ein abgeschlossener Durchlauf je Umbruch.
+    fn loop_passes(&self) -> u64;
     /// Latenz-Ausgleich für ein externes Gerät: Die Anzeige läuft um so viele Sekunden hinter
     /// der Uhr her. Nur die Audio-Uhr kennt ihn.
     fn set_display_delay(&self, _delay_s: f64) {}
@@ -59,32 +67,72 @@ pub const MIN_LOOP_S: f64 = 0.05;
 /// Loop setzen) vor `end` lag; dann bricht sie an `end` auf `start` um. Wer hinter `end`
 /// springt, spielt normal weiter. Sequencer, Audio-Anker und die UI-Uhren wenden dieselbe
 /// Regel an, damit Ton und Bild zusammenbleiben.
+///
+/// Mit `count_in` (Vorzähler vor jedem Durchlauf, endet auf `start`) bricht er auf dessen
+/// Beginn um ([`Self::wrap_start`], kann negativ sein); der Vorlauf ist dann stumm und klickt.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LoopSpan {
     pub start: f64,
     pub end: f64,
+    pub count_in: Option<CountIn>,
 }
 
 impl LoopSpan {
     /// `None`, wenn der Bereich kürzer als [`MIN_LOOP_S`] oder nicht endlich ist.
     pub fn new(start: f64, end: f64) -> Option<LoopSpan> {
         let start = start.max(0.0);
-        (start.is_finite() && end.is_finite() && end - start >= MIN_LOOP_S)
-            .then_some(LoopSpan { start, end })
+        (start.is_finite() && end.is_finite() && end - start >= MIN_LOOP_S).then_some(LoopSpan {
+            start,
+            end,
+            count_in: None,
+        })
     }
 
+    /// Derselbe Loop mit (oder ohne) Vorzähler vor jedem Durchlauf; er wird auf `start`
+    /// verschoben, falls er woanders endet.
+    pub fn with_count_in(self, count_in: Option<CountIn>) -> LoopSpan {
+        LoopSpan {
+            count_in: count_in.map(|c| c.moved_to(self.start)),
+            ..self
+        }
+    }
+
+    /// A–B ohne Vorzähler (so steht er in der App und in der Bibliothek).
+    pub fn plain(self) -> LoopSpan {
+        self.with_count_in(None)
+    }
+
+    /// Länge A–B.
     pub fn len(&self) -> f64 {
         self.end - self.start
     }
 
+    /// Wohin der Umbruch an B springt: A, mit Vorzähler dessen Beginn.
+    pub fn wrap_start(&self) -> f64 {
+        self.count_in.map_or(self.start, |c| c.start)
+    }
+
+    /// Länge eines Durchlaufs (mit Vorzähler).
+    pub fn period(&self) -> f64 {
+        self.end - self.wrap_start()
+    }
+
     /// Lineare (ungefaltete) Position → Position im Song: unverändert vor `end`, danach
-    /// periodisch in `[start, end)`.
+    /// periodisch in `[wrap_start, end)`.
     pub fn fold(&self, x: f64) -> f64 {
         if x < self.end {
             x
         } else {
-            self.start + (x - self.end).rem_euclid(self.len())
+            self.wrap_start() + (x - self.end).rem_euclid(self.period())
         }
+    }
+
+    /// Umbrüche zwischen der linearen Position `from` (vor `end`) und `to`.
+    pub fn wraps_between(&self, from: f64, to: f64) -> u64 {
+        if from >= self.end || to < self.end {
+            return 0;
+        }
+        1 + ((to - self.end) / self.period()).floor() as u64
     }
 
     pub fn contains(&self, x: f64) -> bool {
@@ -183,6 +231,22 @@ impl ClockAnchor {
         }
     }
 
+    /// Play mit Vorzähler: ab dessen Beginn (darf negativ sein).
+    pub fn play_counted(&self, now: f64, count_in: &CountIn) -> ClockAnchor {
+        ClockAnchor {
+            pos: count_in.start,
+            at: now,
+            playing: true,
+            ..*self
+        }
+    }
+
+    /// Loop-Umbrüche zwischen dem Anker und `now` (`pos` ist hier schon gefaltet).
+    pub fn wraps(&self, now: f64) -> u64 {
+        self.looping
+            .map_or(0, |l| l.wraps_between(self.pos, self.linear(now)))
+    }
+
     pub fn set_speed(&self, now: f64, speed: f64) -> ClockAnchor {
         ClockAnchor {
             speed: speed.max(0.0),
@@ -198,14 +262,16 @@ pub fn hold_distance(pos: f64, looping: Option<LoopSpan>, waiter: &Waiter) -> f6
     if !waiter.is_active() {
         return f64::INFINITY;
     }
+    // Nach dem Umbruch zählen nur Haltepunkte ab A (nicht im Vorzähler davor), gesprungen
+    // wird aber auf `wrap_start`.
     let after_wrap = |l: LoopSpan| waiter.first_gate_in(l.start, l.end);
     let d = match looping {
         Some(l) if pos >= l.end => {
-            after_wrap(l).map_or(f64::INFINITY, |g| g - l.start - (pos - l.end))
+            after_wrap(l).map_or(f64::INFINITY, |g| g - l.wrap_start() - (pos - l.end))
         }
         Some(l) => match waiter.barrier() {
             Some(b) if b < l.end => b - pos,
-            _ => after_wrap(l).map_or(f64::INFINITY, |g| (l.end - pos) + (g - l.start)),
+            _ => after_wrap(l).map_or(f64::INFINITY, |g| (l.end - pos) + (g - l.wrap_start())),
         },
         None => waiter.barrier().map_or(f64::INFINITY, |b| b - pos),
     };

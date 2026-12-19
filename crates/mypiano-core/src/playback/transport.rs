@@ -10,6 +10,9 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Play,
+    /// Play mit Vorzähler: ab dessen Beginn, bis zu seinem Ende stumm mit Klicks (siehe
+    /// [`CountIn`]). Nur aus der Pause.
+    PlayCounted(CountIn),
     /// Anhalten an dieser Song-Position: der Stelle, die die UI beim Klick gerade zeigt. Der
     /// Sequencer ist dem Gehörten um Latenz + Puffer voraus; ohne die Position spränge die Roll
     /// beim Anhalten nach vorn.
@@ -147,6 +150,10 @@ impl Transport {
     pub fn speed(&self) -> f64 {
         self.speed
     }
+    /// Loop-Umbrüche bisher (siehe [`Clock::loop_passes`]).
+    pub fn wraps(&self) -> u64 {
+        self.seq.wraps()
+    }
     #[cfg(test)]
     pub fn sequencer(&self) -> &Sequencer {
         &self.seq
@@ -171,7 +178,15 @@ impl Transport {
                 self.waiter.seek(self.seq.position());
                 self.restart_linear();
             }
-            Command::Play | Command::Pause(_) => {}
+            Command::PlayCounted(count_in) if !self.playing => {
+                self.seq.seek_counted(count_in, out);
+                self.playing = true;
+                self.holding = false;
+                // Der Warte-Modus beginnt erst nach dem Vorlauf.
+                self.waiter.seek(self.seq.wait_from());
+                self.restart_linear();
+            }
+            Command::Play | Command::PlayCounted(_) | Command::Pause(_) => {}
             Command::Seek(pos) => {
                 self.seq.seek(pos, out);
                 if !self.playing {
@@ -185,7 +200,7 @@ impl Transport {
             Command::SetLoop { span, shown } => {
                 self.seq.set_loop(span, shown, out);
                 // Kann umgebrochen haben; Angeschlagenes für den nächsten Haltepunkt verfällt.
-                self.waiter.seek(self.seq.position());
+                self.waiter.seek(self.seq.wait_from());
                 // Neuer Abschnitt: linear = Sequencer-Position, ungefaltet (liegt sie schon
                 // hinter B, faltet die Anzeige erst, wenn das Gehörte B erreicht), `floor` um
                 // dieselbe Differenz mit (er begrenzt nur die Extrapolation nach Play/Seek).
@@ -246,7 +261,7 @@ impl Transport {
         let step = self.speed / sample_rate;
         let waiting = self.waiter.is_active();
         if waiting && self.seq.wrap_if_due(out) {
-            self.waiter.seek(self.seq.position());
+            self.waiter.seek(self.seq.wait_from());
         }
         let pos = self.seq.unfolded_position();
         let looping = self.seq.engaged_loop();

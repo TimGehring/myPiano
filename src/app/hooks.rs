@@ -131,7 +131,8 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return true;
     }
     let Driver::Virtual(clock) = &s.driver else {
-        return notice_changed || devices_changed;
+        let passes_changed = s.poll_passes();
+        return notice_changed || devices_changed || passes_changed;
     };
     clock.set_time(t);
     if let Some(side) = &mut s.input.side {
@@ -139,9 +140,10 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let ended = s.scrub.get().is_none()
         && crate::timeline::stop_at_end(clock.as_ref(), s.timeline.duration_s);
+    let passes_changed = s.poll_passes();
     s.show_now();
     tx.instant();
-    ended || notice_changed || devices_changed
+    ended || notice_changed || devices_changed || passes_changed
 }
 
 /// `App::on_quit` (⌘Q, Dock, letztes Fenster zu, Abmelden): Einstellungen sofort schreiben.

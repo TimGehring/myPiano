@@ -1,5 +1,6 @@
 //! Zustand der App (`State`) und seine Teile: ein Untermodul pro Thema.
 
+mod aids;
 mod help;
 mod hooks;
 mod keyboard;
@@ -36,6 +37,7 @@ use crate::theory::chords::ChordTimeline;
 use crate::timeline::Timeline;
 use crate::{engine, hands, input, library, menu, practice, song, soundfonts, style};
 
+pub use aids::*;
 pub use help::*;
 pub(crate) use hooks::*;
 pub use keyboard::*;
@@ -202,6 +204,8 @@ pub struct State {
     /// Der MIDI-Ausgang, der zuletzt getrennt wurde (Chip rot, „Erneut verbinden“), bis eine
     /// neue Klangquelle gewählt wird.
     pub lost_output: Option<String>,
+    /// Übe-Hilfen: Vorzähler, Tempo steigern (Schritt 15).
+    pub aids: AidsState,
 }
 
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
@@ -314,6 +318,7 @@ impl State {
             shortcuts_open: false,
             welcome_requested: false,
             lost_output: None,
+            aids: AidsState::new(100.0),
         };
         s.clock_changed();
         s

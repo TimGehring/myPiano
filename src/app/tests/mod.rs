@@ -6,6 +6,7 @@ use crate::ui;
 
 use rune::{Env, Runtime};
 
+mod aids;
 mod basics;
 mod device_out;
 mod explain;
@@ -130,6 +131,12 @@ impl Clock for GainClock {
     fn note_input(&self, key: u8, velocity: u8, sound: bool) {
         self.notes.lock().unwrap().push((key, velocity, sound));
         self.inner.note_input(key, velocity, sound)
+    }
+    fn play_counted(&self, count_in: crate::playback::CountIn) {
+        self.inner.play_counted(count_in)
+    }
+    fn loop_passes(&self) -> u64 {
+        self.inner.loop_passes()
     }
     fn set_display_delay(&self, delay_s: f64) {
         *self.delay.lock().unwrap() = delay_s;

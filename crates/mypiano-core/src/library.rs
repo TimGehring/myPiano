@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::aids::{CountInSettings, RampSettings};
 use crate::hands::{Hand, HandMode};
 use crate::playback::LoopSpan;
 use crate::song::Voice;
@@ -83,6 +84,10 @@ pub struct SongSettings {
     /// Manueller Trennpunkt der Hände (MIDI-Nummer, ab der die rechte Hand spielt), sonst
     /// automatisch.
     pub hand_split: Option<u8>,
+    /// Vorzähler (Schritt 15; ältere Einträge: aus).
+    pub count_in: CountInSettings,
+    /// Tempo steigern (Schritt 15; ältere Einträge: Standard, aus).
+    pub tempo_ramp: RampSettings,
 }
 
 impl Default for SongSettings {
@@ -97,6 +102,8 @@ impl Default for SongSettings {
             midi_out: None,
             hand_mode: HandMode::Both,
             hand_split: None,
+            count_in: CountInSettings::default(),
+            tempo_ramp: RampSettings::default(),
         }
     }
 }
@@ -419,6 +426,17 @@ pub mod tests {
             midi_out: Some("MB PRO.DX".into()),
             hand_mode: HandMode::Right,
             hand_split: Some(62),
+            count_in: CountInSettings {
+                bars: 2,
+                each_pass: true,
+            },
+            tempo_ramp: RampSettings {
+                on: true,
+                start_pct: 50,
+                target_pct: 90,
+                step_pct: 3,
+                clean_only: true,
+            },
         }
     }
 

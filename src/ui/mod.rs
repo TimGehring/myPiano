@@ -26,6 +26,7 @@ use crate::{
 };
 
 // Bausteine der View nach Bereichen; `view` unten setzt sie zusammen.
+mod aids;
 pub mod hint;
 mod keyboard;
 mod menus;

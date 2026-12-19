@@ -19,6 +19,8 @@ pub struct HintState {
 pub enum InfoTopic {
     Practice,
     Split,
+    /// Übe-Hilfen (Vorzähler, Tempo steigern).
+    Aids,
 }
 
 /// Was der Keyboard-Chip in der Bedienleiste zeigt (Tabelle in Abschnitt 1). Ein Zustand zur

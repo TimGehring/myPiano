@@ -7,6 +7,7 @@ use super::transport::EVENT_BLOCK;
 use super::*;
 
 mod clocks;
+mod count_in;
 mod device;
 mod sequencer;
 mod transport;

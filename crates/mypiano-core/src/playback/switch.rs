@@ -91,6 +91,14 @@ impl Clock for SwitchClock {
     fn note_input(&self, key: u8, velocity: u8, sound: bool) {
         self.current().note_input(key, velocity, sound)
     }
+    fn play_counted(&self, count_in: CountIn) {
+        self.current().play_counted(count_in)
+    }
+    /// Zählt die aktuelle Uhr; nach einem Wechsel beginnt sie neu (die App übernimmt einen
+    /// kleineren Wert nur, siehe `State::poll_passes`).
+    fn loop_passes(&self) -> u64 {
+        self.current().loop_passes()
+    }
     fn set_display_delay(&self, delay_s: f64) {
         self.current().set_display_delay(delay_s)
     }

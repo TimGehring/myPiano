@@ -94,9 +94,40 @@ fn every_grayed_out_control_explains_itself() {
         }
         disabled.len()
     }
-    // Ohne Keyboard: Warte-Modus.
+    // Ohne Keyboard und ohne Loop: Warte-Modus und „Tempo steigern“.
     let mut rt = runtime();
-    assert_eq!(check(&mut rt, "ohne Keyboard"), 1);
+    assert_eq!(check(&mut rt, "ohne Keyboard"), 2);
+    assert!(element(&rt, "ramp").disabled);
+    // Tempo steigern an, ohne Keyboard, Start und Schritt am unteren Rand, Ziel 100 %: „nur
+    // wenn fehlerfrei“ und die Stepper-Grenzen.
+    change(&mut rt, |s| {
+        s.set_loop(LoopSpan::new(4.0, 8.0), true);
+        s.set_ramp(crate::aids::RampSettings {
+            on: true,
+            start_pct: 25,
+            step_pct: 1,
+            ..Default::default()
+        });
+    });
+    assert!(element(&rt, "ramp-clean").disabled);
+    assert!(element(&rt, "ramp-start-down").disabled);
+    assert!(element(&rt, "ramp-step-down").disabled);
+    assert!(
+        element(&rt, "ramp-target-up").disabled,
+        "Ziel 100 % ist die Grenze"
+    );
+    assert_eq!(check(&mut rt, "Tempo steigern ohne Keyboard"), 5);
+    change(&mut rt, |s| {
+        s.set_ramp(crate::aids::RampSettings {
+            on: true,
+            start_pct: 100,
+            target_pct: 100,
+            step_pct: 20,
+            ..Default::default()
+        });
+    });
+    assert!(element(&rt, "ramp-target-up").disabled);
+    check(&mut rt, "Tempo steigern am oberen Rand");
     // Ohne Song: Zurück, Play, Loop, Warte-Modus.
     let dir = TempDir::new("explain-start");
     let mut rt = runtime_with(&dir);

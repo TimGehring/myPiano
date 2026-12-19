@@ -309,7 +309,7 @@ fn own_notes_reach_the_clock_with_the_sound_switch() {
     let clock = gain_clock();
     let sound = Arc::new(AtomicBool::new(false));
     let feed = InputFeed::new(Arc::new(|| {}));
-    let mut side = InputSide::new(feed.clone(), sound.clone());
+    let mut side = InputSide::new(feed.clone(), sound.clone(), Default::default());
     let mut keyboard = input::FakeKeyboard::plug(&feed);
     keyboard.down(60);
     keyboard.send(&[0x90, 60, 0]); // Velocity 0 = Note Off

@@ -37,6 +37,8 @@ pub(crate) struct Persisted {
     keyboard: Option<String>,
     hand_mode: HandMode,
     hand_split: Option<u8>,
+    count_in: crate::playback::CountInSettings,
+    ramp: crate::aids::RampSettings,
 }
 
 impl Persisted {
@@ -58,6 +60,8 @@ impl Persisted {
             && self.keyboard == s.input.chosen
             && self.hand_mode == s.hand_mode
             && self.hand_split == s.hand_split()
+            && self.count_in == s.aids.count_in
+            && self.ramp == s.aids.ramp.settings
             && (s.clock.is_playing() || self.position_s == s.clock.position())
     }
 
@@ -78,6 +82,8 @@ impl Persisted {
         self.keyboard.clone_from(&s.input.chosen);
         self.hand_mode = s.hand_mode;
         self.hand_split = s.hand_split();
+        self.count_in = s.aids.count_in;
+        self.ramp = s.aids.ramp.settings;
         if !s.clock.is_playing() {
             self.position_s = s.clock.position();
         }
@@ -135,6 +141,8 @@ impl State {
             midi_out: self.fonts.song_out.clone(),
             hand_mode: self.hand_mode,
             hand_split: self.hand_split(),
+            count_in: self.aids.count_in,
+            tempo_ramp: self.aids.ramp.settings,
         }
     }
 
@@ -278,6 +286,9 @@ impl State {
         self.mix = library::restore_mix(&self.song.voices, &saved.voices);
         self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
+        // Übe-Hilfen; „Tempo steigern“ macht beim gespeicherten Tempo weiter.
+        self.aids.count_in = saved.count_in;
+        self.aids.ramp = crate::aids::TempoRamp::new(saved.tempo_ramp, self.speed_pct);
         let grid_end = self
             .bars
             .starts()
@@ -290,7 +301,7 @@ impl State {
             saved.position_s,
             self.song.duration_s,
         ));
-        self.clock.set_loop(self.active_loop());
+        self.clock.set_loop(self.clock_loop());
         if let Some(l) = self.active_loop()
             && self.clock.position() >= l.end
         {

@@ -14,15 +14,19 @@
 //! - Warte-Modus: Mit einem [`WaitPlan`] hält die Uhr vor jedem Haltepunkt, bis seine Tasten
 //!   angeschlagen sind (`practice::Waiter`). Der `Transport` hält sample-genau, die Anker tragen
 //!   die Grenze als `until` (siehe [[0012-midi-keyboard-und-warte-modus]]).
+//! - Vorzähler: [`CountIn`] ist ein Bereich vor der Startstelle (bzw. vor A), in dem die
+//!   Song-Noten stumm sind und es klickt (siehe [[0018-vorzaehler-und-tempo-steigern]]).
 
 mod anchored;
 mod clock;
+pub mod count_in;
 mod sequencer;
 mod switch;
 mod transport;
 
 pub use anchored::{VirtualClock, WallClock};
 pub use clock::{Clock, ClockAnchor, LoopSpan, hold_distance};
+pub use count_in::{Click, CountIn, CountInSettings};
 pub use sequencer::{MidiEvent, Sequencer};
 pub use switch::SwitchClock;
 pub use transport::{Command, Synth, Transport};

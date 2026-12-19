@@ -53,7 +53,8 @@ pub struct Frame {
     /// `None` = hat noch nie geleuchtet.
     pub key_voice: Vec<Option<usize>>,
     /// Ganze Sekunden der Position, für die Zeitanzeige.
-    pub whole_seconds: u32,
+    /// Abgerundet: im Vorzähler am Songanfang negativ (−2, −1, 0, 1, …).
+    pub whole_seconds: i32,
     /// Anteil am ganzen Song (0–1), für die Marke auf der Fortschrittsleiste.
     pub progress: f32,
     /// Akkord an der Position (Name aus der Zeitleiste, geklont ohne Allokation).
@@ -144,7 +145,7 @@ impl Timeline {
     /// Wie [`Self::frame`], aber ohne Allokation (für den 120-Hz-Thread).
     pub fn frame_into(&self, pos: f64, frame: &mut Frame) {
         frame.roll_offset = [0.0, (pos * f64::from(self.px_per_s)) as f32];
-        frame.whole_seconds = pos.max(0.0) as u32;
+        frame.whole_seconds = pos.floor().clamp(-3600.0, 1e6) as i32;
         frame.progress = if self.duration_s > 0.0 {
             (pos / self.duration_s).clamp(0.0, 1.0) as f32
         } else {
@@ -171,6 +172,16 @@ impl Timeline {
 /// `m:ss` für die Zeitanzeige.
 pub fn format_time(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Wie [`format_time`], negativ mit Minuszeichen (`−0:02`, Vorzähler am Songanfang).
+pub fn format_signed_time(seconds: i32) -> String {
+    let abs = format_time(seconds.unsigned_abs());
+    if seconds < 0 {
+        format!("−{abs}")
+    } else {
+        abs
+    }
 }
 
 /// Hält am Songende an. Gibt `true` zurück, wenn dabei angehalten wurde. Nicht, solange ein
@@ -309,6 +320,12 @@ pub mod tests {
         assert_eq!(format_time(0), "0:00");
         assert_eq!(format_time(75), "1:15");
         assert_eq!(timeline().frame(1.9).whole_seconds, 1);
+        // Vorzähler am Songanfang: abgerundet, mit Minus.
+        assert_eq!(timeline().frame(-0.3).whole_seconds, -1);
+        assert_eq!(format_signed_time(-2), "−0:02");
+        assert_eq!(format_signed_time(0), "0:00");
+        let f = timeline().frame(-1.5);
+        assert_eq!((f.progress, f.roll_offset), (0.0, [0.0, -150.0]));
     }
 
     #[test]

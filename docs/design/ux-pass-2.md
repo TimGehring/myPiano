@@ -32,6 +32,9 @@ Kontrast aller Chip-Texte ≥ 4,5:1 (Test). Wenn der Platz in der Leiste knapp i
 | „Erneut verbinden“ | Gerät noch nicht wieder da | Tooltip **„<Gerät>“ ist nicht angeschlossen** / Steck das Gerät wieder ein, dann geht es hier weiter. |
 | Zeile in „Zuletzt geöffnet“ (Startbildschirm) | Datei fehlt | Tooltip **Datei nicht gefunden** / Sie wurde verschoben oder gelöscht. … |
 | Abschnitt Üben / Trennpunkt | ohne Klavierstimme | nicht aus, sondern ausgeblendet (Spezifikation Abschnitt 2) |
+| Übe-Hilfen: Schalter „Tempo steigern“ (Schritt 15) | kein Loop (und noch aus) | Tooltip **Setze einen Loop mit A und B** / Tempo steigern macht jeden Loop-Durchlauf etwas schneller. Ohne Loop gibt es keine Durchläufe. Dazu Kontext-Satz „Tempo steigern wirkt erst mit einem Loop …“, wenn es an ist und der Loop fehlt. |
+| Übe-Hilfen: Start/Ziel/Schritt − / + | am Grenzwert (25–100 %, Schritt 1–20 %; Start ≤ Ziel) | Tooltip **Tiefster/Höchster Wert erreicht** / <Feld>: <Grenze> % ist die Grenze. |
+| Übe-Hilfen: „nur wenn fehlerfrei“ | kein Keyboard verbunden | Tooltip **Braucht ein MIDI-Keyboard** / Nur mit Keyboard weiß myPiano, ob ein Durchlauf fehlerfrei war. Ohne steigt das Tempo nach jedem Durchlauf. |
 | Menü Klangquelle: „Nur für diesen Song“ | kein Song / keine Klangquelle | Text „… (erst einen Song öffnen)“ bzw. „(keine Klangquelle)“ |
 | Menü Klangquelle: „Ordner im Finder zeigen“ | kein SoundFont-Ordner | „… (kein Ordner)“ |
 | Menü Klangquelle: gemerkter Ausgang | nicht angeschlossen | „<Port> (MIDI-Ausgang, nicht angeschlossen)“ |

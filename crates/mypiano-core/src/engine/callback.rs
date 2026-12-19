@@ -146,6 +146,7 @@ impl<S: Synth> Engine<S> {
             latency_s,
             callbacks: self.callbacks,
             floor,
+            wraps: self.transport.wraps(),
         });
     }
 }

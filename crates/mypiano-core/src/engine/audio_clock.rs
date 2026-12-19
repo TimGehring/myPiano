@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer};
 
-use crate::playback::{Clock, ClockAnchor, Command, LoopSpan};
+use crate::playback::{Clock, ClockAnchor, Command, CountIn, LoopSpan, count_in};
 use crate::practice::WaitPlan;
 
 use super::*;
@@ -28,6 +28,9 @@ pub(super) struct ClockSide {
     predicted: ClockAnchor,
     /// Eingestellter Loop (für die Vorhersage: greift er nach einem Befehl?).
     loop_span: Option<LoopSpan>,
+    /// Vorzähler des letzten `play_counted` und die Umbrüche bis dahin: Pause darin geht an
+    /// sein Ende. Nach einem Sprung oder Umbruch gilt er nicht mehr.
+    once: Option<(CountIn, u64)>,
 }
 
 impl ClockSide {
@@ -42,6 +45,17 @@ impl ClockSide {
             self.predicted = p.anchor;
         }
         self.predicted
+    }
+
+    /// Umbrüche, die der Audio-Thread bisher gezählt hat.
+    fn wraps(&mut self) -> u64 {
+        self.published.read().wraps
+    }
+
+    /// Der einmalige Vorzähler, wenn er noch gilt.
+    fn once(&mut self) -> Option<CountIn> {
+        let (c, wraps) = self.once?;
+        (self.wraps() == wraps).then_some(c)
     }
 
     fn position(&mut self, now: f64) -> f64 {
@@ -94,6 +108,7 @@ impl AudioClock {
                 sent: 0,
                 predicted: ClockAnchor::START,
                 loop_span: None,
+                once: None,
             }),
         }
     }
@@ -133,8 +148,11 @@ impl AudioClock {
         let seq = side.sent + 1;
         match side.commands.push((seq, command)) {
             Ok(()) => {
-                if let Command::SetLoop { span, .. } = command {
-                    side.loop_span = span;
+                match command {
+                    Command::SetLoop { span, .. } => side.loop_span = span,
+                    Command::PlayCounted(c) => side.once = Some((c, side.wraps())),
+                    Command::Seek(_) | Command::Pause(_) => side.once = None,
+                    _ => {}
                 }
                 side.sent += 1;
                 side.predicted = predicted.engage(side.loop_span);
@@ -166,9 +184,34 @@ impl Clock for AudioClock {
     fn play(&self) {
         self.send(|a, now| (Command::Play, a.play(now)));
     }
-    /// Friert an der sichtbaren Position ein und gibt sie dem Audio-Thread mit.
+    /// Friert an der sichtbaren Position ein und gibt sie dem Audio-Thread mit; im Vorzähler
+    /// an dessen Ende (siehe [`count_in::pause_target`]).
     fn pause(&self) {
-        self.send(|a, now| (Command::Pause(a.pos), a.pause(now)));
+        let once = self.side().once();
+        self.send(|a, now| {
+            let pos = count_in::pause_target(a.pos, once, a.looping);
+            (
+                Command::Pause(pos),
+                ClockAnchor {
+                    pos,
+                    ..a.pause(now)
+                },
+            )
+        });
+    }
+    fn play_counted(&self, count_in: CountIn) {
+        if self.is_playing() {
+            return;
+        }
+        self.send(|a, now| {
+            (
+                Command::PlayCounted(count_in),
+                a.play_counted(now, &count_in),
+            )
+        });
+    }
+    fn loop_passes(&self) -> u64 {
+        self.side().wraps()
     }
     fn seek(&self, pos_s: f64) {
         self.send(|a, now| (Command::Seek(pos_s), a.seek(now, pos_s)));

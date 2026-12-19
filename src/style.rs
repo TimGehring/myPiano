@@ -489,6 +489,16 @@ pub const VOICE_DOT: f32 = 10.0;
 pub const SEGMENT_H: f32 = 28.0;
 /// Buttons am Trennpunkt der Hände (Höhe, Mindestbreite).
 pub const HAND_BTN: f32 = 24.0;
+/// Schalter der Übe-Hilfen (Schritt 15): Pille mit Knopf, an = Akzent.
+pub const SWITCH_W: f32 = 28.0;
+pub const SWITCH_H: f32 = 16.0;
+pub const SWITCH_KNOB: f32 = 12.0;
+pub const SWITCH_ON: u32 = ACCENT;
+pub const SWITCH_OFF: u32 = CONTROL_BORDER;
+pub const SWITCH_KNOB_ON: u32 = BG;
+pub const SWITCH_KNOB_OFF: u32 = TEXT_2;
+/// Breite der Beschriftung links in den Zeilen der Übe-Hilfen.
+pub const AIDS_LABEL_W: f32 = 64.0;
 
 /// Startbildschirm (Liste „Zuletzt geöffnet“ im Roll-Bereich): Breite der Spalte, Zeilenhöhe
 /// wie die Stimmenzeilen plus Luft für zwei Zeilen Text.

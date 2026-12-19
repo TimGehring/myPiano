@@ -65,6 +65,8 @@ pub struct Published {
     /// Lineare Position des letzten Play/Seek. Davor hat der Ton nicht begonnen, also geht auch
     /// die extrapolierte Position nie darunter (siehe [`Published::position`]).
     pub floor: f64,
+    /// Loop-Umbrüche bisher (nach diesem Puffer), für `Clock::loop_passes`.
+    pub wraps: u64,
 }
 
 impl Published {
@@ -100,6 +102,7 @@ impl Default for Published {
             latency_s: 0.0,
             callbacks: 0,
             floor: 0.0,
+            wraps: 0,
         }
     }
 }

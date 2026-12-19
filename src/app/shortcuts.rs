@@ -14,6 +14,7 @@ pub enum Action {
     LoopEnd,
     LoopToggle,
     Wait,
+    CountIn,
     Open,
     Shortcuts,
 }
@@ -131,6 +132,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
         repeat: false,
     },
     Shortcut {
+        keys: &[Keys::Text("v")],
+        caps: &["V"],
+        what: "Vorzähler an / aus",
+        group: Group::Practice,
+        action: Action::CountIn,
+        capture: false,
+        repeat: false,
+    },
+    Shortcut {
         keys: &[Keys::Cmd("o")],
         caps: &["⌘ O"],
         what: "Song öffnen",
@@ -200,6 +210,7 @@ impl State {
             Action::LoopEnd => self.mark_loop_end(),
             Action::LoopToggle => self.toggle_loop(),
             Action::Wait => self.toggle_wait(),
+            Action::CountIn => self.toggle_count_in(),
             Action::Open => crate::ui::open_dialog(self, tx),
             Action::Shortcuts => self.toggle_shortcuts(),
         }
