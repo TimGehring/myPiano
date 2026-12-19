@@ -127,7 +127,7 @@ fn soundfont_choice_is_saved_globally_and_per_song() {
     open(&mut rt, &two);
     assert_eq!(rt.state.fonts.wanted(), Some("save-b.sf2"));
     rt.frame(1.1);
-    let saved = library::from_json(&saved_text(&dir)).unwrap();
+    let saved = library_file::from_json(&saved_text(&dir)).unwrap();
     assert_eq!(saved.globals.soundfont.as_deref(), Some("save-b.sf2"));
 
     let mut rt = restart(rt, &dir);

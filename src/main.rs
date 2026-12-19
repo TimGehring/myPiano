@@ -59,7 +59,7 @@ mod ui;
 
 use rune::AppSpec;
 
-use library::store::Store;
+use adapters::library_file::Store;
 
 pub use app::{
     DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, State,

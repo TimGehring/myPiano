@@ -96,7 +96,7 @@ impl FontState {
             import: None,
             notice: None,
             notice_until: None,
-            reveal: soundfonts::reveal,
+            reveal: soundfont_dir::reveal,
             global_out: None,
             song_out: None,
             latency_ms: Vec::new(),
@@ -179,7 +179,7 @@ impl FontState {
         self.files = self
             .dir
             .as_deref()
-            .map(soundfonts::list)
+            .map(soundfont_dir::list)
             .unwrap_or_default();
     }
 
@@ -332,7 +332,7 @@ impl State {
             self.start_audio_loading(self.wake.clone());
             return;
         }
-        match soundfonts::import(path, &dir) {
+        match soundfont_dir::import(path, &dir) {
             Ok(dest) => {
                 self.fonts.refresh();
                 if let Some(name) = dest.file_name() {

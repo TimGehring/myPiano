@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::library::store::Store;
+use crate::adapters::library_file::Store;
 
 /// Eigener, leerer Ordner unter dem System-temp für Tests; wird beim Fallenlassen gelöscht.
 pub struct TempDir(pub PathBuf);

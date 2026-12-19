@@ -1,0 +1,442 @@
+//! `library.json` als JSON (rune-json) und der Schlüssel eines Songs (SHA-256, rune-sha).
+
+use std::path::PathBuf;
+
+use rune_json::Value;
+
+use crate::library::*;
+use crate::playback::LoopSpan;
+use crate::song::mix::VoiceMix;
+
+/// Schlüssel eines Songs: SHA-256 des Dateiinhalts (hex, klein). Bleibt beim Umbenennen und
+/// Verschieben gleich.
+pub fn song_key(bytes: &[u8]) -> SongKey {
+    SongKey(rune_sha::hex_lower(&rune_sha::sha256(bytes)))
+}
+
+/// Warum eine Datei nicht gelesen wurde.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadError {
+    /// Kein JSON oder ohne Schema.
+    Corrupt(String),
+    /// Von einer neueren Version (Schema größer als [`SCHEMA`]).
+    TooNew(u64),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LoadError::Corrupt(why) => write!(f, "beschädigt ({why})"),
+            LoadError::TooNew(schema) => {
+                write!(f, "von einer neueren myPiano-Version (Schema {schema})")
+            }
+        }
+    }
+}
+
+fn obj_owned(fields: Vec<(String, Value)>) -> Value {
+    Value::Object(fields)
+}
+
+fn obj(fields: Vec<(&str, Value)>) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+/// Auf Millisekunden gerundet (lesbare Datei, keine 17 Nachkommastellen).
+fn seconds(x: f64) -> Value {
+    Value::Float((x * 1000.0).round() / 1000.0)
+}
+
+fn sidebar_json(choice: Option<SidebarChoice>) -> Value {
+    match choice {
+        None => Value::Null,
+        Some(c) => obj(vec![
+            ("open", Value::Bool(c.open)),
+            ("narrow", Value::Bool(c.narrow)),
+        ]),
+    }
+}
+
+fn entry_json(e: &SongEntry) -> Value {
+    let mut fields = vec![
+        ("key", Value::String(e.key.0.clone())),
+        ("path", Value::String(e.path.to_string_lossy().into_owned())),
+        ("title", Value::String(e.title.clone())),
+        ("duration_s", seconds(e.duration_s)),
+        ("last_opened", Value::Uint(e.last_opened)),
+        ("recent", Value::Bool(e.recent)),
+    ];
+    if let Some(s) = &e.settings {
+        fields.push(("speed_pct", Value::Float(f64::from(s.speed_pct))));
+        if let Some(span) = s.loop_span {
+            fields.push((
+                "loop",
+                obj(vec![
+                    ("start", seconds(span.start)),
+                    ("end", seconds(span.end)),
+                    ("on", Value::Bool(s.loop_on)),
+                ]),
+            ));
+        }
+        fields.push(("position_s", seconds(s.position_s)));
+        if let Some(name) = &s.soundfont {
+            fields.push(("soundfont", Value::String(name.clone())));
+        }
+        if let Some(name) = &s.midi_out {
+            fields.push(("midi_out", Value::String(name.clone())));
+        }
+        let voices = s
+            .voices
+            .iter()
+            .map(|(id, m)| {
+                obj(vec![
+                    ("track", Value::Uint(id.track as u64)),
+                    ("channel", Value::Uint(u64::from(id.channel))),
+                    ("visible", Value::Bool(m.visible)),
+                    ("audible", Value::Bool(m.audible)),
+                ])
+            })
+            .collect();
+        fields.push(("voices", Value::Array(voices)));
+    }
+    obj(fields)
+}
+
+/// Die Bibliothek als JSON (eingerückt, von Hand lesbar).
+pub fn to_json(lib: &Library) -> String {
+    let doc = obj(vec![
+        ("schema", Value::Uint(SCHEMA)),
+        (
+            "globals",
+            obj(vec![
+                ("note_names", Value::Bool(lib.globals.note_names)),
+                ("sidebar", sidebar_json(lib.globals.sidebar)),
+                ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
+                (
+                    "soundfont",
+                    lib.globals
+                        .soundfont
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "midi_out",
+                    lib.globals
+                        .midi_out
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "midi_latency_ms",
+                    obj_owned(
+                        lib.globals
+                            .midi_latency_ms
+                            .iter()
+                            .map(|(n, ms)| (n.clone(), Value::Float(*ms)))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "keyboard",
+                    lib.globals
+                        .keyboard
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
+            ]),
+        ),
+        (
+            "songs",
+            Value::Array(lib.songs.iter().map(entry_json).collect()),
+        ),
+    ]);
+    // Nur nicht endliche Zahlen scheitern; `seconds` und `speed_pct` sind immer endlich, weil
+    // sie aus Uhr und Regler kommen. Zur Sicherheit trotzdem ohne Panic.
+    doc.to_string_pretty()
+        .unwrap_or_else(|_| format!("{{\"schema\": {SCHEMA}, \"songs\": []}}"))
+}
+
+fn get_bool(v: &Value, key: &str, default: bool) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+/// Ein nicht leerer Dateiname ohne Pfadanteil (sonst `None`).
+fn get_name(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
+        .map(str::to_string)
+}
+
+/// Ein nicht leerer Gerätename (Portnamen dürfen alles enthalten, sie werden nie ein Pfad).
+fn get_text(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|n| !n.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Latenz-Ausgleich pro Gerät: Objekt Name → ms, unbrauchbare Werte fallen weg, geklemmt auf
+/// 0 … [`MAX_LATENCY_MS`].
+fn latencies_from(v: Option<&Value>) -> Vec<(String, f64)> {
+    let Some(Value::Object(fields)) = v else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .filter(|(n, _)| !n.trim().is_empty())
+        .filter_map(|(n, ms)| {
+            let ms = ms.as_f64().filter(|x| x.is_finite())?;
+            Some((n.clone(), ms.clamp(0.0, MAX_LATENCY_MS)))
+        })
+        .collect()
+}
+
+fn get_f64(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64).filter(|x| x.is_finite())
+}
+
+fn sidebar_from(v: Option<&Value>) -> Option<SidebarChoice> {
+    let v = v?;
+    Some(SidebarChoice {
+        open: v.get("open")?.as_bool()?,
+        narrow: v.get("narrow")?.as_bool()?,
+    })
+}
+
+fn voice_from(v: &Value) -> Option<(VoiceId, VoiceMix)> {
+    let track = usize::try_from(v.get("track")?.as_u64()?).ok()?;
+    let channel = u8::try_from(v.get("channel")?.as_u64()?).ok()?;
+    Some((
+        VoiceId { track, channel },
+        VoiceMix {
+            visible: get_bool(v, "visible", false),
+            audible: get_bool(v, "audible", true),
+        },
+    ))
+}
+
+fn settings_from(v: &Value) -> Option<SongSettings> {
+    // Ohne Stimmen und Tempo wurde nie etwas gespeichert.
+    if v.get("voices").is_none() && v.get("speed_pct").is_none() {
+        return None;
+    }
+    let d = SongSettings::default();
+    let lp = v.get("loop");
+    let loop_span = lp.and_then(|l| LoopSpan::new(get_f64(l, "start")?, get_f64(l, "end")?));
+    Some(SongSettings {
+        voices: v
+            .get("voices")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(voice_from).collect())
+            .unwrap_or_default(),
+        speed_pct: get_f64(v, "speed_pct").map_or(d.speed_pct, |x| x as f32),
+        loop_span,
+        loop_on: loop_span.is_some() && lp.is_some_and(|l| get_bool(l, "on", false)),
+        position_s: get_f64(v, "position_s").unwrap_or(0.0).max(0.0),
+        soundfont: get_name(v, "soundfont"),
+        midi_out: get_text(v, "midi_out"),
+    })
+}
+
+/// Ein Eintrag braucht Schlüssel und Pfad, alles andere hat einen Standard.
+fn entry_from(v: &Value) -> Option<SongEntry> {
+    let key = v.get("key")?.as_str()?.to_string();
+    let path = PathBuf::from(v.get("path")?.as_str()?);
+    let title = v.get("title").and_then(Value::as_str).map_or_else(
+        || {
+            path.file_stem()
+                .map_or_else(|| "Song".into(), |s| s.to_string_lossy().into_owned())
+        },
+        str::to_string,
+    );
+    Some(SongEntry {
+        key: SongKey(key),
+        title,
+        duration_s: get_f64(v, "duration_s").unwrap_or(0.0),
+        last_opened: v.get("last_opened").and_then(Value::as_u64).unwrap_or(0),
+        recent: get_bool(v, "recent", true),
+        settings: settings_from(v),
+        path,
+    })
+}
+
+/// Liest eine Bibliothek. Kaputt ist nur, was kein JSON-Objekt mit Schema ist; einzelne
+/// unbrauchbare Felder fallen auf ihren Standard, unbrauchbare Einträge (ohne Schlüssel oder
+/// Pfad) und doppelte Schlüssel fallen weg.
+pub fn from_json(text: &str) -> Result<Library, LoadError> {
+    let doc = rune_json::parse_owned(text).map_err(|e| LoadError::Corrupt(e.to_string()))?;
+    if doc.as_object().is_none() {
+        return Err(LoadError::Corrupt("kein Objekt".into()));
+    }
+    let schema = doc
+        .get("schema")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| LoadError::Corrupt("Schema fehlt".into()))?;
+    if schema > SCHEMA {
+        return Err(LoadError::TooNew(schema));
+    }
+    let globals = doc.get("globals");
+    let globals = Globals {
+        note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
+        sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
+        play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
+        soundfont: globals.and_then(|g| get_name(g, "soundfont")),
+        midi_out: globals.and_then(|g| get_text(g, "midi_out")),
+        midi_latency_ms: latencies_from(globals.and_then(|g| g.get("midi_latency_ms"))),
+        keyboard: globals.and_then(|g| get_text(g, "keyboard")),
+    };
+    let mut songs: Vec<SongEntry> = Vec::new();
+    for e in doc
+        .get("songs")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(entry_from)
+    {
+        if !songs.iter().any(|s| s.key == e.key) {
+            songs.push(e);
+        }
+    }
+    Ok(Library { globals, songs })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::tests::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_key_is_the_sha256_of_the_content() {
+        // Bekannter Testvektor (FIPS 180-2).
+        assert_eq!(
+            song_key(b"abc").as_str(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let bytes = std::fs::read(SONG).unwrap();
+        assert_eq!(song_key(&bytes), song_key(&bytes.clone()));
+        assert_ne!(song_key(&bytes), song_key(&bytes[1..]));
+    }
+
+    /// Alle Felder überstehen den Weg durch JSON.
+    #[test]
+    fn json_round_trip_keeps_every_field() {
+        let mut lib = Library {
+            globals: Globals {
+                note_names: false,
+                sidebar: Some(SidebarChoice {
+                    open: false,
+                    narrow: true,
+                }),
+                play_own_notes: true,
+                soundfont: Some("GeneralUser-GS.sf2".into()),
+                midi_out: Some("MB PRO.DX".into()),
+                midi_latency_ms: vec![("MB PRO.DX".into(), 12.5), ("Modul/2".into(), 0.0)],
+                keyboard: Some("Digital Piano".into()),
+            },
+            songs: Vec::new(),
+        };
+        lib.open(
+            &key("aa"),
+            Path::new("/Noten/Für Elise.mid"),
+            "Für Elise",
+            180.5,
+            1_797_600_000,
+        );
+        lib.update(&key("aa"), settings());
+        lib.open(
+            &key("bb"),
+            Path::new("/Noten/neu.mid"),
+            "neu",
+            3.0,
+            1_797_600_100,
+        );
+        lib.forget_recent(&key("bb"));
+        let text = to_json(&lib);
+        assert!(text.contains("\"schema\": 1"), "{text}");
+        assert_eq!(from_json(&text), Ok(lib));
+    }
+
+    #[test]
+    fn latency_compensation_is_clamped() {
+        let lib = from_json(
+            r#"{"schema": 1, "globals": {"midi_latency_ms": {"A": -3, "B": 9000, "C": 7}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lib.globals.midi_latency_ms,
+            [
+                ("A".into(), 0.0),
+                ("B".into(), MAX_LATENCY_MS),
+                ("C".into(), 7.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn broken_and_newer_files_are_errors() {
+        assert!(matches!(
+            from_json("{\"schema\": 1, "),
+            Err(LoadError::Corrupt(_))
+        ));
+        assert!(matches!(from_json(""), Err(LoadError::Corrupt(_))));
+        assert!(matches!(from_json("[1, 2]"), Err(LoadError::Corrupt(_))));
+        assert!(matches!(
+            from_json("{\"songs\": []}"),
+            Err(LoadError::Corrupt(_))
+        ));
+        assert_eq!(
+            from_json("{\"schema\": 7, \"songs\": []}"),
+            Err(LoadError::TooNew(7))
+        );
+        assert_eq!(from_json("{\"schema\": 1}"), Ok(Library::default()));
+    }
+
+    /// Einzelne unbrauchbare Felder verwerfen nicht die ganze Datei.
+    #[test]
+    fn bad_fields_fall_back_to_defaults() {
+        let text = r#"{
+          "schema": 1,
+          "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1,
+                       "soundfont": "../../etc/passwd", "midi_out": "  ", "keyboard": 3,
+                       "midi_latency_ms": { "A": "x", "": 4 } },
+          "songs": [
+            { "key": "aa", "path": "/x.mid", "speed_pct": "schnell", "position_s": -4,
+              "soundfont": 7,
+              "loop": { "start": 8, "end": 4, "on": true },
+              "voices": [ { "track": 1, "channel": 300 }, { "track": 2, "channel": 1 } ] },
+            { "path": "/ohne-schluessel.mid" },
+            { "key": "aa", "path": "/doppelt.mid" }
+          ]
+        }"#;
+        let lib = from_json(text).unwrap();
+        assert_eq!(lib.globals, Globals::default());
+        assert_eq!(lib.songs.len(), 1);
+        let e = &lib.songs[0];
+        assert_eq!(e.title, "x");
+        assert!(e.recent);
+        let s = e.settings.as_ref().unwrap();
+        assert_eq!(s.speed_pct, 100.0);
+        assert_eq!(s.position_s, 0.0);
+        assert_eq!(s.loop_span, None);
+        assert!(!s.loop_on);
+        assert_eq!(s.soundfont, None, "kein Name");
+        assert_eq!(s.midi_out, None);
+        assert_eq!(
+            s.voices,
+            vec![(
+                VoiceId {
+                    track: 2,
+                    channel: 1
+                },
+                VoiceMix::HEARD
+            )]
+        );
+    }
+}

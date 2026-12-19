@@ -69,7 +69,7 @@ pub(crate) fn load_audio(
         FontSource::Path(path) => soundfont_synth::load_soundfont(&path)?,
         FontSource::Import { src, dir } => {
             let mut font = soundfont_synth::load_soundfont(&src)?;
-            let dest = soundfonts::import(&src, &dir)?;
+            let dest = soundfont_dir::import(&src, &dir)?;
             font.name = dest
                 .file_name()
                 .map_or_else(|| font.name.clone(), |n| n.to_string_lossy().into_owned());

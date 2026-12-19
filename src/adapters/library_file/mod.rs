@@ -6,7 +6,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use super::{Library, from_json, to_json};
+use crate::library::Library;
+
+mod json;
+
+pub use json::{from_json, song_key, to_json};
 
 pub const FILE: &str = "library.json";
 /// Umgebungsvariable für einen anderen Ordner der Bibliothek (Prüfläufe).

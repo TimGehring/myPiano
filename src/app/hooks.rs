@@ -48,7 +48,7 @@ pub(crate) fn load_song(path: &str) -> song::Song {
 }
 
 /// Startzustand. Fenster: Bibliothek aus `store` (den Ort bestimmt nur `main`, siehe
-/// [`library::store::Store::default_location`]), dann der Song aus `--song` oder der
+/// [`library_file::Store::default_location`]), dann der Song aus `--song` oder der
 /// Startbildschirm (eine Datei per Finder kommt danach über `on_open_files`). Headless
 /// (Snapshots, Traces): nie Audio und nie eine Bibliothek (`store` wird ignoriert), ohne
 /// `--song` `test.mid`.

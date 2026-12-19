@@ -183,7 +183,7 @@ fn saving_waits_one_second_after_the_last_change() {
     assert_eq!(saved_text(&dir), second, "Wiedergabe schreibt nicht");
     change(&mut rt, |s| s.toggle_play());
     rt.frame(1.1);
-    let paused = library::from_json(&saved_text(&dir)).unwrap();
+    let paused = library_file::from_json(&saved_text(&dir)).unwrap();
     let position = paused.songs[0].settings.as_ref().unwrap().position_s;
     assert!(
         (position - rt.state.clock.position()).abs() < 1e-3,
@@ -219,7 +219,7 @@ fn the_start_screen_lists_recent_songs_and_opens_them() {
     let gone = dir.0.join("Weg.mid");
     let now = unix_now();
     let mut lib = Library::default();
-    let key = SongKey::of(&std::fs::read(&song).unwrap());
+    let key = library_file::song_key(&std::fs::read(&song).unwrap());
     lib.open(&key, &song, "Etüde", 24.0, now - 3 * 86_400);
     lib.open(&SongKey("weg".into()), &gone, "Weg", 2.0, now - 60);
     dir.store().save(&lib).unwrap();
@@ -314,7 +314,7 @@ fn the_recent_menu_opens_songs_and_clears_the_list() {
     assert!(rt.state.recent.is_empty());
     assert_eq!(rt.state.library.songs.len(), 2);
     rt.frame(1.1);
-    let saved = library::from_json(&saved_text(&dir)).unwrap();
+    let saved = library_file::from_json(&saved_text(&dir)).unwrap();
     assert!(saved.recent(10).is_empty());
     assert_eq!(saved.songs.len(), 2);
 }
@@ -333,7 +333,10 @@ fn a_broken_library_is_backed_up_with_a_notice() {
     open(&mut rt, Path::new(DEFAULT_SONG));
     rt.frame(1.1);
     assert_eq!(
-        library::from_json(&saved_text(&dir)).unwrap().songs.len(),
+        library_file::from_json(&saved_text(&dir))
+            .unwrap()
+            .songs
+            .len(),
         1
     );
 }

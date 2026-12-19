@@ -46,7 +46,12 @@ impl State {
     pub fn open_song(&mut self, path: &Path) {
         let loaded = std::fs::read(path)
             .map_err(song::LoadError::Io)
-            .and_then(|bytes| Ok((song::Song::from_bytes(&bytes)?, SongKey::of(&bytes))));
+            .and_then(|bytes| {
+                Ok((
+                    song::Song::from_bytes(&bytes)?,
+                    library_file::song_key(&bytes),
+                ))
+            });
         let (song, key) = match loaded {
             Ok(loaded) => loaded,
             Err(e) => {

@@ -19,13 +19,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
 
-use crate::adapters::{cpal_output, midir_in, midir_out, soundfont_synth};
+use crate::adapters::library_file::Store;
+use crate::adapters::{
+    cpal_output, library_file, midir_in, midir_out, soundfont_dir, soundfont_synth,
+};
 use crate::bars::Bars;
 use crate::display_clock::{
     DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline,
 };
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
-use crate::library::store::Store;
 use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::song::mix::{self, Preset, VoiceMix};
