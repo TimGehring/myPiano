@@ -2,6 +2,7 @@
 
 - [[architecture|Architektur]]
 - [[roadmap|Roadmap & Backlog]]
+- [[architecture-refactoring|Architektur-Refactoring (Schritt 12, Plan)]]
 - [[rune-notes|Rune-Notizen]]
 - Entscheidungen:
   - [[0001-midi-statt-audio]]
