@@ -234,6 +234,14 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 - **Flex:** Elemente schrumpfen ohne `.shrink()` nicht. `.shrink()` + `min_w(0)` an einem Chip mit Icon lässt ihn bis auf 0 zusammenfallen (Icon verschwand unter dem Nachbarn) – nur dort setzen, wo ein Text kürzen soll.
 - **`thread::park_timeout`** statt `sleep` im Display-Clock-Thread: Ein Anschlag (midir-Callback) weckt ihn per `unpark`, die Kontur erscheint ohne bis zu 1 Tick Verzögerung.
 - **midir 0.11 (CoreMIDI):** `MidiInput::connect` verbraucht den Client und gibt bei Fehler die Daten nicht zurück; pro Verbindung ein eigener `MidiInput`. `ignore(Ignore::All)` filtert SysEx/Clock/Active Sensing. Neue Geräte meldet CoreMIDI über die Run-Loop des Threads, der den ersten Client anlegt: den Scanner im Main-Thread erzeugen, danach in den Watcher-Thread schieben (`MidiInput` ist `Send`). Note On mit Velocity 0 = Note Off, Running Status kommt vor.
+- **CoreMIDI „MIDI support could not be initialized“ beim Start (2026-12-19):** `MidiInput::new` scheiterte in den Prüfläufen von Schritt 12 einmal in ~6 Starts (danach „MIDI aus“ bis zum Neustart). Nachgezählt wie beim leeren Fenster, je 20 Starts abwechselnd, Release + tooling, Test-Song mit SoundFont, ohne Keyboard, nur MB PRO.DX per USB, Inspect-`quit` nach 3 s:
+
+  | Stand | „MIDI aus“ |
+  |---|---|
+  | `fd1b857` (HEAD nach Phase A) | 0/20 |
+  | `fa09bbe` (vor Schritt 4) | 0/20 |
+
+  Nicht reproduziert, also kein Hinweis auf den Umbau; vermutlich ein seltener Zustand des MIDI-Servers (`MIDIClientCreate`). Seitdem versucht die App es erneut (`State::retry_watcher` aus `poll`, also im Main-Thread wie der erste Client: nach 0,5 s, 2 s, 5 s, dann alle 10 s), stderr: „MIDI aus: … (neuer Versuch in N s)“, bei Erfolg „MIDI: an (nach N gescheiterten Versuchen)“.
 
 ## SoundFont-Auswahl (Schritt 11a)
 - **Popup-Menü ohne Überschriften:** `PopupMenu` kennt nur Einträge und Trenner. Eine Abschnittsüberschrift („Klangquelle“) ist ein deaktivierter Eintrag (`PopupItem::new(id, titel).enabled(false)`).

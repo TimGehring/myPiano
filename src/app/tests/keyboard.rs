@@ -330,3 +330,46 @@ fn own_notes_reach_the_clock_with_the_sound_switch() {
         ]
     );
 }
+
+/// CoreMIDI lässt sich beim Start nicht initialisieren (kommt sporadisch vor): Der Watcher wird
+/// nach 0,5 s, 2 s, 5 s und dann alle 10 s erneut gestartet, bis es klappt, und danach nicht
+/// mehr. Fake: die ersten vier Versuche scheitern.
+#[test]
+fn watcher_start_is_retried_until_coremidi_works() {
+    use std::sync::atomic::AtomicUsize;
+    let mut rt = runtime();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    rt.state.input.starter = Box::new(move |_, _, _| {
+        if counter.fetch_add(1, Ordering::SeqCst) < 4 {
+            Err("CoreMIDI: MIDI support could not be initialized (Fake)".into())
+        } else {
+            Ok(())
+        }
+    });
+    rt.update(|s, _| s.start_watcher());
+    rt.frame(0.0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // In Schritten von 0,1 s: Zeitpunkt jedes weiteren Versuchs (relativ zum ersten `poll`).
+    let mut at = Vec::new();
+    let mut t = 0.0;
+    while t < 60.0 {
+        rt.frame(0.1);
+        t += 0.1;
+        let n = calls.load(Ordering::SeqCst);
+        if n > at.len() + 1 {
+            at.push((t * 10.0_f64).round() / 10.0);
+        }
+    }
+    // Ein Frame (0,1 s) Spielraum: Die Frame-Zeiten summieren sich nicht exakt.
+    let expected = [0.5, 2.5, 7.5, 17.5];
+    assert_eq!(at.len(), expected.len(), "Versuche bei {at:?}");
+    for (got, want) in at.iter().zip(expected) {
+        assert!(
+            (got - want).abs() <= 0.11,
+            "Versuche bei {at:?}, erwartet {expected:?}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+    assert_eq!(rt.state.input.watcher, WatcherState::Running);
+}

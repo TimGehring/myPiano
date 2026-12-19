@@ -5,6 +5,24 @@ use super::*;
 /// Hinweis, wenn das Keyboard im Warte-Modus abgezogen wurde.
 pub(crate) const DEVICE_LOST: &str = "MIDI-Keyboard getrennt – Wiedergabe angehalten";
 
+/// Startet den Watcher (im Fenster `midir_in::spawn_watcher`, in Tests ein Fake).
+pub(crate) type WatcherStarter =
+    Box<dyn FnMut(InputFeed, Arc<StatusSlot>, Waker) -> Result<(), String>>;
+
+/// Wie weit der Watcher ist.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum WatcherState {
+    /// Noch nicht gestartet (headless und in Tests bleibt es dabei).
+    Idle,
+    Running,
+    /// CoreMIDI ließ sich nicht starten. `due`: Zeit (`poll`) des nächsten Versuchs, gesetzt
+    /// beim ersten `poll` nach dem Fehlschlag.
+    Failed {
+        failures: usize,
+        due: Option<f64>,
+    },
+}
+
 /// MIDI-Keyboard: Geräte, Warte-Modus, eigene Töne (siehe `input`, `practice`).
 pub struct InputState {
     /// Geräte, wie der Watcher sie zuletzt gemeldet hat.
@@ -27,6 +45,8 @@ pub struct InputState {
     pub(crate) display_thread: Arc<OnceLock<Thread>>,
     /// Gewähltes Keyboard (gespeichert), auch wenn es gerade fehlt.
     pub chosen: Option<String>,
+    pub(crate) starter: WatcherStarter,
+    pub(crate) watcher: WatcherState,
 }
 
 impl InputState {
@@ -50,6 +70,8 @@ impl InputState {
             notice: None,
             display_thread,
             chosen: None,
+            starter: Box::new(midir_in::spawn_watcher),
+            watcher: WatcherState::Idle,
         }
     }
 
@@ -91,6 +113,58 @@ impl State {
     pub fn set_play_own(&mut self, on: bool) {
         self.input.play_own = on;
         self.input.sound.store(on, Ordering::Relaxed);
+    }
+
+    /// Startet den Watcher. Nur im Main-Thread (`setup`, `poll`): Der erste CoreMIDI-Client
+    /// meldet neue Geräte über die Run-Loop des Threads, der ihn anlegt. Scheitert der Start,
+    /// versucht es [`Self::retry_watcher`] nach [`input::retry_delay_s`] erneut.
+    pub(crate) fn start_watcher(&mut self) {
+        let failures = match self.input.watcher {
+            WatcherState::Running => return,
+            WatcherState::Idle => 0,
+            WatcherState::Failed { failures, .. } => failures,
+        };
+        let changed: Waker = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
+        let started =
+            (self.input.starter)(self.input.feed.clone(), self.input.slot.clone(), changed);
+        self.input.watcher = match started {
+            Ok(()) => {
+                if failures > 0 {
+                    eprintln!("MIDI: an (nach {failures} gescheiterten Versuchen)");
+                }
+                WatcherState::Running
+            }
+            Err(e) => {
+                let failures = failures + 1;
+                eprintln!(
+                    "MIDI aus: {e} (neuer Versuch in {} s)",
+                    input::retry_delay_s(failures)
+                );
+                WatcherState::Failed {
+                    failures,
+                    due: None,
+                }
+            }
+        };
+    }
+
+    /// Aus `poll`: Nach einem gescheiterten Start zur Zeit `due` erneut versuchen und bis
+    /// dahin per `wake_after` wiederkommen.
+    pub(crate) fn retry_watcher(&mut self, t: f64, tx: &mut Tx) {
+        let WatcherState::Failed { failures, due } = &mut self.input.watcher else {
+            return;
+        };
+        let at = *due.get_or_insert(t + input::retry_delay_s(*failures));
+        if t >= at {
+            self.start_watcher();
+            if let WatcherState::Failed { failures, due } = &mut self.input.watcher {
+                let at = t + input::retry_delay_s(*failures);
+                *due = Some(at);
+                tx.wake_after(Duration::from_secs_f64(at - t));
+            }
+        } else {
+            tx.wake_after(Duration::from_secs_f64(at - t));
+        }
     }
 
     /// Gerät aus dem Popup-Menü (Name).

@@ -22,6 +22,19 @@ use rtrb::{Consumer, Producer, RingBuffer};
 /// (geweckt) und alle 8 ms; 1024 reichen für jede Hand.
 const FEED_CAPACITY: usize = 1024;
 
+/// Scheitert der Start von CoreMIDI (`MIDIClientCreate`, kommt sporadisch beim App-Start vor),
+/// wird er nach diesen Wartezeiten erneut versucht, danach alle [`RETRY_EVERY_S`].
+pub const RETRY_DELAYS_S: [f64; 3] = [0.5, 2.0, 5.0];
+pub const RETRY_EVERY_S: f64 = 10.0;
+
+/// Wartezeit vor dem nächsten Startversuch nach `failures` gescheiterten (ab 1).
+pub fn retry_delay_s(failures: usize) -> f64 {
+    RETRY_DELAYS_S
+        .get(failures.saturating_sub(1))
+        .copied()
+        .unwrap_or(RETRY_EVERY_S)
+}
+
 /// Ein Ton vom Keyboard: `velocity` 0 = losgelassen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoteMsg {
@@ -393,6 +406,12 @@ impl StatusSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_delays_grow_then_stay_at_ten_seconds() {
+        let delays: Vec<f64> = (1..=6).map(retry_delay_s).collect();
+        assert_eq!(delays, [0.5, 2.0, 5.0, 10.0, 10.0, 10.0]);
+    }
 
     fn parsed(bytes: &[u8]) -> Vec<(u8, u8)> {
         let mut v = Vec::new();

@@ -105,13 +105,9 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
         );
         let _ = s.input.display_thread.set(spawned.thread());
         *display = Some(spawned);
-        // MIDI-Keyboard: im Main-Thread starten (CoreMIDI meldet neue Geräte über die
-        // Run-Loop des Threads, der den ersten Client anlegt).
-        if let Err(e) =
-            midir_in::spawn_watcher(s.input.feed.clone(), s.input.slot.clone(), wake.clone())
-        {
-            eprintln!("MIDI aus: {e}");
-        }
+        // MIDI-Keyboard: im Main-Thread starten (siehe `start_watcher`), mit dem Waker.
+        s.wake = Some(wake.clone());
+        s.start_watcher();
     }
     s.wake = Some(wake.clone());
     s.start_audio_loading(Some(wake));
@@ -123,6 +119,7 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
 /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let notice_changed = s.persist(t, tx) | s.expire_font_notice(t, tx);
+    s.retry_watcher(t, tx);
     let devices_changed = s.poll_devices();
     if s.poll_audio_loading() {
         return true;
