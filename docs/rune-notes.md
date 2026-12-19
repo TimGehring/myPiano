@@ -245,6 +245,7 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 ## Externes MIDI-Gerät (Schritt 11b)
 - **Popup-Menü mit Untermenü:** `PopupMenu::submenu(titel, PopupMenu)` (auch `submenu_enabled`). Ids müssen über Menü **und** Untermenüs eindeutig sein; die Wahl aus dem Untermenü kommt im selben Callback an wie die anderen. Einen Schieberegler kann ein natives Menü nicht enthalten. Test: `menu.entries()` liefert `PopupEntry::Submenu { title, menu, enabled }`, `menu.find(id)` sucht nur oben (im Untermenü über dessen `PopupMenu::find`).
 - **midir-Ausgang:** `MidiOutput::new`, `ports()`, `port_name`, `connect(&port, name)` → `MidiOutputConnection::send(&[u8])`. Der Scan-Client für Hot-Plug der Ausgänge wird wie beim Eingang im Main-Thread angelegt und in den Watcher geschoben.
+- **Latenz-Ausgleich, Erfahrungswert:** MB PRO.DX (USB, CoreMIDI) mit 44,1 kHz-Stream: 10–20 ms nach Gehör nicht unterscheidbar, 15 ms vorgeschlagen (Sync-Test, ↑/↓). Die Auflösung nach Gehör liegt also bei ~10 ms; feinere Schritte als 1 ms bringen nichts.
 - **rtrb:** `Consumer::peek()` sieht das nächste Element an, ohne es zu nehmen (Sende-Thread: erst senden, wenn seine Zeit gekommen ist).
 
 ## Offen / zu erforschen

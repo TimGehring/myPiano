@@ -48,3 +48,5 @@ Bisher klang myPiano nur über eine SoundFont (`rustysynth` im Audio-Thread), un
 ## Prüfung
 - Tests mit Fake-Ausgang (`midi_out::FakePort`, Fake-Uhr): Zeitstempel = Zeit des Samples, Sende-Thread wartet darauf, eigene Töne sofort, All Notes Off bei Pause und Ende, Kanal-Neuzuordnung, Chase, CC7-Modus, Rückfall, Wahl pro Song, Keyboard-Erkennung.
 - Echtes Gerät (2026-12-19, `real_midi_output_plays_clicks`, Sicherheitsfilter): Ausgang „MB PRO.DX“ geöffnet, vier Klicks gesendet, All Notes Off beim Ende. Am Eingang „MB PRO.DX“ kam dabei **kein Echo** (0 Note On). Hörbar: von Hand bestätigen.
+- Hörtest am Gerät (2026-12-19, von Hand): Sync-Test ok; zwischen **10 und 20 ms Latenz-Ausgleich kein hörbarer Unterschied** → **15 ms als Standardwert für MB PRO.DX** vorgeschlagen (Mitte des Bereichs; nicht im Code voreingestellt, im Menü bzw. Sync-Test setzen). Bohemian Rhapsody über das Modul läuft sehr gut, Klang hörbar besser als GeneralUser. Pause, Sprung, Loop und Stumm ok.
+- Offen: Test mit E-Piano als Keyboard (wie bei Schritt 10).
