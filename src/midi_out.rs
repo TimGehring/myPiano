@@ -13,7 +13,7 @@
 //!   an dem sein Sample aus dem (stillen) Audiogerät käme. Der Sende-Thread schickt es genau
 //!   dann; die Latenz des Geräts gleicht die Anzeige aus (`AudioClock::set_display_delay`).
 //! - Rein und ohne Gerät testbar: [`device_song`], [`OutSink`], [`safe`]. Der Sende-Thread
-//!   arbeitet gegen das Trait [`Port`]; in Tests ein [`FakePort`].
+//!   arbeitet gegen das Trait [`MidiPort`]; in Tests ein [`FakePort`].
 
 use std::sync::Arc;
 #[cfg(test)]

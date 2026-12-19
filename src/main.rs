@@ -86,7 +86,7 @@ fn main() {
         .into_iter()
         .fold(rune::App::new(spec), rune::App::menu_item)
         // Bedienleiste als Titelleiste: Inhalt bis ganz oben, Ampel in der Leiste zentriert,
-        // Fenster ziehen über `.window_drag()` (siehe `ui::toolbar`).
+        // Fenster ziehen über `.window_drag()` (siehe `ui::toolbar::toolbar`).
         .titlebar(rune::Titlebar::new(style::TOOLBAR_H))
         .on_key_capture(on_key_capture)
         .on_open_files(on_open_files)

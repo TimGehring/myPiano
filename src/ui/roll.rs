@@ -1,0 +1,232 @@
+//! Hauptbereich: Notenrolle, Streifen, Sync-Anzeige, Hinweise.
+
+use super::*;
+
+// ─────────── Hauptbereich ───────────
+
+pub(super) fn stage(s: &State, m: &Metrics) -> El {
+    col()
+        .key("stage")
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(st::MAIN_PADDING)
+        .gap(st::MAIN_GAP)
+        .items_center()
+        .child(if s.start_screen {
+            start_screen(s, m)
+        } else {
+            note_roll(s, m)
+        })
+        .child(chord_bar(s, m))
+        .child(keyboard(s, m))
+}
+
+/// Diagonale Streifen `/` als Polygone in einem `width × height`-Rechteck: Bänder
+/// `c ≤ x + y ≤ c + STRIPE_WIDTH` mit `c` im Abstand `STRIPE_PERIOD`, auf das Rechteck
+/// zugeschnitten (Sutherland–Hodgman gegen zwei Halbebenen).
+pub fn stripe_bands(width: f32, height: f32) -> Vec<Vec<[f32; 2]>> {
+    let rect = vec![[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
+    let mut bands = Vec::new();
+    let mut c = -st::STRIPE_WIDTH;
+    while c < width + height {
+        let lower = clip_half_plane(&rect, |p| p[0] + p[1] - c);
+        let band = clip_half_plane(&lower, |p| c + st::STRIPE_WIDTH - p[0] - p[1]);
+        if band.len() >= 3 {
+            bands.push(band);
+        }
+        c += st::STRIPE_PERIOD;
+    }
+    bands
+}
+
+/// Teil des konvexen Polygons mit `side(p) ≥ 0` (`side` ist affin).
+pub(super) fn clip_half_plane(poly: &[[f32; 2]], side: impl Fn([f32; 2]) -> f32) -> Vec<[f32; 2]> {
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        let (sa, sb) = (side(a), side(b));
+        if sa >= 0.0 {
+            out.push(a);
+        }
+        if (sa >= 0.0) != (sb >= 0.0) {
+            let t = sa / (sa - sb);
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
+    out
+}
+
+/// Streifen-Ebene für einen Balken (oder Farbpunkt) ab Stimme 17.
+pub(super) fn stripes(width: f32, height: f32) -> El {
+    let color = rgba(st::BLACK, st::STRIPE_ALPHA);
+    let shape = stripe_bands(width, height)
+        .into_iter()
+        .fold(Shape::new(), |shape, band| shape.fill(band, color));
+    canvas(shape).size(width, height)
+}
+
+/// Viewport (geclippt) mit einer Ebene, die alle Noten in Song-Koordinaten enthält:
+/// Unterkante der Ebene = Song-Anfang, eine Note bei `start` liegt `start × px_pro_s` darüber.
+/// `live_offset = [0, pos × px_pro_s]` schiebt die Ebene nach unten, sodass Noten bei `pos`
+/// die Unterkante des Viewports (die Klaviatur) erreichen. Darunter feste Führungslinien an
+/// jeder weißen Taste (an C kräftiger).
+pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
+    let keys = &m.keys;
+    let roll_h = m.roll_h;
+    let pps = s.timeline.px_per_s;
+    let mut roll = el()
+        .key("roll")
+        .size(keys.width(), roll_h)
+        .fill(rgb(st::SURFACE))
+        .radius(st::RADIUS_CONTROL)
+        .clip_soft(0.0);
+    for midi in keys.range.iter().filter(|&m| !is_black(m)).skip(1) {
+        let alpha = if midi % 12 == 0 {
+            st::GUIDE_C_ALPHA
+        } else {
+            st::GUIDE_ALPHA
+        };
+        roll = roll.child(
+            el().size(1.0, roll_h)
+                .absolute(keys.key_x(midi), 0.0)
+                .fill(rgba(st::WHITE, alpha)),
+        );
+    }
+    let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
+    let mut layer = el()
+        .key("roll-layer")
+        .size(keys.width(), layer_h)
+        .absolute(0.0, roll_h - layer_h)
+        .live_offset(&s.live.roll_offset);
+    let inset = (keys.black_w * 0.08).clamp(1.0, 3.0);
+    // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
+    for note in s.notes.iter().filter(|n| keys.range.contains(n.midi)) {
+        let height = (note.duration * pps).max(4.0);
+        let width = keys.key_w(note.midi) - inset * 2.0;
+        let top = layer_h - note.start * pps - height;
+        let fill = st::bar_rgb(note.voice, is_black(note.midi));
+        let mut bar = el()
+            .size(width, height)
+            .absolute(keys.key_x(note.midi) + inset, top)
+            .radius(st::RADIUS_BAR.min(width * 0.5).min(height * 0.5))
+            .fill(rgb(fill));
+        if st::is_striped(note.voice) {
+            bar = bar.child(stripes(width, height).absolute(0.0, 0.0));
+        }
+        if s.show_note_names && st::note_name_fits(width, height) {
+            bar = bar.justify_center().items_end().pb(4.0).child(
+                text(note_name(note.midi))
+                    .font(st::NOTE_NAME)
+                    .color(rgb(st::note_label_rgb(fill))),
+            );
+        }
+        layer = layer.child(bar);
+    }
+    let roll = roll.child(layer).child(notices(s));
+    if s.sync_test {
+        roll.child(sync_latency(s, keys.width(), roll_h))
+    } else {
+        roll
+    }
+}
+
+/// Sync-Test: Latenz-Ausgleich groß über der Roll, mit Tastenhinweis.
+pub(super) fn sync_latency(s: &State, width: f32, roll_h: f32) -> El {
+    let (value, hint) = match s.playing_latency() {
+        Some(ms) => (format!("{ms:.0} ms"), "↑ / ↓  ±1 ms   ·   Shift  ±10 ms"),
+        None => (
+            "–".to_owned(),
+            "nur mit MIDI-Ausgang als Klangquelle (Menü am Gerät)",
+        ),
+    };
+    let panel = col()
+        .key("sync-latency")
+        .items_center()
+        .gap(2.0)
+        .px(24.0)
+        .py(14.0)
+        .radius(st::RADIUS_SEGMENT)
+        .fill(rgba(st::BLACK, 0.55))
+        .child(
+            text("Latenz-Ausgleich")
+                .font(st::BODY_MEDIUM)
+                .color(rgb(st::TEXT_2)),
+        )
+        .child(
+            text(value)
+                .key("sync-latency-value")
+                .font(st::CHORD)
+                .color(rgb(st::TEXT)),
+        )
+        .child(text(hint).font(st::SMALL).color(rgb(st::TEXT_3)));
+    row()
+        .size(width, roll_h * 0.4)
+        .absolute(0.0, roll_h * 0.15)
+        .justify_center()
+        .items_center()
+        .child(panel)
+}
+
+/// Hinweise oben links über Roll bzw. Startbildschirm (gedämpftes Bernstein).
+pub(super) fn notices(s: &State) -> El {
+    let notices = [
+        ("song-notice", s.song_notice.as_deref()),
+        ("library-notice", s.library_notice.as_deref()),
+        ("audio-notice", s.audio_notice.as_deref()),
+        ("input-notice", s.input.notice.as_deref()),
+        ("output-notice", s.output_notice.as_deref()),
+        ("font-notice", s.fonts.notice.as_deref()),
+    ];
+    let mut stack = col().absolute(12.0, 10.0).gap(6.0);
+    for (key, notice) in notices {
+        if let Some(notice) = notice {
+            stack = stack.child(
+                el().key(key)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(st::RADIUS_SEGMENT)
+                    .fill(rgb(st::NOTICE_BG))
+                    .child(
+                        text(notice)
+                            .font(st::BODY_MEDIUM)
+                            .color(rgb(st::NOTICE_TEXT)),
+                    ),
+            );
+        }
+    }
+    stack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(poly: &[[f32; 2]]) -> f32 {
+        let n = poly.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f32>()
+            .abs()
+            / 2.0
+    }
+
+    /// Streifen bleiben im Balken und decken etwa Breite/Periode der Fläche.
+    #[test]
+    fn stripes_stay_inside_the_bar() {
+        for (w, h) in [(20.0, 100.0), (12.0, 6.0), (40.0, 300.0), (10.0, 10.0)] {
+            let bands = stripe_bands(w, h);
+            assert!(!bands.is_empty(), "{w}×{h}");
+            for p in bands.iter().flatten() {
+                assert!(p[0] >= -1e-3 && p[0] <= w + 1e-3, "{p:?}");
+                assert!(p[1] >= -1e-3 && p[1] <= h + 1e-3, "{p:?}");
+            }
+            let covered: f32 = bands.iter().map(|b| area(b)).sum();
+            let share = covered / (w * h);
+            let expected = st::STRIPE_WIDTH / st::STRIPE_PERIOD;
+            assert!((share - expected).abs() < 0.12, "{w}×{h}: {share}");
+        }
+    }
+}
