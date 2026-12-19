@@ -1,6 +1,6 @@
 # 0016 – Hände trennen: Hände als Stimmen, Trennung im Kern
 
-**Datum:** 2026-12-19 · **Status:** angenommen (Schritt 13)
+**Datum:** 2026-12-19 · **Status:** angenommen (Schritt 13), getestet 2026-12-19
 
 ## Kontext
 Eine Klavierstimme enthält meist beide Hände. Zum Üben will man eine Hand allein spielen, während die App die andere mitspielt, und der Warte-Modus soll nur auf die geübte Hand warten. Dazu muss jede Note einer Hand gehören. Manche Dateien liefern das schon (zwei Spuren „Right Hand“/„Left Hand“), die meisten nicht (beide Testdateien haben genau eine Klavierstimme). Nach [[0015-ports-und-adapters]] gehört die Logik ins Core-Crate, die App zeigt nur an.
@@ -26,3 +26,6 @@ Eine Klavierstimme enthält meist beide Hände. Zum Üben will man eine Hand all
 - Songs mit genau einer Klavierstimme haben zwei Stimmen mehr in der Liste; Indizes späterer Stimmen verschieben sich (gespeichert wird per `VoiceId`, nicht per Index).
 - Songs ohne erkannte Hände (kein Klavier, mehrere Klaviere ohne Hand-Namen) zeigen keinen Übemodus.
 - Pedal (CC64) wird für die Trennung nicht ausgewertet, nur Notenlängen.
+
+## Prüfung mit echtem Keyboard (erledigt 2026-12-19)
+Mit der installierten App und echtem MIDI-Keyboard getestet: Übemodus „Rechte Hand“ mit Warte-Modus funktioniert gut, die automatische Trennung beim Piano-Solo passt. Die Bibliothek war nach dem Update intakt (zuletzt geöffnet, Song-Einstellungen inkl. MB PRO.DX/15 ms).
