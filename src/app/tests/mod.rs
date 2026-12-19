@@ -184,7 +184,7 @@ fn marker_x(rt: &Runtime<State>) -> f32 {
     rt.state.live.progress_offset.get()[0]
 }
 
-use library::store::TempDir;
+use crate::test_support::{TempDir, write_test_sf2};
 
 /// Wie `initial_state` im Fenster, aber mit Bibliothek im temp-Verzeichnis und virtueller
 /// Uhr (nie die echte `library.json`).
@@ -352,7 +352,7 @@ fn font_dir(dir: &TempDir, fonts: &[(&str, &[(u16, u16)])]) -> PathBuf {
     let fonts_dir = dir.0.join("soundfonts");
     std::fs::create_dir_all(&fonts_dir).unwrap();
     for (name, presets) in fonts {
-        soundfonts::write_test_sf2(&fonts_dir.join(name), presets);
+        write_test_sf2(&fonts_dir.join(name), presets);
     }
     fonts_dir
 }

@@ -11,7 +11,6 @@ pub mod mix;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::Path;
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
@@ -186,7 +185,10 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 impl Song {
-    pub fn load(path: impl AsRef<Path>) -> Result<Song, LoadError> {
+    /// Liest eine MIDI-Datei. Nur für Tests: Die App liest die Datei selbst (Hash für die
+    /// Bibliothek) und ruft [`Song::from_bytes`].
+    #[cfg(test)]
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Song, LoadError> {
         let bytes = std::fs::read(path).map_err(LoadError::Io)?;
         Song::from_bytes(&bytes)
     }

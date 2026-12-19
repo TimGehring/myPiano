@@ -2,14 +2,6 @@
 
 use super::*;
 
-/// Die Seitenleiste per Button auf- oder zugeklappt, bei schmalem oder breitem Fenster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SidebarChoice {
-    pub open: bool,
-    /// Fenster beim Klick schmal (< [`style::NARROW_W`]).
-    pub narrow: bool,
-}
-
 /// Ist die Seitenleiste bei dieser Fensterbreite offen? Ohne Wahl: offen ab
 /// [`style::NARROW_W`], darunter eingeklappt. Eine Wahl per Button gilt, solange das Fenster
 /// auf derselben Seite der Schwelle bleibt; zieht man es darüber, gilt wieder die Automatik

@@ -147,7 +147,7 @@ fn dropping_a_soundfont_adds_and_selects_it() {
     font_dir(&dir, &[("drop-a.sf2", PIANO_GM)]);
     let elsewhere = TempDir::new("fonts-drop-src");
     let src = elsewhere.0.join("Neu.sf2");
-    soundfonts::write_test_sf2(&src, STRINGS_ONLY);
+    write_test_sf2(&src, STRINGS_ONLY);
     let original = std::fs::read(&src).unwrap();
     let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
     let mut rt = runtime_with(&dir);
@@ -170,7 +170,7 @@ fn adding_in_the_window_loads_first_and_keeps_broken_files_out() {
     font_dir(&dir, &[("add-a.sf2", PIANO_GM)]);
     let elsewhere = TempDir::new("fonts-add-src");
     let good = elsewhere.0.join("add-neu.sf2");
-    soundfonts::write_test_sf2(&good, PIANO_GM);
+    write_test_sf2(&good, PIANO_GM);
     let broken = elsewhere.0.join("add-kaputt.sf2");
     std::fs::write(&broken, b"RIFF kaputt").unwrap();
     let song = copy_song(&dir, DEFAULT_SONG, "song.mid");

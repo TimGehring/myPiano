@@ -25,7 +25,7 @@ use crate::display_clock::{
 };
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
 use crate::library::store::Store;
-use crate::library::{Debounce, Globals, Library, SongKey, SongSettings};
+use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
@@ -39,7 +39,8 @@ pub(crate) use open_song::*;
 pub use persist::*;
 pub use sound::*;
 pub use transport::*;
-pub use voices::*;
+#[cfg(test)]
+use voices::sidebar_open;
 
 const PX_PER_SECOND: f32 = 110.0;
 
@@ -91,7 +92,7 @@ pub struct State {
     driver: Driver,
     pub live: LiveTargets,
     pub show_note_names: bool,
-    /// Seitenleiste per Button auf- oder zugeklappt (siehe [`sidebar_open`]). Die View vergisst
+    /// Seitenleiste per Button auf- oder zugeklappt (siehe [`voices::sidebar_open`]). Die View vergisst
     /// die Wahl, sobald das Fenster die Schwelle überquert ([`State::sidebar_open_at`]), daher
     /// `Cell`.
     pub sidebar_choice: Cell<Option<SidebarChoice>>,

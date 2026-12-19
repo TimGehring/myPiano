@@ -42,12 +42,11 @@ impl Store {
     }
 
     /// `$MYPIANO_LIBRARY_DIR`, wenn gesetzt (Prüfläufe im Fenster und im Bundle, nie gegen
-    /// die echte Bibliothek), sonst `~/Library/Application Support/myPiano/`. In Testbuilds
-    /// nie (Tests nehmen ein eigenes [`TempDir`]), sonst `None` ohne `HOME`.
+    /// die echte Bibliothek), sonst `~/Library/Application Support/myPiano/`, `None` ohne
+    /// `HOME`. **Nur `main` ruft das auf** und reicht den Store hinein; Tests bauen immer einen
+    /// eigenen (`test_support::TempDir`). Das prüft der Test
+    /// `library_location_is_only_decided_in_main`.
     pub fn default_location() -> Option<Store> {
-        if cfg!(test) {
-            return None;
-        }
         Store::location_from(std::env::var_os(LIBRARY_DIR_ENV), std::env::var_os("HOME"))
     }
 
@@ -136,39 +135,11 @@ impl Store {
     }
 }
 
-/// Eigener, leerer Ordner unter dem System-temp für Tests; wird beim Fallenlassen gelöscht.
-#[cfg(test)]
-pub struct TempDir(pub PathBuf);
-
-#[cfg(test)]
-impl TempDir {
-    pub fn new(name: &str) -> TempDir {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("mypiano-test-{}-{name}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
-    }
-
-    pub fn store(&self) -> Store {
-        Store::new(&self.0)
-    }
-}
-
-#[cfg(test)]
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{Library, SongKey};
+    use crate::test_support::TempDir;
 
     fn sample() -> Library {
         let mut lib = Library::default();
@@ -183,9 +154,57 @@ mod tests {
         lib
     }
 
+    /// Schutz der echten `library.json` (siehe CLAUDE.md): Der Speicherort wird nur in `main`
+    /// bestimmt. Kein anderer Code, insbesondere kein Test und kein Startzustand, ruft
+    /// `default_location` auf; Tests bekommen immer einen Temp-Store.
     #[test]
-    fn tests_never_get_the_real_library() {
-        assert_eq!(Store::default_location(), None);
+    fn library_location_is_only_decided_in_main() {
+        let needle = ["default", "_location("].concat();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut calls = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = fs::read_to_string(&path).unwrap();
+                    for (i, line) in text.lines().enumerate() {
+                        if line.contains(&needle) && !line.contains(&["fn ", &needle].concat()) {
+                            calls.push((
+                                path.strip_prefix(&src).unwrap().to_owned(),
+                                i,
+                                text.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            calls.len(),
+            1,
+            "genau ein Aufruf erwartet: {:?}",
+            calls.iter().map(|c| (&c.0, c.1 + 1)).collect::<Vec<_>>()
+        );
+        let (file, line, text) = &calls[0];
+        assert_eq!(file, Path::new("main.rs"));
+        let main_start = text
+            .lines()
+            .position(|l| l.starts_with("fn main()"))
+            .unwrap();
+        let main_end = main_start
+            + text
+                .lines()
+                .skip(main_start)
+                .position(|l| l == "}")
+                .unwrap();
+        assert!(
+            (main_start..main_end).contains(line),
+            "Aufruf muss in `fn main` stehen (Zeile {})",
+            line + 1
+        );
     }
 
     #[test]

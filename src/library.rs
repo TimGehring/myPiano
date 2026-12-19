@@ -9,10 +9,17 @@ use std::path::{Path, PathBuf};
 
 use rune_json::Value;
 
-use crate::SidebarChoice;
 use crate::playback::LoopSpan;
 use crate::song::Voice;
 use crate::song::mix::{VoiceMix, suggest_mix};
+
+/// Die Seitenleiste per Button auf- oder zugeklappt, bei schmalem oder breitem Fenster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarChoice {
+    pub open: bool,
+    /// Fenster beim Klick schmal (< `style::NARROW_W`).
+    pub narrow: bool,
+}
 
 /// Version des Dateiformats. Neuere Dateien liest diese Version nicht (siehe [`LoadError`]).
 pub const SCHEMA: u64 = 1;

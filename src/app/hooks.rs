@@ -47,10 +47,12 @@ pub(crate) fn load_song(path: &str) -> song::Song {
     }
 }
 
-/// Startzustand. Fenster: Bibliothek aus Application Support, dann der Song aus `--song` oder
-/// der Startbildschirm (eine Datei per Finder kommt danach über `on_open_files`). Headless
-/// (Snapshots, Traces): nie Audio und nie die echte Bibliothek, ohne `--song` `test.mid`.
-pub(crate) fn initial_state(menu: Option<AppHandle<State>>) -> State {
+/// Startzustand. Fenster: Bibliothek aus `store` (den Ort bestimmt nur `main`, siehe
+/// [`library::store::Store::default_location`]), dann der Song aus `--song` oder der
+/// Startbildschirm (eine Datei per Finder kommt danach über `on_open_files`). Headless
+/// (Snapshots, Traces): nie Audio und nie eine Bibliothek (`store` wird ignoriert), ohne
+/// `--song` `test.mid`.
+pub(crate) fn initial_state(menu: Option<AppHandle<State>>, store: Option<Store>) -> State {
     let headless = rune::is_headless();
     let sync_test = has_flag("--sync-test");
     let mut s = if sync_test {
@@ -64,7 +66,6 @@ pub(crate) fn initial_state(menu: Option<AppHandle<State>>) -> State {
     // kommen von dort, und der eingestellte Ausgleich wird gemerkt.
     if !headless {
         s.menu = menu;
-        let store = Store::default_location();
         // SoundFonts auch dann aus dem Ordner, wenn die Bibliothek nicht beschreibbar ist.
         s.fonts.dir = store.as_ref().map(|st| st.dir().join("soundfonts"));
         let loaded = store.as_ref().map(Store::load);

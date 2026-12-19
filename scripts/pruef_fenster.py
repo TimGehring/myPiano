@@ -81,11 +81,11 @@ def main():
 
         click("play")
         time.sleep(0.4)
-        a = call("snap", path=os.path.join(ROOT, "target/pruef-a.png"))
+        a = call("snap", path=os.path.join(LIB, "snap-a.png"))
         time.sleep(1.2)
-        b = call("snap", path=os.path.join(ROOT, "target/pruef-b.png"))
+        b = call("snap", path=os.path.join(LIB, "snap-b.png"))
         check(find("play")["match"].get("label") == "Pause", "läuft: Pause-Button")
-        with open(os.path.join(ROOT, "target/pruef-a.png"), "rb") as fa, open(os.path.join(ROOT, "target/pruef-b.png"), "rb") as fb:
+        with open(os.path.join(LIB, "snap-a.png"), "rb") as fa, open(os.path.join(LIB, "snap-b.png"), "rb") as fb:
             check(fa.read() != fb.read(), "Roll bewegt sich (zwei Snaps verschieden)")
         del a, b
 
@@ -96,8 +96,8 @@ def main():
         click("play")
         time.sleep(0.5)
         check(find("play")["match"].get("label") == "Play", "angehalten: Play-Button")
-        c = os.path.join(ROOT, "target/pruef-c.png")
-        d = os.path.join(ROOT, "target/pruef-d.png")
+        c = os.path.join(LIB, "snap-c.png")
+        d = os.path.join(LIB, "snap-d.png")
         call("snap", path=c)
         time.sleep(0.8)
         call("snap", path=d)
@@ -114,6 +114,9 @@ def main():
     bad = [l for l in err_lines if "panic" in l.lower() or "error" in l.lower()]
     check(not bad, "keine Panics/Fehler auf stderr" + ("" if not bad else ": " + " | ".join(bad)))
     check(os.path.isfile(os.path.join(LIB, "library.json")), "Bibliothek im Prüfordner gespeichert")
+    midi = [l.strip() for l in err_lines if l.startswith("MIDI aus")]
+    if midi:
+        print("Hinweis (kein Fehler der Prüfung):", " | ".join(midi))
     print("".join(err_lines[-3:]), end="")
     print("PRÜFLAUF OK" if not failures else f"PRÜFLAUF FEHLGESCHLAGEN ({len(failures)})")
     sys.exit(0 if not failures else 1)

@@ -51,14 +51,17 @@ mod practice;
 mod song;
 mod soundfonts;
 mod style;
+#[cfg(test)]
+mod test_support;
 mod theory;
 mod ui;
 
 use rune::AppSpec;
 
+use library::store::Store;
+
 pub use app::{
-    DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, SidebarChoice,
-    State,
+    DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, State,
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
@@ -69,7 +72,12 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some(style::MIN_WINDOW),
-        ..AppSpec::new("myPiano", (1280.0, 800.0), || initial_state(None), ui::view)
+        ..AppSpec::new(
+            "myPiano",
+            (1280.0, 800.0),
+            || initial_state(None, None),
+            ui::view,
+        )
     };
     menu::set_german_labels();
     let app = menu::items(&[])
@@ -83,5 +91,13 @@ fn main() {
         .on_quit(on_quit);
     // Das Menü „Zuletzt geöffnet“ ändert sich zur Laufzeit: Der State bekommt die Handle.
     let handle = app.handle();
-    app.init(move || initial_state(Some(handle))).run();
+    // Der echte Speicherort der Bibliothek wird nur hier bestimmt und hineingereicht (Tests bauen
+    // immer einen Temp-Store, siehe Test `library_location_is_only_decided_in_main`). Headless
+    // (Snapshots) nie.
+    let store = if rune::is_headless() {
+        None
+    } else {
+        Store::default_location()
+    };
+    app.init(move || initial_state(Some(handle), store)).run();
 }
