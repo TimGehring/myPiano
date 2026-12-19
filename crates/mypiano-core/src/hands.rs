@@ -721,16 +721,38 @@ impl HandMode {
         self.hand().is_some_and(|h| voice.hand == Some(h.other()))
     }
 
-    /// Auswahl beim Wählen des Modus, wie ein Preset: die geübte Hand sichtbar (Hören bleibt),
-    /// die andere sichtbar und hörbar (die App spielt sie). Beide: beide Hände sichtbar. Andere
+    /// Auswahl beim Wählen des Modus, wie ein Preset: die geübte Hand sichtbar mit voller
+    /// Lautstärke (stumm bleibt stumm), die andere sichtbar und hörbar im Hintergrund (die App
+    /// spielt sie, [`VoiceMix::ACCOMPANYING`]). Beide: beide Hände sichtbar und voll. Andere
     /// Stimmen bleiben, wie sie sind.
     pub fn apply(self, mix: &[VoiceMix], voices: &[Voice]) -> Vec<VoiceMix> {
         mix.iter()
             .zip(voices)
             .map(|(&m, v)| match v.hand {
                 None => m,
-                Some(_) if self.accompanies(v) => VoiceMix::SHOWN,
-                Some(_) => VoiceMix { visible: true, ..m },
+                Some(_) if self.accompanies(v) => VoiceMix::ACCOMPANYING,
+                Some(_) => VoiceMix {
+                    visible: true,
+                    volume_pct: VoiceMix::FULL_PCT,
+                    ..m
+                },
+            })
+            .collect()
+    }
+
+    /// Standard-Lautstärken für eine Auswahl ohne gespeicherte Werte (Bibliothek vor Schritt
+    /// 16): sichtbar voll, sonst im Hintergrund, die mitspielende Hand im Hintergrund.
+    /// Sichtbar und hörbar bleiben.
+    pub fn standard_volumes(self, mix: &[VoiceMix], voices: &[Voice]) -> Vec<VoiceMix> {
+        mix.iter()
+            .zip(voices)
+            .map(|(&m, v)| VoiceMix {
+                volume_pct: if self.accompanies(v) {
+                    VoiceMix::BACKGROUND_PCT
+                } else {
+                    VoiceMix::standard_pct(m.visible)
+                },
+                ..m
             })
             .collect()
     }

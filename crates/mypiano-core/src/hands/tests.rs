@@ -388,15 +388,33 @@ fn hand_mode_waits_for_the_practiced_hand_and_fades_the_other() {
         [
             VoiceMix {
                 visible: true,
-                audible: false
+                audible: false,
+                volume_pct: 100,
             },
-            VoiceMix::SHOWN,
+            VoiceMix::ACCOMPANYING,
             VoiceMix::HEARD
         ],
-        "geübte Hand sichtbar (Hören bleibt), die andere spielt die App"
+        "geübte Hand sichtbar (Hören bleibt), die andere spielt die App im Hintergrund"
     );
-    let both = HandMode::Both.apply(&off, &v);
+    assert_eq!(right[1].gain(), 0.5);
+    let both = HandMode::Both.apply(&right, &v);
     assert!(both[0].visible && both[1].visible && !both[2].visible);
+    assert_eq!((both[0].volume_pct, both[1].volume_pct), (100, 100));
+    // Bibliothek vor Schritt 16: Standard-Lautstärken, die APP-Hand im Hintergrund.
+    let old = [
+        VoiceMix::SHOWN,
+        VoiceMix::SHOWN,
+        VoiceMix {
+            volume_pct: 100,
+            ..VoiceMix::OFF
+        },
+    ];
+    let std = HandMode::Right.standard_volumes(&old, &v);
+    assert_eq!(
+        std.iter().map(|m| m.volume_pct).collect::<Vec<_>>(),
+        [100, 50, 50]
+    );
+    assert!(!std[2].audible, "stumm bleibt stumm");
 }
 
 /// Bibliothek von vor Schritt 13: Die Klavierstimme (Spur, Kanal) hatte einen Eintrag ohne
@@ -444,4 +462,61 @@ fn keys_round_trip() {
     for m in HandMode::ALL {
         assert_eq!(HandMode::of(m.hand()), m);
     }
+}
+
+/// Lautstärke pro Stimme für jede Klangquelle (auch die SoundFont): Die Hände einer
+/// Klavierstimme liegen auf eigenen Kanälen und bekommen ihr eigenes CC7; die Velocity bleibt
+/// wie in der Datei, stumm sendet keine Noten.
+#[test]
+fn hands_get_their_own_channel_volume_and_keep_their_velocity() {
+    use crate::midi_out::mixing_sequencer;
+    use crate::playback::MidiEvent;
+    use crate::song::ControlKind;
+    let bytes = midi_file(&[("Klavier", 0, Some(0), &[36, 72, 43, 76])]);
+    let song = Song::from_bytes(&bytes).unwrap();
+    let hands = song.hands.expect("geteilt");
+    let (mut seq, used) = mixing_sequencer(&song);
+    assert_eq!(used.count_ones(), 2, "jede Hand ihr Kanal");
+    let mut events = Vec::new();
+    seq.set_voice_gain(hands.right, 0.5, &mut |e| events.push(e));
+    seq.set_voice_gain(hands.left, 0.8, &mut |e| events.push(e));
+    seq.advance(2.5, &mut |e| events.push(e));
+    let mut channel_of = [None, None];
+    let mut cc7 = Vec::new();
+    for e in &events {
+        match *e {
+            MidiEvent::NoteOn {
+                channel,
+                key,
+                velocity,
+            } => {
+                assert_eq!(velocity, 90, "Velocity unverändert");
+                let hand = usize::from(key >= 60);
+                assert!(channel_of[hand].is_none_or(|c| c == channel));
+                channel_of[hand] = Some(channel);
+            }
+            MidiEvent::Control {
+                channel,
+                kind:
+                    ControlKind::Controller {
+                        controller: 7,
+                        value,
+                    },
+            } => cc7.push((channel, value)),
+            _ => {}
+        }
+    }
+    let (left, right) = (channel_of[0].unwrap(), channel_of[1].unwrap());
+    assert_ne!(left, right);
+    assert_eq!(cc7, [(right, 50), (left, 80)], "CC7 pro Hand");
+    // Rechts stumm: keine Noten mehr von rechts, links spielt weiter.
+    let (mut seq, _) = mixing_sequencer(&song);
+    seq.set_voice_gain(hands.right, 0.0, &mut |_| {});
+    let mut keys = Vec::new();
+    seq.advance(2.5, &mut |e| {
+        if let MidiEvent::NoteOn { key, .. } = e {
+            keys.push(key);
+        }
+    });
+    assert_eq!(keys, [36, 43]);
 }

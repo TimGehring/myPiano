@@ -263,6 +263,14 @@ pub struct ChordTimeline {
     pub spans: Vec<ChordSpan>,
 }
 
+/// Akkordwechsel in der Roll: Linie bei `time`, Etikett mit `name`, falls `labeled`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChordMark {
+    pub time: f64,
+    pub name: Arc<str>,
+    pub labeled: bool,
+}
+
 /// Ein Schlag mit seiner Stelle im Takt (für die Stabilisierung).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BeatMark {
@@ -470,6 +478,28 @@ impl ChordTimeline {
                 })
                 .collect(),
         }
+    }
+
+    /// Markierungen für die Roll: eine an jedem Wechsel, also am Beginn jeder Spanne (gleiche
+    /// Nachbarn sind schon zusammengelegt; nach einer Lücke beginnt der Akkord neu). Lücken
+    /// bekommen keine. Ein Etikett nur, wenn es mindestens `label_gap_s` nach dem letzten
+    /// Etikett beginnt, sonst überlappten sie; die Linie bleibt.
+    pub fn marks(&self, label_gap_s: f64) -> Vec<ChordMark> {
+        let mut last_label = f64::NEG_INFINITY;
+        self.spans
+            .iter()
+            .map(|span| {
+                let labeled = span.start - last_label >= label_gap_s;
+                if labeled {
+                    last_label = span.start;
+                }
+                ChordMark {
+                    time: span.start,
+                    name: span.name.clone(),
+                    labeled,
+                }
+            })
+            .collect()
     }
 
     /// Akkord an `pos` (falls einer klingt) und der nächste danach.
@@ -713,6 +743,42 @@ mod tests {
             spans(&t),
             [(0.0, 1.0, "C"), (1.0, 3.0, "Am"), (4.0, 6.0, "G7")]
         );
+    }
+
+    /// Markierungen an jedem Wechsel, mit Tempowechsel (Schläge erst 0,5 s, dann 1 s lang);
+    /// keine für Lücken, nach einer Lücke neu; Etiketten nur mit Abstand.
+    #[test]
+    fn marks_sit_at_every_change_and_skip_gaps() {
+        let beats = [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let t = timeline_of(
+            &[
+                (&[48, 52, 55], 0.0, 1.0),     // C
+                (&[45, 48, 52], 1.0, 3.0),     // Am
+                (&[60], 3.0, 4.0),             // Lücke
+                (&[43, 47, 50, 53], 4.0, 6.0), // G7
+                (&[43, 47, 50, 53], 6.0, 8.0), // G7 weiter: kein Wechsel
+            ],
+            &beats,
+            4,
+        );
+        let marks = t.marks(0.0);
+        let at: Vec<(f64, &str, bool)> = marks
+            .iter()
+            .map(|m| (m.time, &*m.name, m.labeled))
+            .collect();
+        assert_eq!(at, [(0.0, "C", true), (1.0, "Am", true), (4.0, "G7", true)]);
+        // Etiketten brauchen 1,5 s Abstand: Am (1 s nach C) bekommt nur die Linie.
+        let labeled: Vec<bool> = t.marks(1.5).iter().map(|m| m.labeled).collect();
+        assert_eq!(labeled, [true, false, true]);
+        // Nach einer Lücke derselbe Akkord: neue Markierung.
+        let t = timeline_of(
+            &[(C, 0.0, 4.0), (&[60], 4.0, 8.0), (C, 8.0, 12.0)],
+            &seconds(12),
+            4,
+        );
+        let times: Vec<f64> = t.marks(0.0).iter().map(|m| m.time).collect();
+        assert_eq!(times, [0.0, 8.0]);
+        assert!(ChordTimeline::default().marks(0.0).is_empty());
     }
 
     const C: &[u8] = &[48, 52, 55];

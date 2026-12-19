@@ -78,21 +78,16 @@ fn channel_volume_mode_scales_cc7_instead_of_velocity() {
     assert_eq!(v, [cc7(0, 50)], "Grundwert 100 × 0,5");
     let first = advance(&mut seq, 0.5);
     assert_eq!(first, [cc7(0, 40), on(0, 60, 100), on(1, 64, 100)]);
-    // Stumm: klingende Note los, neue nicht, CC7 0.
+    // Stumm: klingende Note los, neue nicht; der Kanal bleibt beim Wert des Songs (eine
+    // stumme Stimme zählt nicht, so bleibt z. B. der Klick auf Kanal 10 hörbar).
     let mut v = Vec::new();
     seq.set_voice_gain(1, 0.0, &mut |e| v.push(e));
-    assert_eq!(v, [off(1, 64), cc7(1, 0)]);
-    // Seek nach Reset: CC7 des Songs skaliert, Kanal 1 bekommt seinen Wert (0) neu.
+    assert_eq!(v, [off(1, 64), cc7(1, 100)]);
+    // Seek nach Reset: CC7 des Songs skaliert; Kanal 1 steht schon auf dem Grundwert.
     let after = seek(&mut seq, 1.2);
     assert_eq!(
         after,
-        [
-            MidiEvent::Reset,
-            cc7(0, 40),
-            cc7(1, 0),
-            on(0, 60, 100),
-            on(0, 67, 100)
-        ]
+        [MidiEvent::Reset, cc7(0, 40), on(0, 60, 100), on(0, 67, 100)]
     );
     let mut v = Vec::new();
     seq.set_voice_gain(1, 1.0, &mut |e| v.push(e));

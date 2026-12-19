@@ -110,6 +110,27 @@ pub const SCENES: &[Scene] = &[
         s.hint.hovered = Some("ramp".into());
         s.hint.shown = true;
     }),
+    // Schritt 16: Lautstärke pro Stimme (schmal: Regler nur in der Zeile unter der Maus) und
+    // Akkord-Markierungen; mit `--song` einer Datei mit Klavier und `--size 960x640`.
+    ("volume-hover", |s| {
+        s.set_hand_mode(hands::HandMode::Right);
+        s.sidebar_choice.set(Some(SidebarChoice {
+            open: true,
+            narrow: true,
+        }));
+        s.voice_hover = Some(1);
+        s.seek(7.0)
+    }),
+    // Rechte Hand bei 7 s: drei Akkordwechsel in der Roll (B/D, C#dim7, F7/C im Piano-Solo).
+    ("marks", |s| {
+        s.set_hand_mode(hands::HandMode::Right);
+        s.seek(7.0)
+    }),
+    // Akkord-Markierungen aus (zum Vergleich).
+    ("no-marks", |s| {
+        s.show_chord_marks = false;
+        s.seek(7.0)
+    }),
     // Tooltip über der Sanduhr (kein Keyboard): Wartezeit schon um.
     ("hint", |s| {
         s.seek(2.0);

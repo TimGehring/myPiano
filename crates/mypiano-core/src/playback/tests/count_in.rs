@@ -371,3 +371,52 @@ fn seek_disarms_the_count_in() {
     let ev = advance(&mut seq, 1.0);
     assert!(ev.contains(&on(0, 60, 100)));
 }
+
+/// CC7-Modus (jede Klangquelle): Schlagzeug stumm setzt Kanal 10 nicht auf 0, der Klick des
+/// Vorzählers bleibt hörbar.
+#[test]
+fn muted_drums_do_not_silence_the_click() {
+    let s = song(&[(36, 0.5, 0.2, 0, 9), (60, 0.5, 0.2, 1, 0)], &[]);
+    let mut seq = Sequencer::with_channel_volume(&s);
+    let mut v = Vec::new();
+    seq.set_voice_gain(0, 0.0, &mut |e| v.push(e));
+    let silenced = v.iter().any(|e| {
+        matches!(
+            e,
+            MidiEvent::Control {
+                channel: 9,
+                kind: ControlKind::Controller {
+                    controller: 7,
+                    value: 0
+                }
+            }
+        )
+    });
+    assert!(!silenced, "{v:?}");
+    let mut v = Vec::new();
+    seq.seek_counted(CountIn::before(&grid(), 0.0, 1).unwrap(), &mut |e| {
+        v.push(e)
+    });
+    seq.advance(0.6, &mut |e| v.push(e));
+    let clicks = v
+        .iter()
+        .filter(|e| {
+            matches!(e, MidiEvent::NoteOn { channel, key, .. }
+                if *channel == CLICK_CHANNEL && (*key == CLICK_ACCENT_KEY || *key == CLICK_KEY))
+        })
+        .count();
+    assert!(clicks >= 1, "{v:?}");
+    assert!(
+        v.iter().all(|e| !matches!(
+            e,
+            MidiEvent::Control {
+                channel: 9,
+                kind: ControlKind::Controller {
+                    controller: 7,
+                    value: 0
+                }
+            }
+        )),
+        "{v:?}"
+    );
+}

@@ -380,22 +380,24 @@ fn space_toggles_play_and_rewind_returns_to_start() {
 #[test]
 fn space_plays_even_when_a_button_has_focus() {
     let mut rt = runtime();
-    click(&mut rt, "names"); // fokussiert den Button und schaltet die Namen aus
-    assert_eq!(focused(&rt).as_deref(), Some("names"));
-    assert!(!rt.state.show_note_names);
+    click(&mut rt, "view-menu"); // fokussiert den Button und öffnet das Menü „Aa“
+    assert_eq!(focused(&rt).as_deref(), Some("view-menu"));
+    assert!(rt.popup_menu().is_some());
+    rt.resolve_popup(None).unwrap();
+    rt.frame(0.0);
 
     rt.key(space());
     rt.frame(0.0);
     assert!(rt.state.clock.is_playing(), "space started playback");
     assert!(
-        !rt.state.show_note_names,
+        rt.popup_menu().is_none(),
         "space did not press the focused button"
     );
 
     rt.key(space());
     rt.frame(0.0);
     assert!(!rt.state.clock.is_playing());
-    assert_eq!(focused(&rt).as_deref(), Some("names"), "focus stays");
+    assert_eq!(focused(&rt).as_deref(), Some("view-menu"), "focus stays");
 }
 
 /// Bis die SoundFont geladen ist: Wanduhr und „Lädt Klänge…“. Fehlt sie: stumm weiter,
@@ -463,21 +465,26 @@ fn background_loading_reports_back_through_poll() {
     );
 }
 
-/// Hörbar-Schalter gehen als Gain an die Audio-Uhr, auch die, die schon vor dem Laden der
-/// SoundFont gestellt wurden.
+/// Hörbar-Schalter und Lautstärken gehen als Gain an die Audio-Uhr, auch die, die schon vor
+/// dem Laden der SoundFont gestellt wurden (nur Stimmen, die nicht mit 100 % spielen). Nicht
+/// sichtbare Stimmen spielen standardmäßig mit 50 %.
 #[test]
 fn audible_switches_reach_the_audio_clock() {
     let mut rt = window_runtime();
     rt.state.toggle_audible(2); // noch Wanduhr: wirkungslos, aber gemerkt
     let audio = gain_clock();
     rt.state.install_clock(Ok(audio.clone()));
-    assert_eq!(*audio.gains.lock().unwrap(), vec![(2, 0.0)]);
-    rt.state.toggle_audible(1);
-    rt.state.toggle_audible(2);
-    rt.state.apply_preset(Preset::Melody); // ändert nichts am Hörbaren
     assert_eq!(
         *audio.gains.lock().unwrap(),
-        vec![(2, 0.0), (1, 0.0), (2, 1.0), (1, 1.0)]
+        vec![(1, 0.5), (2, 0.0), (3, 0.5)]
+    );
+    rt.state.toggle_audible(1);
+    rt.state.toggle_audible(2);
+    rt.state.apply_preset(Preset::Melody); // 1 wieder hörbar, 2 schon mit 50 %
+    rt.state.set_voice_volume(0, 72.0);
+    assert_eq!(
+        audio.gains.lock().unwrap()[3..],
+        [(1, 0.0), (2, 0.5), (1, 0.5), (0, 0.72)]
     );
 }
 

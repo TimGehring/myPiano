@@ -281,31 +281,50 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
     if !m.narrow {
         group = group.child(text("Tempo").font(st::BODY).color(rgb(st::TEXT_2)));
     }
-    let names_on = s.show_note_names;
+    // „Aa“: kleines Menü für Beschriftungen (Notennamen, Akkorde in der Roll). Hervorgehoben,
+    // solange eine davon an ist.
+    let labels_on = s.show_note_names || s.show_chord_marks;
     let names = el()
-        .key("names")
-        .role("switch")
-        .label("Notennamen")
-        .checked(names_on)
+        .key("view-menu")
+        .role("button")
+        .label("Beschriftung")
         .focusable(true)
         .size(st::SMALL_BTN, st::SMALL_BTN)
         .radius(st::RADIUS_CONTROL)
         .center()
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
-        .on_press(|s: &mut State| s.show_note_names = !s.show_note_names)
-        .child(text("Aa").font(st::BODY_BOLD).color(rgb(if names_on {
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.popup_menu(
+                super::menus::view_menu(s),
+                "view-menu",
+                |s: &mut State, picked, _| {
+                    if let Some(id) = picked {
+                        super::menus::pick_view_menu(s, id);
+                    }
+                },
+            );
+        })
+        .child(text("Aa").font(st::BODY_BOLD).color(rgb(if labels_on {
             st::TEXT
         } else {
             st::MUTED_ICON
         })));
-    let names = if names_on {
+    let names = if labels_on {
         names
             .fill(rgb(st::SURFACE_2))
             .border(1.0, rgb(st::CONTROL_BORDER))
     } else {
         names
     };
-    let names = hinted(names, s, "names", Hint::short("Notennamen ein/aus"));
+    let names = hinted(
+        names,
+        s,
+        "view-menu",
+        Hint::new(
+            "Beschriftung",
+            "Notennamen und Akkorde in der Roll ein- oder ausblenden.",
+        ),
+    );
     let window_w = m.window_w;
     let tight = window_w < st::HIDE_TOTAL_W;
     let group = group

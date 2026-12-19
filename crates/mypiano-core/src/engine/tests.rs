@@ -452,6 +452,72 @@ fn an_external_device_gets_timestamped_events_and_the_display_waits_for_it() {
     );
 }
 
+/// Lautstärke pro Stimme am MIDI-Ausgang: Der Regler wird über die Uhr zu CC7 auf dem Kanal
+/// der Stimme (Grundwert 100 × Gain), stumm zum Grundwert (stumm heißt: keine Noten), wieder
+/// laut zum gemerkten Wert.
+#[test]
+fn voice_volume_reaches_the_external_device_as_cc7() {
+    use crate::midi_out::{self, FakePort, OutSink};
+    let song = Song {
+        notes: vec![Note {
+            midi: 60,
+            start_s: 0.1,
+            duration_s: 0.1,
+            velocity: 100,
+            voice: 0,
+            channel: 0,
+        }],
+        ..song()
+    };
+    let (device, used) = midi_out::device_song(&song);
+    let live_channel = midi_out::live_channel(used);
+    let ((song_ring, live_ring), consumers) = midi_out::rings();
+    let (engine_links, clock_links) = links();
+    let mut engine = Engine::new(
+        Transport::new(Sequencer::with_channel_volume(&device)),
+        OutSink::song(song_ring, used),
+        OutSink::live(live_ring, live_channel),
+        engine_links,
+        SR,
+        2,
+    );
+    let nanos = Arc::new(AtomicU64::new(0));
+    let source = nanos.clone();
+    let now: StreamNow = Arc::new(move || source.load(Ordering::SeqCst) as f64 / 1e9);
+    let (port, log) = FakePort::new(now.clone());
+    let sender = midi_out::spawn_sender(
+        Box::new(port),
+        consumers,
+        now.clone(),
+        used | (1 << live_channel),
+    )
+    .unwrap();
+    let clock = AudioClock::keeping(clock_links, now, Some(Box::new(sender)));
+    let mut data = vec![0.0; 480 * 2];
+    let mut t = 1.0;
+    let mut step = |gain: Option<f32>| {
+        if let Some(g) = gain {
+            clock.set_voice_gain(0, g);
+        }
+        set_now(&nanos, t);
+        engine.process(&mut data, t, 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t += 0.010;
+    };
+    step(Some(0.35));
+    step(Some(0.0));
+    step(Some(0.35));
+    step(None);
+    let cc7: Vec<u8> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, b)| b[0] == 0xb0 && b[1] == 7)
+        .map(|(_, b)| b[2])
+        .collect();
+    assert_eq!(cc7, [35, 100, 35], "Lautstärke, stumm, wieder laut");
+}
+
 // ─────────── Warte-Modus und Keyboard ───────────
 
 pub(crate) fn wait_plan(gates: &[(f64, u8)]) -> Arc<WaitPlan> {

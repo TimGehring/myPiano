@@ -27,6 +27,7 @@ pub(crate) struct Persisted {
     loop_on: bool,
     position_s: f64,
     note_names: bool,
+    chord_marks: bool,
     sidebar: Option<SidebarChoice>,
     play_own: bool,
     font_global: Option<String>,
@@ -50,6 +51,7 @@ impl Persisted {
             && self.loop_range == s.loop_range
             && self.loop_on == s.loop_on
             && self.note_names == s.show_note_names
+            && self.chord_marks == s.show_chord_marks
             && self.sidebar == s.sidebar_choice.get()
             && self.play_own == s.input.play_own
             && self.font_global == s.fonts.global
@@ -72,6 +74,7 @@ impl Persisted {
         self.loop_range = s.loop_range;
         self.loop_on = s.loop_on;
         self.note_names = s.show_note_names;
+        self.chord_marks = s.show_chord_marks;
         self.sidebar = s.sidebar_choice.get();
         self.play_own = s.input.play_own;
         self.font_global.clone_from(&s.fonts.global);
@@ -107,6 +110,7 @@ impl State {
         notice: Option<String>,
     ) {
         self.show_note_names = library.globals.note_names;
+        self.show_chord_marks = library.globals.chord_marks;
         self.sidebar_choice.set(library.globals.sidebar);
         self.set_play_own(library.globals.play_own_notes);
         self.fonts.global = library.globals.soundfont.clone();
@@ -143,6 +147,7 @@ impl State {
             hand_split: self.hand_split(),
             count_in: self.aids.count_in,
             tempo_ramp: self.aids.ramp.settings,
+            volumes_saved: true,
         }
     }
 
@@ -154,6 +159,7 @@ impl State {
         }
         self.library.globals = Globals {
             note_names: self.show_note_names,
+            chord_marks: self.show_chord_marks,
             sidebar: self.sidebar_choice.get(),
             play_own_notes: self.input.play_own,
             soundfont: self.fonts.global.clone(),
@@ -284,6 +290,12 @@ impl State {
             HandMode::Both
         };
         self.mix = library::restore_mix(&self.song.voices, &saved.voices);
+        if !saved.volumes_saved {
+            // Bibliothek vor Schritt 16: Standard-Lautstärken (die mitspielende Hand leiser).
+            self.mix = self
+                .hand_mode
+                .standard_volumes(&self.mix, &self.song.voices);
+        }
         self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
         // Übe-Hilfen; „Tempo steigern“ macht beim gespeicherten Tempo weiter.

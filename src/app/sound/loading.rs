@@ -295,7 +295,7 @@ impl State {
                 }
                 self.audio_live = true;
                 for (voice, m) in self.mix.iter().enumerate() {
-                    if !m.audible {
+                    if m.gain() != 1.0 {
                         self.clock.set_voice_gain(voice, m.gain());
                     }
                 }

@@ -431,6 +431,8 @@ pub const NUMBERS_SMALL: TextStyle = TextStyle {
 };
 /// Notenname auf einem Balken: 11 pt fett.
 pub const NOTE_NAME: TextStyle = TextStyle::new(FONT_SMALL, 700.0);
+/// Etikett einer Akkord-Markierung in der Roll.
+pub const CHORD_MARK: TextStyle = TextStyle::new(12.0, 700.0);
 /// „C4“ auf der Klaviatur.
 pub const KEY_NAME: TextStyle = TextStyle::new(10.0, 500.0);
 /// Akkordzeile: aktueller Akkord (breit / schmal) und nächster Akkord.
@@ -485,6 +487,8 @@ pub const MIN_TICK_GAP: f32 = 4.0;
 pub const SIDEBAR_W: f32 = 288.0;
 pub const SIDEBAR_COLLAPSED_W: f32 = 56.0;
 pub const VOICE_ROW_H: f32 = 44.0;
+/// Lautstärke-Regler in der Stimmenzeile.
+pub const VOICE_VOLUME_W: f32 = 52.0;
 pub const VOICE_DOT: f32 = 10.0;
 pub const SEGMENT_H: f32 = 28.0;
 /// Buttons am Trennpunkt der Hände (Höhe, Mindestbreite).
@@ -528,6 +532,21 @@ pub const NAME_MIN_H: f32 = 24.0;
 /// Passt ein Notenname auf einen Balken dieser Größe (≥ 22 × 24 pt)?
 pub fn note_name_fits(width: f32, height: f32) -> bool {
     width >= NAME_MIN_W && height >= NAME_MIN_H
+}
+
+/// Akkord-Markierungen in der Roll: Linie (Weiß mit wenig Deckkraft, unter den Balken),
+/// Etikett am linken Rand (surface-2, leicht transparent, über den Balken).
+pub const CHORD_MARK_LINE_ALPHA: f32 = 0.14;
+pub const CHORD_MARK_BG_ALPHA: f32 = 0.85;
+pub const CHORD_MARK_TEXT: u32 = TEXT;
+pub const CHORD_MARK_H: f32 = 20.0;
+/// Etiketten brauchen so viel Abstand (pt) zum vorigen, sonst nur die Linie.
+pub const CHORD_MARK_GAP: f32 = CHORD_MARK_H + 4.0;
+
+/// Fläche eines Akkord-Etiketts über `under` (Roll, Führungslinie oder Notenbalken).
+#[cfg(test)]
+pub fn chord_mark_bg_over(under: u32) -> u32 {
+    mix_rgb(under, SURFACE_2, f64::from(CHORD_MARK_BG_ALPHA))
 }
 
 /// Streifen ab Stimme 17: Abstand (Periode) und Breite eines Streifens, entlang der Waagrechten.
@@ -587,6 +606,21 @@ mod tests {
                 "Stimme {}: {dark:06x} ist nicht {c:06x} × 0,64–0,66",
                 v + 1
             );
+        }
+    }
+
+    /// Akkord-Etikett: Text ≥ 4,5 : 1 auf der leicht transparenten Fläche, egal was darunter
+    /// liegt (Roll, jede Balkenfarbe hell und dunkel, Weiß als schlimmster Fall).
+    #[test]
+    fn chord_mark_labels_stay_readable_over_anything() {
+        let unders = VOICE_PALETTE
+            .iter()
+            .chain(&BLACK_KEY_PALETTE)
+            .copied()
+            .chain([SURFACE, WHITE]);
+        for under in unders {
+            let c = contrast(CHORD_MARK_TEXT, chord_mark_bg_over(under));
+            assert!(c >= 4.5, "über {under:06x}: {c:.2}");
         }
     }
 

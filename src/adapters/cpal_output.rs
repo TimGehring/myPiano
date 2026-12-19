@@ -32,6 +32,9 @@ pub struct AudioOutput {
 /// Stream endet, wenn seine `AudioClock` fällt, und das passiert nie im Callback. Jeder Fehler
 /// kommt als lesbarer Text zurück, nie als Panic.
 pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
+    // Lautstärke pro Stimme über CC7 auf eigenen Kanälen, nicht über die Velocity (die würde
+    // Klangfarbe und Dynamik verändern), wie am MIDI-Ausgang.
+    let (sequencer, _) = crate::midi_out::mixing_sequencer(song);
     let stream = open_stream(|sample_rate| {
         let settings = SynthesizerSettings::new(sample_rate as i32);
         let synth =
@@ -39,7 +42,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         // Zweiter Synth für das Keyboard: dieselbe SoundFont (geteilt), Kanal 0 = Klavier.
         let live =
             Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
-        Ok((Sequencer::new(song), RustySynth(synth), RustySynth(live)))
+        Ok((sequencer, RustySynth(synth), RustySynth(live)))
     })?;
     let description = format!("{}, {}", stream.description, font.name);
     let missing = crate::soundfonts::missing_instruments(&song.voices, &font.presets());
@@ -67,12 +70,12 @@ pub fn start_midi(
 ) -> Result<MidiOutput, String> {
     use crate::midi_out::{self, OutSink};
     let device_port = open(port)?;
-    let (device, used) = midi_out::device_song(song);
+    let (sequencer, used) = midi_out::mixing_sequencer(song);
     let live_channel = midi_out::live_channel(used);
     let ((song_ring, live_ring), consumers) = midi_out::rings();
     let stream = open_stream(move |_| {
         Ok((
-            Sequencer::with_channel_volume(&device),
+            sequencer,
             OutSink::song(song_ring, used),
             OutSink::live(live_ring, live_channel),
         ))

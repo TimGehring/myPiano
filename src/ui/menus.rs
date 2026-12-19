@@ -138,6 +138,22 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
 /// und MIDI-Ausgänge (`out:N`), die spielende mit Haken; mit gewähltem Ausgang das Untermenü
 /// „Latenz-Ausgleich“ (`latency:MS`, `latency-minus`, `latency-plus`); `font-add`,
 /// `font-folder`, `font-song` („Nur für diesen Song“).
+/// Menü „Aa“: Beschriftungen, beide global gespeichert.
+pub fn view_menu(s: &State) -> PopupMenu {
+    PopupMenu::new()
+        .item(PopupItem::new("note-names", "Notennamen").checked(s.show_note_names))
+        .item(PopupItem::new("chord-marks", "Akkorde in der Roll").checked(s.show_chord_marks))
+}
+
+/// Wahl im Menü „Aa“ (Ids siehe [`view_menu`]).
+pub fn pick_view_menu(s: &mut State, id: &str) {
+    match id {
+        "note-names" => s.show_note_names = !s.show_note_names,
+        "chord-marks" => s.show_chord_marks = !s.show_chord_marks,
+        _ => {}
+    }
+}
+
 pub fn device_menu(s: &State) -> PopupMenu {
     let connected = s.input.device();
     let mut menu =

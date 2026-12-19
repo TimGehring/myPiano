@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::playback::{MidiEvent, Synth};
+use crate::playback::{MidiEvent, Sequencer, Synth};
 use crate::song::{ControlKind, DRUM_CHANNEL, Song};
 
 /// Ereignisse auf dem Weg zum Sende-Thread. Ein Seek schickt alle Regler bis zur Stelle neu,
@@ -125,6 +125,15 @@ pub fn device_song(song: &Song) -> (Song, Channels) {
     }
     device.controls = controls;
     (device, used)
+}
+
+/// Sequencer für jede Klangquelle (SoundFont und MIDI-Ausgang): jede Stimme auf ihrem eigenen
+/// Kanal ([`device_song`], Schlagzeug auf 10), Lautstärke pro Stimme über CC7 dieses Kanals,
+/// die Velocity bleibt wie in der Datei ([`Sequencer::with_channel_volume`], siehe
+/// [[0019-lautstaerke-und-akkord-markierungen]]). Gibt auch die benutzten Kanäle zurück.
+pub fn mixing_sequencer(song: &Song) -> (Sequencer, Channels) {
+    let (device, used) = device_song(song);
+    (Sequencer::with_channel_volume(&device), used)
 }
 
 /// Kanal für „Meine Töne über die App spielen“: der höchste, den der Song nicht benutzt (nie

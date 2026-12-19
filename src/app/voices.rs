@@ -46,12 +46,31 @@ impl State {
         self.set_mix(mix);
     }
 
+    /// Lautsprecher: stumm bzw. wieder laut mit der gemerkten Lautstärke.
     pub fn toggle_audible(&mut self, voice: usize) {
         let mut mix = self.mix.clone();
         if let Some(m) = mix.get_mut(voice) {
-            m.audible = !m.audible;
+            *m = m.toggled_audible();
         }
         self.set_mix(mix);
+    }
+
+    /// Lautstärke-Regler einer Stimme (0–100 %); über 0 hebt er Stumm auf.
+    pub fn set_voice_volume(&mut self, voice: usize, pct: f32) {
+        let mut mix = self.mix.clone();
+        if let Some(m) = mix.get_mut(voice) {
+            *m = m.with_volume(pct.round().clamp(0.0, 100.0) as u8);
+        }
+        self.set_mix(mix);
+    }
+
+    /// Maus über einer Stimmenzeile (für den Regler in der schmalen Seitenleiste).
+    pub fn hover_voice(&mut self, voice: usize, inside: bool) {
+        if inside {
+            self.voice_hover = Some(voice);
+        } else if self.voice_hover == Some(voice) {
+            self.voice_hover = None;
+        }
     }
 
     /// Übemodus wählen (nur mit Händen): wirkt wie ein Preset auf die Hände (siehe
@@ -116,10 +135,10 @@ impl State {
         }
     }
 
-    /// Gains für die Stimmen, deren Hören sich gegenüber `self.mix` ändert.
+    /// Gains für die Stimmen, deren Lautstärke sich gegenüber `self.mix` ändert.
     fn send_gains(&self, mix: &[VoiceMix]) {
         for (voice, (old, new)) in self.mix.iter().zip(mix).enumerate() {
-            if old.audible != new.audible {
+            if old.gain() != new.gain() {
                 self.clock.set_voice_gain(voice, new.gain());
             }
         }

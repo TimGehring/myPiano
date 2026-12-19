@@ -98,6 +98,20 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         .size(keys.width(), layer_h)
         .absolute(0.0, roll_h - layer_h)
         .live_offset(&s.live.roll_offset);
+    // Akkord-Markierungen: Linien unter den Balken, Etiketten darüber (siehe `chord_marks`).
+    let marks = if s.show_chord_marks {
+        s.chords.marks(f64::from(st::CHORD_MARK_GAP / pps))
+    } else {
+        Vec::new()
+    };
+    for (i, mark) in marks.iter().enumerate() {
+        layer = layer.child(
+            el().key(format!("chord-line-{i}"))
+                .size(keys.width(), 1.0)
+                .absolute(0.0, layer_h - mark.time as f32 * pps)
+                .fill(rgba(st::WHITE, st::CHORD_MARK_LINE_ALPHA)),
+        );
+    }
     let inset = (keys.black_w * 0.08).clamp(1.0, 3.0);
     // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
     for note in s.notes.iter().filter(|n| keys.range.contains(n.midi)) {
@@ -133,12 +147,36 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         }
         layer = layer.child(bar);
     }
+    for (i, mark) in marks.iter().enumerate().filter(|(_, m)| m.labeled) {
+        layer = layer.child(
+            chord_label(mark, layer_h - mark.time as f32 * pps).key(format!("chord-label-{i}")),
+        );
+    }
     let roll = roll.child(layer).child(notices(s));
     if s.sync_test {
         roll.child(sync_latency(s, keys.width(), roll_h))
     } else {
         roll
     }
+}
+
+/// Etikett einer Akkord-Markierung am linken Rand, die Unterkante auf der Linie bei `line_y`
+/// (es steht also am Beginn des neuen Akkords). Es liegt über den Balken: Eine Fläche fast
+/// ohne Durchsicht hält den Namen auf jeder Balkenfarbe lesbar (Test in `style`), die Noten
+/// darunter bleiben schwach zu sehen.
+fn chord_label(mark: &crate::theory::chords::ChordMark, line_y: f32) -> El {
+    row()
+        .h(st::CHORD_MARK_H)
+        .absolute(4.0, line_y - st::CHORD_MARK_H)
+        .px(6.0)
+        .items_center()
+        .radius(4.0)
+        .fill(rgba(st::SURFACE_2, st::CHORD_MARK_BG_ALPHA))
+        .child(
+            text(&*mark.name)
+                .font(st::CHORD_MARK)
+                .color(rgb(st::CHORD_MARK_TEXT)),
+        )
 }
 
 /// Beschriftung eines Balkens: (unten, oben). Wie gehabt nur ab 22 × 24 pt. Notenname unten,

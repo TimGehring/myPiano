@@ -11,26 +11,97 @@ use crate::keys::KeyRange;
 pub struct VoiceMix {
     /// In der Notenrolle und als Tasten-Glow.
     pub visible: bool,
-    /// Gain 1 (sonst 0).
+    /// Nicht stumm geschaltet (Lautsprecher). Stumm merkt sich die Lautstärke.
     pub audible: bool,
+    /// Lautstärke 0–100 % (Regler in der Stimmenzeile), gilt, solange die Stimme hörbar ist.
+    pub volume_pct: u8,
 }
 
 impl VoiceMix {
+    /// Standard für sichtbare Stimmen.
+    pub const FULL_PCT: u8 = 100;
+    /// Standard für nicht sichtbare Stimmen und die mitspielende Hand: im Hintergrund.
+    pub const BACKGROUND_PCT: u8 = 50;
+
     pub const SHOWN: VoiceMix = VoiceMix {
         visible: true,
         audible: true,
+        volume_pct: Self::FULL_PCT,
     };
     pub const HEARD: VoiceMix = VoiceMix {
         visible: false,
         audible: true,
+        volume_pct: Self::BACKGROUND_PCT,
     };
     pub const OFF: VoiceMix = VoiceMix {
         visible: false,
         audible: false,
+        volume_pct: Self::BACKGROUND_PCT,
+    };
+    /// Die mitspielende Hand im Übemodus: sichtbar (blass), hörbar, im Hintergrund.
+    pub const ACCOMPANYING: VoiceMix = VoiceMix {
+        visible: true,
+        audible: true,
+        volume_pct: Self::BACKGROUND_PCT,
     };
 
+    /// Standard-Lautstärke: sichtbar voll, sonst im Hintergrund.
+    pub fn standard_pct(visible: bool) -> u8 {
+        if visible {
+            Self::FULL_PCT
+        } else {
+            Self::BACKGROUND_PCT
+        }
+    }
+
+    /// Gain für den Sequencer: 0 (stumm) bis 1.
     pub fn gain(self) -> f32 {
-        if self.audible { 1.0 } else { 0.0 }
+        if self.audible {
+            f32::from(self.volume_pct.min(100)) / 100.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Klingt die Stimme (hörbar und lauter als 0 %)?
+    pub fn sounds(self) -> bool {
+        self.gain() > 0.0
+    }
+
+    /// Sichtbar und hörbar wie bei den Presets, ohne die Lautstärke.
+    pub fn choice(self) -> (bool, bool) {
+        (self.visible, self.audible)
+    }
+
+    /// Regler bewegt: neue Lautstärke; über 0 % hebt er die Stummschaltung auf.
+    pub fn with_volume(self, pct: u8) -> VoiceMix {
+        let pct = pct.min(100);
+        VoiceMix {
+            volume_pct: pct,
+            audible: self.audible || pct > 0,
+            ..self
+        }
+    }
+
+    /// Lautsprecher: Klingt die Stimme, wird sie stumm (die Lautstärke bleibt gemerkt). Sonst
+    /// wieder hörbar; stand der Regler auf 0 %, mit der Standard-Lautstärke.
+    pub fn toggled_audible(self) -> VoiceMix {
+        if self.sounds() {
+            VoiceMix {
+                audible: false,
+                ..self
+            }
+        } else {
+            VoiceMix {
+                audible: true,
+                volume_pct: if self.volume_pct == 0 {
+                    Self::standard_pct(self.visible)
+                } else {
+                    self.volume_pct
+                },
+                ..self
+            }
+        }
     }
 }
 
@@ -251,6 +322,27 @@ mod tests {
         assert_eq!(Preset::PianoOnly.mix(&no_piano), vec![O, S]);
         let labels: Vec<_> = Preset::ALL.iter().map(|p| p.label()).collect();
         assert_eq!(labels, ["Nur Klavier", "Melodie", "Alles"]);
+    }
+
+    /// Lautsprecher merkt sich die Lautstärke, der Regler hebt Stumm auf, 0 % ist stumm.
+    #[test]
+    fn volume_and_mute() {
+        assert_eq!(S.gain(), 1.0);
+        assert_eq!(H.gain(), 0.5);
+        assert_eq!(O.gain(), 0.0);
+        let quiet = S.with_volume(30);
+        assert_eq!(quiet.gain(), 0.3);
+        let muted = quiet.toggled_audible();
+        assert!(!muted.sounds());
+        assert_eq!(muted.volume_pct, 30, "gemerkt");
+        assert_eq!(muted.toggled_audible(), quiet, "wieder laut mit 30 %");
+        assert_eq!(muted.with_volume(60).gain(), 0.6, "Regler hebt Stumm auf");
+        let zero = S.with_volume(0);
+        assert!(zero.audible && !zero.sounds(), "0 % klingt nicht");
+        assert_eq!(zero.toggled_audible().gain(), 1.0, "Lautsprecher: Standard");
+        assert_eq!(H.with_volume(0).toggled_audible().gain(), 0.5);
+        assert_eq!(S.with_volume(200).volume_pct, 100);
+        assert_eq!(S.choice(), quiet.choice());
     }
 
     #[test]

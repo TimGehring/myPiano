@@ -277,7 +277,10 @@ impl Sequencer {
         seq
     }
 
-    /// Gain eines Kanals im CC7-Modus: der größte seiner Stimmen (1, wenn keine darauf liegt).
+    /// Gain eines Kanals im CC7-Modus: der größte seiner hörbaren Stimmen. Stumme Stimmen
+    /// zählen nicht (sie senden ohnehin keine Noten): Ist keine hörbar, bleibt der Kanal beim
+    /// Wert des Songs (1). Sonst verschluckte „Schlagzeug stumm“ den Klick des Vorzählers, der
+    /// auch auf Kanal 10 liegt.
     fn channel_gain(&self, channel: u8) -> f32 {
         let Some(v) = &self.volume else {
             return 1.0;
@@ -285,7 +288,7 @@ impl Sequencer {
         v.voice_channel
             .iter()
             .zip(&self.gains)
-            .filter(|(c, _)| **c == channel)
+            .filter(|(c, g)| **c == channel && **g > 0.0)
             .map(|(_, g)| *g)
             .reduce(f32::max)
             .unwrap_or(1.0)

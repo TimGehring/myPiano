@@ -86,3 +86,8 @@ Wo die Spezifikation nicht reichte, im selben Stil entschieden:
 - **Esc** schließt der Reihe nach: Übersicht, Info-Box, „Erste Schritte“. Solange die Übersicht offen ist, nimmt sie alle anderen Tasten.
 - **Nicht in der Übersicht:** ↑/↓ des Sync-Tests (Entwicklerwerkzeug, nur mit `--sync-test`).
 - Die gemeinsame Quelle ist `SHORTCUTS` in `src/app/shortcuts.rs`: Tastenbehandlung, Übersicht und ⌘O im Menü lesen dieselbe Tabelle.
+
+## Ergänzungen Schritt 16
+- **„Aa“** ist ein natives Menü (Notennamen, Akkorde in der Roll); Tooltip nach Regel 4: **Beschriftung** / Notennamen und Akkorde in der Roll ein- oder ausblenden.
+- **Lautstärke-Regler** in der Stimmenzeile (nur beim Überfahren, sonst der Wert ≠ 100 % in text-3): Tooltip „Lautstärke X %“; stumm geschaltet blass mit **Stumm (Regler auf X %)** / Klick auf den Lautsprecher oder zieh den Regler, um die Stimme wieder zu hören. Nie ausgegraut (Regel 1 greift nicht).
+- **Akkord-Etiketten** in der Roll: surface-2 mit 85 % Deckkraft, 12 px fett, Text `text`, Radius 4, ≥ 4,5 : 1 über jeder Balkenfarbe (Test).

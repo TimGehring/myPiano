@@ -14,6 +14,7 @@ mod fonts;
 mod hands;
 mod keyboard;
 mod persist;
+mod polish;
 mod progress_loop;
 
 const FORMAT0_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
@@ -243,6 +244,7 @@ fn flipped(mix: &[VoiceMix]) -> Vec<VoiceMix> {
         .map(|m| VoiceMix {
             visible: !m.visible,
             audible: !m.audible,
+            ..*m
         })
         .collect()
 }

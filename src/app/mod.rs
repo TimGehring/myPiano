@@ -127,6 +127,11 @@ pub struct State {
     driver: Driver,
     pub live: LiveTargets,
     pub show_note_names: bool,
+    /// Akkord-Markierungen in der Roll (Menü „Aa“).
+    pub show_chord_marks: bool,
+    /// Stimmenzeile unter der Maus: In der schmalen Seitenleiste zeigt nur sie ihren
+    /// Lautstärke-Regler.
+    pub voice_hover: Option<usize>,
     /// Seitenleiste per Button auf- oder zugeklappt (siehe [`voices::sidebar_open`]). Die View vergisst
     /// die Wahl, sobald das Fenster die Schwelle überquert ([`State::sidebar_open_at`]), daher
     /// `Cell`.
@@ -282,6 +287,8 @@ impl State {
             clock,
             driver,
             show_note_names: true,
+            show_chord_marks: true,
+            voice_hover: None,
             sidebar_choice: Cell::new(None),
             speed_pct: 100.0,
             audio_notice,

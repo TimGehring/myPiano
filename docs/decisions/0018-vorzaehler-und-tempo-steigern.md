@@ -24,3 +24,6 @@ Schritt 15 bringt zwei Übe-Hilfen ([[architecture]], *Übe-Hilfen*): einen Vorz
 - `Clock` hat zwei neue Methoden (`play_counted`, `loop_passes`), `LoopSpan` ein neues Feld, `Command` eine neue Variante, `Published` ein neues Feld.
 - Im scharfen Vorlauf vor A fallen die Noten des Takts davor stumm durch die Roll und leuchten auf der Klaviatur („Roll läuft normal“). Feedback zählt dort nicht für den Warte-Modus.
 - Mit „Tempo steigern“ baut jeder Durchlauf die View einmal neu (Regler und Anzeige), sonst bleibt es bei 0 Rebuilds während der Wiedergabe.
+
+## Getestet
+2026-12-19 in der installierten App: Klick des Vorzählers mit SoundFont und am MIDI-Ausgang (MB PRO.DX) gehört, Tempo steigern im Loop funktioniert.

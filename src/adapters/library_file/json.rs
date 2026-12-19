@@ -133,6 +133,7 @@ fn entry_json(e: &SongEntry) -> Value {
                 }
                 voice.push(("visible", Value::Bool(m.visible)));
                 voice.push(("audible", Value::Bool(m.audible)));
+                voice.push(("volume", Value::Uint(u64::from(m.volume_pct))));
                 obj(voice)
             })
             .collect();
@@ -149,6 +150,7 @@ pub fn to_json(lib: &Library) -> String {
             "globals",
             obj(vec![
                 ("note_names", Value::Bool(lib.globals.note_names)),
+                ("chord_marks", Value::Bool(lib.globals.chord_marks)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
                 ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
                 (
@@ -257,11 +259,23 @@ fn voice_from(v: &Value) -> Option<(VoiceId, VoiceMix)> {
             channel,
             hand,
         },
-        VoiceMix {
-            visible: get_bool(v, "visible", false),
-            audible: get_bool(v, "audible", true),
+        {
+            let visible = get_bool(v, "visible", false);
+            VoiceMix {
+                visible,
+                audible: get_bool(v, "audible", true),
+                // Fehlt (vor Schritt 16): Standard; `volumes_saved` sagt es dem Aufrufer.
+                volume_pct: volume_of(v).unwrap_or(VoiceMix::standard_pct(visible)),
+            }
         },
     ))
+}
+
+/// Lautstärke einer Stimme (0–100 %), falls gespeichert.
+fn volume_of(v: &Value) -> Option<u8> {
+    v.get("volume")
+        .and_then(Value::as_u64)
+        .map(|x| x.min(100) as u8)
 }
 
 fn settings_from(v: &Value) -> Option<SongSettings> {
@@ -291,6 +305,10 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
         ),
         count_in: count_in_from(v.get("count_in")),
         tempo_ramp: ramp_from(v.get("tempo_ramp")),
+        volumes_saved: v
+            .get("voices")
+            .and_then(Value::as_array)
+            .is_none_or(|a| a.is_empty() || a.iter().any(|x| volume_of(x).is_some())),
         // Nur Tasten A0–C8.
         hand_split: v
             .get("hand_split")
@@ -377,6 +395,7 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
     let globals = doc.get("globals");
     let globals = Globals {
         note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
+        chord_marks: globals.is_none_or(|g| get_bool(g, "chord_marks", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
         play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
         soundfont: globals.and_then(|g| get_name(g, "soundfont")),
@@ -423,6 +442,7 @@ mod tests {
         let mut lib = Library {
             globals: Globals {
                 note_names: false,
+                chord_marks: false,
                 sidebar: Some(SidebarChoice {
                     open: false,
                     narrow: true,
@@ -479,6 +499,7 @@ mod tests {
         assert_eq!(old.speed_pct, 70.0);
         assert!(old.loop_on);
         let odd = lib.songs[1].settings.as_ref().unwrap();
+        assert!(odd.volumes_saved, "ohne Stimmen nichts zu ergänzen");
         assert_eq!(odd.count_in.bars, 0, "mehr als 2 Takte gibt es nicht");
         assert!(!odd.count_in.each_pass);
         assert_eq!(
@@ -495,6 +516,47 @@ mod tests {
         let text = to_json(&lib);
         assert_eq!(text.matches("count_in").count(), 0, "{text}");
         assert_eq!(text.matches("tempo_ramp").count(), 1, "{text}");
+    }
+
+    /// Bibliothek vor Schritt 16: Stimmen nur mit an/aus. Sichtbar/hörbar bleiben, die
+    /// Lautstärke ist der Standard (sichtbar 100 %, sonst 50 %), und `volumes_saved` ist aus,
+    /// damit die App die mitspielende Hand nachzieht. Akkord-Markierungen: an.
+    #[test]
+    fn entries_before_step_16_get_standard_volumes() {
+        let lib = from_json(
+            r#"{"schema": 1, "globals": { "note_names": false }, "songs": [
+            { "key": "aa", "path": "/x.mid", "speed_pct": 70,
+              "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true },
+                          { "track": 2, "channel": 1, "visible": false, "audible": false },
+                          { "track": 3, "channel": 2, "visible": false, "audible": true } ] },
+            { "key": "bb", "path": "/y.mid", "speed_pct": 80,
+              "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true,
+                            "volume": 140 } ] }
+            ]}"#,
+        )
+        .unwrap();
+        assert!(lib.globals.chord_marks && !lib.globals.note_names);
+        let old = lib.songs[0].settings.as_ref().unwrap();
+        assert!(!old.volumes_saved);
+        let mixes: Vec<VoiceMix> = old.voices.iter().map(|v| v.1).collect();
+        assert_eq!(
+            mixes,
+            [VoiceMix::SHOWN, VoiceMix::OFF, VoiceMix::HEARD],
+            "an/aus bleibt, Lautstärke Standard"
+        );
+        let new = lib.songs[1].settings.as_ref().unwrap();
+        assert!(new.volumes_saved);
+        assert_eq!(new.voices[0].1.volume_pct, 100, "auf 100 % begrenzt");
+        // Geschrieben wird die Lautstärke immer mit.
+        let text = to_json(&lib);
+        assert_eq!(text.matches("\"volume\"").count(), 4, "{text}");
+        assert!(
+            from_json(&text).unwrap().songs[0]
+                .settings
+                .as_ref()
+                .unwrap()
+                .volumes_saved
+        );
     }
 
     #[test]

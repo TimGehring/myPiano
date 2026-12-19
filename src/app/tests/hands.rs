@@ -54,7 +54,11 @@ fn practicing_the_right_hand_fades_the_left_and_waits_only_for_the_right() {
     click(&mut rt, "hands-right");
     let s = &rt.state;
     assert_eq!(s.hand_mode, HandMode::Right);
-    assert_eq!(s.mix[left], VoiceMix::SHOWN);
+    assert_eq!(
+        s.mix[left],
+        VoiceMix::ACCOMPANYING,
+        "die App spielt links mit 50 %"
+    );
     assert!(s.mix[right].visible);
     assert_eq!(s.timeline.onsets.len(), hand_notes(s, Hand::Right));
     let right_keys: Vec<(f64, u8)> = s

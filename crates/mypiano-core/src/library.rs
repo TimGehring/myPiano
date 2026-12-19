@@ -88,6 +88,9 @@ pub struct SongSettings {
     pub count_in: CountInSettings,
     /// Tempo steigern (Schritt 15; ältere Einträge: Standard, aus).
     pub tempo_ramp: RampSettings,
+    /// Enthalten `voices` Lautstärken? Einträge vor Schritt 16 nicht: dann gelten die
+    /// Standard-Lautstärken ([`HandMode::standard_volumes`]).
+    pub volumes_saved: bool,
 }
 
 impl Default for SongSettings {
@@ -104,6 +107,7 @@ impl Default for SongSettings {
             hand_split: None,
             count_in: CountInSettings::default(),
             tempo_ramp: RampSettings::default(),
+            volumes_saved: true,
         }
     }
 }
@@ -129,6 +133,8 @@ pub struct SongEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     pub note_names: bool,
+    /// Akkord-Markierungen in der Roll (Menü „Aa“, Schritt 16; Standard an).
+    pub chord_marks: bool,
     /// Wahl der Seitenleiste per Button (`None`: Automatik).
     pub sidebar: Option<SidebarChoice>,
     /// „Meine Töne über die App spielen“ (MIDI-Keyboard). Standard aus: Viele E-Pianos klingen
@@ -149,6 +155,7 @@ impl Default for Globals {
     fn default() -> Globals {
         Globals {
             note_names: true,
+            chord_marks: true,
             sidebar: None,
             play_own_notes: false,
             soundfont: None,
@@ -415,7 +422,7 @@ pub mod tests {
                         channel: 9,
                         hand: None,
                     },
-                    VoiceMix::SHOWN,
+                    VoiceMix::SHOWN.with_volume(35),
                 ),
             ],
             speed_pct: 65.0,
@@ -437,6 +444,7 @@ pub mod tests {
                 step_pct: 3,
                 clean_only: true,
             },
+            volumes_saved: true,
         }
     }
 
@@ -539,6 +547,7 @@ pub mod tests {
         let flipped = VoiceMix {
             visible: !suggested[1].visible,
             audible: !suggested[1].audible,
+            ..suggested[1]
         };
         let saved = vec![
             (

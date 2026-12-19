@@ -373,7 +373,7 @@ fn role_tag(i: usize, role: Role, look: st::VoiceLook) -> El {
 /// Farbpunkt, Name („…“ + Tooltip), Notenanzahl und Icon-Schaltern Sehen/Hören.
 pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
     let shown = s.mix.iter().filter(|x| x.visible).count();
-    let heard = s.mix.iter().filter(|x| x.audible).count();
+    let heard = s.mix.iter().filter(|x| x.sounds()).count();
     let header = col()
         .px(16.0)
         .pt(14.0)
@@ -395,7 +395,12 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
             .enumerate()
             .map(|(i, &preset)| {
                 let pick: fn(&mut State, usize) = |s, i| s.apply_preset(Preset::ALL[i]);
-                let selected = preset.mix(&s.song.voices) == s.mix;
+                // Lautstärken zählen nicht: ein verschobener Regler wählt das Preset nicht ab.
+                let selected = preset
+                    .mix(&s.song.voices)
+                    .iter()
+                    .map(|m| m.choice())
+                    .eq(s.mix.iter().map(|m| m.choice()));
                 Segment {
                     key: preset.key(),
                     label: preset.label(),
@@ -445,29 +450,43 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
         if let Some(role) = role_of(s.hand_mode, voice) {
             line = line.child(role_tag(i, role, looks[i]));
         }
-        let line = line
-            .child(
-                icon_toggle(
-                    s,
-                    format!("see-{i}"),
-                    format!("{} sehen", voice.name),
-                    mix.visible,
-                    (&icons::EYE, &icons::EYE_OFF),
-                    st::TEXT,
-                )
-                .on_press(move |s: &mut State| s.toggle_visible(i)),
+        let line = line.child(
+            icon_toggle(
+                s,
+                format!("see-{i}"),
+                format!("{} sehen", voice.name),
+                mix.visible,
+                (&icons::EYE, &icons::EYE_OFF),
+                st::TEXT,
             )
-            .child(
-                icon_toggle(
-                    s,
-                    format!("hear-{i}"),
-                    format!("{} hören", voice.name),
-                    mix.audible,
-                    (&icons::SPEAKER, &icons::SPEAKER_OFF),
-                    st::TEXT_2,
-                )
-                .on_press(move |s: &mut State| s.toggle_audible(i)),
+            .on_press(move |s: &mut State| s.toggle_visible(i)),
+        );
+        // Lautsprecher und Regler eng beieinander (eine Gruppe). Der Regler erscheint nur in
+        // der Zeile unter der Maus (die Namen bleiben sonst voll lesbar); sonst steht neben dem
+        // Lautsprecher klein der Wert, wenn er nicht 100 % ist.
+        let mut sound = row().items_center().gap(2.0).child(
+            icon_toggle(
+                s,
+                format!("hear-{i}"),
+                format!("{} hören", voice.name),
+                mix.sounds(),
+                (&icons::SPEAKER, &icons::SPEAKER_OFF),
+                st::TEXT_2,
+            )
+            .on_press(move |s: &mut State| s.toggle_audible(i)),
+        );
+        if s.voice_hover == Some(i) {
+            sound = sound.child(volume_slider(s, i, voice.name.as_str(), mix));
+        } else if let Some(value) = volume_text(mix) {
+            sound = sound.child(
+                text(value)
+                    .key(format!("volume-value-{i}"))
+                    .font(st::NUMBERS_SMALL)
+                    .color(rgb(st::TEXT_3)),
             );
+        }
+        let line = line.child(sound);
+        let line = line.on_hover_change(move |s: &mut State, inside, _| s.hover_voice(i, inside));
         let line = if mix.visible {
             line.fill(rgb(st::SURFACE_2))
         } else {
@@ -512,6 +531,45 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
             .scroll(ScrollSpec::default())
             .child(list),
     )
+}
+
+/// Wert neben dem Lautsprecher, wenn der Regler nicht zu sehen ist: nur bei hörbaren Stimmen,
+/// die nicht mit 100 % spielen (stumm zeigt schon das Symbol).
+pub fn volume_text(mix: crate::song::mix::VoiceMix) -> Option<String> {
+    (mix.audible && mix.volume_pct != crate::song::mix::VoiceMix::FULL_PCT)
+        .then(|| format!("{} %", mix.volume_pct))
+}
+
+/// Lautstärke-Regler einer Stimme (0–100 %, Schritte von 5 %). Stumm: blass, der gemerkte
+/// Wert bleibt stehen.
+fn volume_slider(s: &State, i: usize, name: &str, mix: crate::song::mix::VoiceMix) -> El {
+    let mut kit = rune_kit::Kit::neutral(true);
+    kit.c.bg_accent = rgb(st::ACCENT);
+    let pct = f32::from(mix.volume_pct);
+    let key = format!("volume-{i}");
+    let slider = rune_kit::Slider::new(key.clone(), pct)
+        .range(0.0..=100.0)
+        .step(5.0)
+        .label(format!("{name} Lautstärke"))
+        .hide_label()
+        .value_text(format!("{} %", mix.volume_pct))
+        .width(st::VOICE_VOLUME_W)
+        .on_change(move |s: &mut State, v, _| s.set_voice_volume(i, v))
+        .build(&kit);
+    let slider = if mix.audible {
+        slider
+    } else {
+        slider.opacity(0.45)
+    };
+    let hint = if mix.audible {
+        Hint::short(format!("Lautstärke {} %", mix.volume_pct))
+    } else {
+        Hint::new(
+            format!("Stumm (Regler auf {} %)", mix.volume_pct),
+            "Klick auf den Lautsprecher oder zieh den Regler, um die Stimme wieder zu hören.",
+        )
+    };
+    hinted(slider, s, &key, hint)
 }
 
 /// Eingeklappte Seitenleiste: Aufklapp-Button und die Farbpunkte der sichtbaren Stimmen
