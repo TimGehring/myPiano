@@ -1,4 +1,4 @@
-//! myPiano – Schritt 9: Auswahl pro Song und zuletzt geöffnet (`library`, Startbildschirm, Menü).
+//! myPiano – Schritt 10: MIDI-Keyboard und Warte-Modus (`input`, `practice`).
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -8,7 +8,10 @@
 //! oder Ziehen springt, Shift+Ziehen zieht einen Loop auf Takten auf. Tasten: A/B setzen Loop-
 //! Beginn und -Ende, L schaltet den Loop, ← / → springen einen Takt. Stimmen, Tempo, Loop und
 //! Position merkt sich die App pro Song (`library.json` in Application Support), ohne Datei
-//! startet sie mit der Liste der zuletzt geöffneten Songs.
+//! startet sie mit der Liste der zuletzt geöffneten Songs. Ein MIDI-Keyboard wird automatisch
+//! verbunden (auch im Betrieb angesteckt): gespielte Tasten mit Kontur, richtiger Ton kurz grün,
+//! falscher rot. W schaltet den Warte-Modus: Die Wiedergabe hält vor jeder Note der sichtbaren
+//! Stimmen, bis du sie spielst.
 //!
 //! - `cargo run` öffnet das Fenster mit dem Startbildschirm, `--song PFAD` direkt einen Song
 //! - `rune bundle` baut `target/bundle/myPiano.app` (Konfiguration in Cargo.toml), installieren
@@ -20,7 +23,8 @@
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
 //!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody), `start` =
-//!   Startbildschirm mit Beispielen. Headless ohne `--song`: `assets/midi/test.mid`, nie die
+//!   Startbildschirm mit Beispielen, `keyboard` = MIDI-Keyboard (Fake) mit Warte-Modus und
+//!   gedrückten Tasten. Headless ohne `--song`: `assets/midi/test.mid`, nie die
 //!   echte Bibliothek
 
 #![forbid(unsafe_code)]
@@ -29,10 +33,12 @@ mod audio;
 mod bars;
 mod display_clock;
 mod icons;
+mod input;
 mod keys;
 mod library;
 mod menu;
 mod playback;
+mod practice;
 mod song;
 mod style;
 mod theory;
@@ -40,13 +46,16 @@ mod ui;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, AppSpec, Key, KeyEvent, Phase, Tx, Waker};
 
 use bars::Bars;
-use display_clock::{DisplayClock, LiveTargets, Scrub, ShowCache, Shown, Timeline};
+use display_clock::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline};
+use input::{DeviceStatus, InputFeed, StatusSlot};
 use library::store::Store;
 use library::{Debounce, Globals, Library, SongKey, SongSettings};
 use playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
@@ -83,6 +92,59 @@ const LOADING_NOTICE: &str = "Lädt Klänge…";
 
 /// Anfang des Hinweises, wenn die Bibliothek nicht geschrieben werden konnte.
 const SAVE_FAILED: &str = "Einstellungen nicht gespeichert";
+
+/// Hinweis, wenn das Keyboard im Warte-Modus abgezogen wurde.
+const DEVICE_LOST: &str = "MIDI-Keyboard getrennt – Wiedergabe angehalten";
+
+/// MIDI-Keyboard: Geräte, Warte-Modus, eigene Töne (siehe `input`, `practice`).
+pub struct InputState {
+    /// Geräte, wie der Watcher sie zuletzt gemeldet hat.
+    pub status: DeviceStatus,
+    /// Vom Watcher geschrieben, in `poll` gelesen (in Tests vom Test).
+    pub slot: Arc<StatusSlot>,
+    /// Ring der aktuellen Verbindung (im Fenster liest ihn die Display-Clock).
+    pub feed: InputFeed,
+    /// Headless: liest den Feed in `poll`. Im Fenster wandert er in `setup` in den
+    /// Display-Clock-Thread.
+    side: Option<InputSide>,
+    /// Warte-Modus eingeschaltet (wirksam nur mit Gerät, siehe [`State::wait_active`]).
+    pub wait_on: bool,
+    /// „Meine Töne über die App spielen“ (global gespeichert), geteilt mit dem Leser.
+    pub play_own: bool,
+    sound: Arc<AtomicBool>,
+    /// Hinweis (Gerät im Warte-Modus abgezogen).
+    pub notice: Option<String>,
+    /// Display-Clock-Thread, sobald er läuft: der Feed weckt ihn nach jedem Anschlag.
+    display_thread: Arc<OnceLock<Thread>>,
+}
+
+impl InputState {
+    fn new() -> InputState {
+        let display_thread: Arc<OnceLock<Thread>> = Arc::default();
+        let thread = display_thread.clone();
+        let feed = InputFeed::new(Arc::new(move || {
+            if let Some(t) = thread.get() {
+                t.unpark();
+            }
+        }));
+        let sound = Arc::new(AtomicBool::new(false));
+        InputState {
+            status: DeviceStatus::default(),
+            slot: Arc::default(),
+            side: Some(InputSide::new(feed.clone(), sound.clone())),
+            feed,
+            wait_on: false,
+            play_own: false,
+            sound,
+            notice: None,
+            display_thread,
+        }
+    }
+
+    pub fn device(&self) -> Option<&str> {
+        self.status.connected.as_deref()
+    }
+}
 
 /// Woher die Position kommt.
 enum Driver {
@@ -164,6 +226,8 @@ pub struct State {
     pub recent: Vec<RecentItem>,
     /// Im Fenster: ersetzt das native Menü, wenn sich die Liste ändert.
     menu: Option<AppHandle<State>>,
+    /// MIDI-Keyboard und Warte-Modus.
+    pub input: InputState,
 }
 
 /// Ein Eintrag der Liste „Zuletzt geöffnet“, fertig für die Anzeige.
@@ -189,6 +253,7 @@ struct Persisted {
     position_s: f64,
     note_names: bool,
     sidebar: Option<SidebarChoice>,
+    play_own: bool,
 }
 
 impl Persisted {
@@ -201,6 +266,7 @@ impl Persisted {
             && self.loop_on == s.loop_on
             && self.note_names == s.show_note_names
             && self.sidebar == s.sidebar_choice.get()
+            && self.play_own == s.input.play_own
             && (s.clock.is_playing() || self.position_s == s.clock.position())
     }
 
@@ -212,6 +278,7 @@ impl Persisted {
         self.loop_on = s.loop_on;
         self.note_names = s.show_note_names;
         self.sidebar = s.sidebar_choice.get();
+        self.play_own = s.input.play_own;
         if !s.clock.is_playing() {
             self.position_s = s.clock.position();
         }
@@ -390,6 +457,7 @@ impl State {
             start_screen: false,
             recent: Vec::new(),
             menu: None,
+            input: InputState::new(),
         };
         s.clock_changed();
         s
@@ -444,6 +512,7 @@ impl State {
     fn attach_library(&mut self, library: Library, store: Option<Store>, notice: Option<String>) {
         self.show_note_names = library.globals.note_names;
         self.sidebar_choice.set(library.globals.sidebar);
+        self.set_play_own(library.globals.play_own_notes);
         self.library = library;
         self.store = store;
         self.library_notice = notice;
@@ -473,6 +542,7 @@ impl State {
         self.library.globals = Globals {
             note_names: self.show_note_names,
             sidebar: self.sidebar_choice.get(),
+            play_own_notes: self.input.play_own,
         };
     }
 
@@ -755,6 +825,7 @@ impl State {
         if self.start_screen {
             return;
         }
+        self.input.notice = None;
         if !self.clock.is_playing() && self.clock.position() >= self.timeline.duration_s {
             self.clock.seek(0.0); // am Ende: von vorn
         }
@@ -859,6 +930,97 @@ impl State {
                 timeline: self.timeline.clone(),
                 targets: self.live.clone(),
             });
+        }
+        // Andere sichtbare Stimmen oder neuer Song: andere Haltepunkte.
+        self.apply_wait();
+    }
+
+    // ─────────── MIDI-Keyboard & Warte-Modus ───────────
+
+    /// Wirkt der Warte-Modus gerade? Eingeschaltet, ein Gerät ist verbunden, ein Song offen.
+    pub fn wait_active(&self) -> bool {
+        self.input.wait_on && self.input.device().is_some() && !self.start_screen
+    }
+
+    /// Warte-Plan der sichtbaren Stimmen an die Uhr (oder keinen).
+    fn apply_wait(&mut self) {
+        let plan = self
+            .wait_active()
+            .then(|| Arc::new(self.timeline.wait_plan()));
+        self.clock.set_wait(plan);
+        self.clock_changed();
+    }
+
+    /// Taste W und Schalter: Warte-Modus an/aus. Ohne Gerät nichts (der Schalter ist dann
+    /// ausgegraut).
+    pub fn toggle_wait(&mut self) {
+        if self.input.device().is_none() {
+            return;
+        }
+        self.input.wait_on = !self.input.wait_on;
+        if !self.input.wait_on {
+            self.input.notice = None;
+        }
+        self.apply_wait();
+    }
+
+    pub fn set_play_own(&mut self, on: bool) {
+        self.input.play_own = on;
+        self.input.sound.store(on, Ordering::Relaxed);
+    }
+
+    /// Gerät aus dem Popup-Menü (Name).
+    pub fn choose_device(&mut self, name: &str) {
+        self.input.slot.choose(Some(name.to_owned()));
+    }
+
+    /// Neuer Gerätestand vom Watcher (in `poll`). Gerät weg, während der Warte-Modus wirkt:
+    /// Wiedergabe anhalten und Hinweis. `true`, wenn sich etwas geändert hat (View neu).
+    fn poll_devices(&mut self) -> bool {
+        let Some(status) = self.input.slot.take_change() else {
+            return false;
+        };
+        let was_waiting = self.wait_active();
+        self.input.status = status;
+        if self.input.device().is_some() {
+            self.input.notice = None;
+        } else if was_waiting {
+            if self.clock.is_playing() {
+                self.clock.pause();
+            }
+            self.input.notice = Some(DEVICE_LOST.into());
+        }
+        self.apply_wait();
+        true
+    }
+
+    /// Headless-Szene `keyboard`: Fake-Gerät, Warte-Modus an, Wiedergabe kurz vor einem
+    /// Haltepunkt, dessen Töne gedrückt plus ein falscher (Kontur, grün, rot).
+    fn show_sample_keyboard(&mut self) {
+        let status = DeviceStatus {
+            names: vec!["Digital Piano".into(), "USB MIDI".into()],
+            connected: Some("Digital Piano".into()),
+        };
+        self.input.slot.publish(status.clone());
+        self.input.status = status;
+        self.input.wait_on = true;
+        self.apply_wait();
+        let plan = self.timeline.wait_plan();
+        let Some(gate) = plan.gates.get(plan.first_from(2.0)).copied() else {
+            return;
+        };
+        self.seek((gate.time - 0.1).max(0.0));
+        self.toggle_play();
+        let mut keyboard = input::FakeKeyboard::plug(&self.input.feed);
+        for key in gate.keys.iter() {
+            keyboard.down(key);
+        }
+        if let Some(wrong) =
+            self.timeline.range.iter().find(|&k| {
+                !practice::judge(&self.timeline.onsets, gate.time, k, practice::window(1.0))
+            })
+        {
+            keyboard.down(wrong);
         }
     }
 
@@ -1120,8 +1282,9 @@ fn setup(s: &mut State, wake: Waker) {
         display: display @ None,
         ..
     } = &mut s.driver
+        && let Some(side) = s.input.side.take()
     {
-        *display = Some(DisplayClock::spawn(
+        let spawned = DisplayClock::spawn(
             s.clock.clone(),
             s.scrub.clone(),
             Shown {
@@ -1129,7 +1292,17 @@ fn setup(s: &mut State, wake: Waker) {
                 targets: s.live.clone(),
             },
             wake.clone(),
-        ));
+            side,
+        );
+        let _ = s.input.display_thread.set(spawned.thread());
+        *display = Some(spawned);
+        // MIDI-Keyboard: im Main-Thread starten (CoreMIDI meldet neue Geräte über die
+        // Run-Loop des Threads, der den ersten Client anlegt).
+        if let Err(e) =
+            input::spawn_watcher(s.input.feed.clone(), s.input.slot.clone(), wake.clone())
+        {
+            eprintln!("MIDI aus: {e}");
+        }
     }
     s.wake = Some(wake.clone());
     s.start_audio_loading(Some(wake));
@@ -1141,18 +1314,22 @@ fn setup(s: &mut State, wake: Waker) {
 /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let notice_changed = s.persist(t, tx);
+    let devices_changed = s.poll_devices();
     if s.poll_audio_loading() {
         return true;
     }
     let Driver::Virtual(clock) = &s.driver else {
-        return notice_changed;
+        return notice_changed || devices_changed;
     };
     clock.set_time(t);
+    if let Some(side) = &mut s.input.side {
+        side.drain(s.clock.as_ref(), &s.timeline, &s.live);
+    }
     let ended = s.scrub.get().is_none()
         && display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
     s.show_now();
     tx.instant();
-    ended || notice_changed
+    ended || notice_changed || devices_changed
 }
 
 /// `App::on_quit` (⌘Q, Dock, letztes Fenster zu, Abmelden): Einstellungen sofort schreiben.
@@ -1177,7 +1354,7 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Tasten, die der fokussierte Regler zuerst bekommt (← / → am Tempo-Regler bleiben dort):
-/// A/B Loop-Beginn/-Ende, L Loop an/aus, ← / → einen Takt zurück/vor.
+/// A/B Loop-Beginn/-Ende, L Loop an/aus, W Warte-Modus an/aus, ← / → einen Takt zurück/vor.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || tx.text_focused() {
         return false;
@@ -1189,6 +1366,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.eq_ignore_ascii_case("a") => s.mark_loop_start(),
         Key::Text(t) if t.eq_ignore_ascii_case("b") => s.mark_loop_end(),
         Key::Text(t) if t.eq_ignore_ascii_case("l") => s.toggle_loop(),
+        Key::Text(t) if t.eq_ignore_ascii_case("w") => s.toggle_wait(),
         _ => return false,
     }
     true
@@ -1230,6 +1408,9 @@ fn main() {
             // Startbildschirm mit Beispielen (einer davon nicht gefunden), headless ohne
             // Bibliothek.
             ("start", |s| s.show_sample_start_screen()),
+            // MIDI-Keyboard (Fake) angesteckt, Warte-Modus an: hält am nächsten Haltepunkt nach
+            // 2 s, dessen Töne und ein falscher gedrückt.
+            ("keyboard", |s| s.show_sample_keyboard()),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -1785,6 +1966,8 @@ mod tests {
     struct GainClock {
         inner: VirtualClock,
         gains: std::sync::Mutex<Vec<(usize, f32)>>,
+        /// Töne vom Keyboard: (Taste, Velocity, über die App spielen).
+        notes: std::sync::Mutex<Vec<(u8, u8, bool)>>,
     }
 
     impl Clock for GainClock {
@@ -1821,12 +2004,23 @@ mod tests {
         fn is_looping(&self) -> bool {
             self.inner.is_looping()
         }
+        fn set_wait(&self, plan: Option<Arc<practice::WaitPlan>>) {
+            self.inner.set_wait(plan)
+        }
+        fn wait_plan(&self) -> Option<Arc<practice::WaitPlan>> {
+            self.inner.wait_plan()
+        }
+        fn note_input(&self, key: u8, velocity: u8, sound: bool) {
+            self.notes.lock().unwrap().push((key, velocity, sound));
+            self.inner.note_input(key, velocity, sound)
+        }
     }
 
     fn gain_clock() -> Arc<GainClock> {
         Arc::new(GainClock {
             inner: VirtualClock::new(),
             gains: Default::default(),
+            notes: Default::default(),
         })
     }
 
@@ -2565,5 +2759,375 @@ mod tests {
         rt.frame(1.1);
         rt.frame(0.0);
         assert!(rt.find("library-notice").is_none());
+    }
+
+    // ─────────── MIDI-Keyboard & Warte-Modus ───────────
+
+    const PIANO: &str = "Test-Piano";
+
+    fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no element {key}"))
+    }
+
+    /// Wie der Watcher: Gerät angesteckt (Fake-Verbindung im Feed) und gemeldet.
+    fn plug(rt: &mut Runtime<State>, names: &[&str]) -> input::FakeKeyboard {
+        let keyboard = input::FakeKeyboard::plug(&rt.state.input.feed);
+        rt.state.input.slot.publish(DeviceStatus {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            connected: names.first().map(|n| n.to_string()),
+        });
+        rt.frame(0.0);
+        keyboard
+    }
+
+    fn unplug(rt: &mut Runtime<State>) {
+        rt.state.input.feed.close();
+        rt.state.input.slot.publish(DeviceStatus::default());
+        rt.frame(0.0);
+    }
+
+    fn first_gate(rt: &Runtime<State>) -> practice::Gate {
+        rt.state.timeline.wait_plan().gates[0]
+    }
+
+    fn live_index(rt: &Runtime<State>, key: u8) -> usize {
+        rt.state
+            .timeline
+            .range
+            .index(key)
+            .expect("Taste im Bereich")
+    }
+
+    /// Mit Warte-Schalter und Gerät (langer Name) passt die Bedienleiste in jeder Breite ab
+    /// dem kleinsten Fenster: Wiedergabe-Gruppe und Tempo-Regler überlappen nie, und rechts
+    /// läuft nichts aus dem Fenster.
+    #[test]
+    fn the_toolbar_fits_with_a_keyboard_at_every_width() {
+        let mut rt = runtime();
+        rt.set_chrome_insets(rune::ChromeInsets::new(70.0, 0.0, style::TOOLBAR_H));
+        let _keyboard = plug(&mut rt, &["Ein sehr langer Name für ein MIDI-Keyboard"]);
+        let mut overlaps = Vec::new();
+        for w in (style::MIN_WINDOW.0 as u32..=1440).step_by(10) {
+            let w = w as f32;
+            rt.set_viewport((w, 800.0), 1.0);
+            rt.frame(0.0);
+            let transport = rect(&rt, "transport");
+            let speed = rect(&rt, "speed");
+            if transport[0] + transport[2] + 4.0 > speed[0] {
+                overlaps.push((w, transport[0] + transport[2] + 4.0 - speed[0]));
+            }
+            let toggle = rect(&rt, "voices-toggle");
+            assert!(
+                toggle[0] + toggle[2] <= w,
+                "Breite {w}: rechts abgeschnitten"
+            );
+            let device = rect(&rt, "device");
+            assert!(
+                device[2] >= style::SMALL_BTN - 0.5,
+                "Breite {w}: Gerät {device:?}"
+            );
+        }
+        assert!(
+            overlaps.is_empty(),
+            "Überlappung (Breite, pt): {overlaps:?}"
+        );
+    }
+
+    /// Ohne Gerät: Warte-Schalter ausgegraut mit Tooltip, W wirkungslos, Gerät als „Kein
+    /// MIDI-Keyboard“. Mit Gerät: Name in der Leiste, W schaltet.
+    #[test]
+    fn wait_mode_needs_a_device() {
+        let mut rt = runtime();
+        let wait = element(&rt, "wait");
+        assert!(wait.disabled, "ausgegraut ohne Gerät");
+        assert!(rt.find("device").is_some());
+        assert_eq!(
+            element(&rt, "device-name").text.as_deref(),
+            Some("Kein MIDI-Keyboard")
+        );
+        letter(&mut rt, "w");
+        assert!(!rt.state.input.wait_on && !rt.state.wait_active());
+
+        let _keyboard = plug(&mut rt, &[PIANO]);
+        assert_eq!(element(&rt, "device-name").text.as_deref(), Some(PIANO));
+        assert!(!element(&rt, "wait").disabled);
+        letter(&mut rt, "w");
+        assert!(rt.state.wait_active());
+        assert!(rt.state.clock.wait_plan().is_some(), "Plan an der Uhr");
+        click(&mut rt, "wait");
+        assert!(!rt.state.wait_active());
+        assert!(rt.state.clock.wait_plan().is_none());
+    }
+
+    /// Warte-Modus: Die Wiedergabe hält am ersten Haltepunkt der sichtbaren Stimmen, bis alle
+    /// seine Töne gedrückt sind (Reihenfolge egal), dann läuft sie weiter.
+    #[test]
+    fn the_song_waits_for_the_keyboard() {
+        let mut rt = runtime();
+        let mut keyboard = plug(&mut rt, &[PIANO]);
+        rt.state.toggle_wait();
+        let gate = first_gate(&rt);
+        rt.state.toggle_play();
+        for _ in 0..((gate.time + 1.0) * 60.0) as usize {
+            rt.frame(1.0 / 60.0);
+        }
+        let held = rt.state.clock.position();
+        assert!(
+            held <= gate.time + 1e-6 && held > gate.time - 0.1,
+            "hält bei {held}, Haltepunkt {}",
+            gate.time
+        );
+        let keys: Vec<u8> = gate.keys.iter().collect();
+        for &k in keys.iter().rev() {
+            keyboard.down(k);
+        }
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            rt.state.clock.position() > gate.time + 0.2,
+            "läuft weiter: {}",
+            rt.state.clock.position()
+        );
+        for &k in &keys {
+            keyboard.up(k);
+        }
+    }
+
+    /// Gedrückte Tasten: Kontur und Feedback über Live-Werte, ohne die View neu zu bauen.
+    /// Richtiger Ton grün, falscher rot.
+    #[test]
+    fn played_keys_show_up_without_rebuilding_the_view() {
+        let mut rt = runtime();
+        let mut keyboard = plug(&mut rt, &[PIANO]);
+        rt.state.toggle_wait();
+        let gate = first_gate(&rt);
+        rt.state.toggle_play();
+        for _ in 0..((gate.time + 0.5) * 60.0) as usize {
+            rt.frame(1.0 / 60.0);
+        }
+        let builds = rt.state.view_builds.get();
+        let right = gate.keys.iter().next().unwrap();
+        let wrong = rt
+            .state
+            .timeline
+            .range
+            .iter()
+            .find(|&k| {
+                !practice::judge(
+                    &rt.state.timeline.onsets,
+                    gate.time,
+                    k,
+                    practice::window(1.0),
+                )
+            })
+            .expect("eine Taste ohne Note");
+        keyboard.down(right);
+        rt.frame(1.0 / 60.0);
+        let i = live_index(&rt, right);
+        assert_eq!(rt.state.live.key_pressed[i].get(), 1.0);
+        assert_eq!(
+            rt.state.live.key_feedback_color[i].get(),
+            style::rgb(style::FEEDBACK_OK)
+        );
+        assert!(element(&rt, &format!("pressed-{right}")).opacity > 0.99);
+        // Feedback leuchtet auf und klingt nach FEEDBACK_HOLD wieder ab.
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            seen.push(element(&rt, &format!("feedback-{right}")).opacity);
+            rt.frame(1.0 / 60.0);
+        }
+        let peak = seen.iter().cloned().fold(0.0, f32::max);
+        assert!(peak > 0.95, "{seen:?}");
+        assert!(*seen.last().unwrap() < 0.3, "{seen:?}");
+
+        keyboard.down(wrong);
+        rt.frame(1.0 / 60.0);
+        let j = live_index(&rt, wrong);
+        assert_eq!(
+            rt.state.live.key_feedback_color[j].get(),
+            style::rgb(style::FEEDBACK_WRONG)
+        );
+        keyboard.up(wrong);
+        keyboard.up(right);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.live.key_pressed[i].get(), 0.0);
+        assert_eq!(rt.state.live.key_pressed[j].get(), 0.0);
+        assert_eq!(rt.state.view_builds.get(), builds, "view ran");
+    }
+
+    /// Aufleuchten auf einer C-Taste: Die Beschriftung kommt mit auf die Feedback-Ebene, in
+    /// Weiß (rot) oder Dunkel (grün), und wechselt live, ohne die View neu zu bauen.
+    #[test]
+    fn key_labels_follow_the_feedback_color() {
+        let mut rt = runtime();
+        let mut keyboard = plug(&mut rt, &[PIANO]);
+        let c = rt
+            .state
+            .timeline
+            .range
+            .iter()
+            .find(|k| k % 12 == 0)
+            .expect("ein C im Bereich");
+        assert!(rt.find(&format!("feedback-label-{c}")).is_some());
+        rt.state.toggle_play();
+        rt.frame(1.0 / 60.0);
+        let builds = rt.state.view_builds.get();
+        let i = live_index(&rt, c);
+        for _ in 0..2 {
+            keyboard.down(c);
+            rt.frame(1.0 / 60.0);
+            keyboard.up(c);
+            rt.frame(1.0 / 60.0);
+            let fill = rt.state.live.key_feedback_color[i].get();
+            let label = rt.state.live.key_feedback_label[i].get();
+            let expected = if fill == style::rgb(style::FEEDBACK_OK) {
+                style::label_on(style::FEEDBACK_OK)
+            } else {
+                assert_eq!(fill, style::rgb(style::FEEDBACK_WRONG));
+                style::label_on(style::FEEDBACK_WRONG)
+            };
+            assert_eq!(label, style::rgb(expected));
+        }
+        // Ein C ohne Note um die Position: falsch, weiße Schrift auf Rot.
+        let pos = rt.state.clock.position();
+        let wrong = rt
+            .state
+            .timeline
+            .range
+            .iter()
+            .filter(|k| k % 12 == 0)
+            .find(|&k| !practice::judge(&rt.state.timeline.onsets, pos, k, practice::window(1.0)))
+            .expect("ein falsches C");
+        keyboard.down(wrong);
+        rt.frame(1.0 / 60.0);
+        let j = live_index(&rt, wrong);
+        assert_eq!(
+            rt.state.live.key_feedback_color[j].get(),
+            style::rgb(style::FEEDBACK_WRONG)
+        );
+        assert_eq!(
+            rt.state.live.key_feedback_label[j].get(),
+            style::rgb(style::WHITE)
+        );
+        assert_eq!(rt.state.view_builds.get(), builds, "view ran");
+    }
+
+    /// Gerät weg, während der Warte-Modus wirkt und die Wiedergabe läuft: anhalten, Hinweis.
+    /// Wieder angesteckt: Hinweis weg, Warte-Modus wirkt wieder.
+    #[test]
+    fn losing_the_device_while_waiting_pauses_with_a_notice() {
+        let mut rt = runtime();
+        let mut keyboard = plug(&mut rt, &[PIANO]);
+        rt.state.toggle_wait();
+        rt.state.toggle_play();
+        rt.frame(0.1);
+        keyboard.down(60);
+        rt.frame(0.0);
+        unplug(&mut rt);
+        assert!(!rt.state.clock.is_playing());
+        assert_eq!(rt.state.input.notice.as_deref(), Some(DEVICE_LOST));
+        assert!(rt.find("input-notice").is_some());
+        assert!(element(&rt, "wait").disabled);
+        assert!(rt.state.clock.wait_plan().is_none());
+        assert!(
+            rt.state.live.key_pressed.iter().all(|k| k.get() == 0.0),
+            "gedrückte Tasten des alten Geräts sind los"
+        );
+
+        let _keyboard = plug(&mut rt, &[PIANO]);
+        assert!(rt.find("input-notice").is_none());
+        assert!(rt.state.wait_active(), "Warte-Modus bleibt eingeschaltet");
+
+        // Ohne Warte-Modus: Gerät weg ändert nichts an der Wiedergabe.
+        rt.state.toggle_wait();
+        rt.state.toggle_play();
+        unplug(&mut rt);
+        assert!(rt.state.clock.is_playing());
+        assert!(rt.state.input.notice.is_none());
+    }
+
+    /// Andere sichtbare Stimmen: neuer Plan an die Uhr.
+    #[test]
+    fn visibility_changes_renew_the_wait_plan() {
+        let mut rt = runtime();
+        let _keyboard = plug(&mut rt, &[PIANO]);
+        rt.state.toggle_wait();
+        let before = rt.state.clock.wait_plan().unwrap();
+        let voice = rt.state.mix.iter().position(|m| !m.visible).unwrap();
+        rt.state.toggle_visible(voice);
+        let after = rt.state.clock.wait_plan().unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(*after, rt.state.timeline.wait_plan());
+    }
+
+    /// Menü am Gerät: alle Eingänge, verbundener mit Haken; Wahl geht an den Watcher.
+    #[test]
+    fn the_device_menu_lists_inputs_and_chooses_one() {
+        let mut rt = runtime();
+        click(&mut rt, "device");
+        let menu = rt.popup_menu().expect("Menü offen").clone();
+        assert!(menu.find("none").is_some_and(|i| !i.is_enabled()));
+        rt.resolve_popup(None).unwrap();
+
+        let _keyboard = plug(&mut rt, &[PIANO, "Zweites Keyboard"]);
+        click(&mut rt, "device");
+        let menu = rt.popup_menu().expect("Menü offen").clone();
+        assert!(menu.find("device:0").is_some_and(|i| i.is_checked()));
+        assert!(menu.find("device:1").is_some_and(|i| !i.is_checked()));
+        assert!(menu.find("play-own").is_some_and(|i| !i.is_checked()));
+        rt.resolve_popup(Some("device:1")).unwrap();
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.input.slot.take_choice_for_test(),
+            Some(Some("Zweites Keyboard".into()))
+        );
+    }
+
+    /// „Meine Töne über die App spielen“: global gespeichert, Standard aus.
+    #[test]
+    fn play_own_notes_is_saved_globally() {
+        let dir = TempDir::new("play-own");
+        let rt = runtime_with(&dir);
+        assert!(!rt.state.input.play_own);
+        let mut rt = rt;
+        change(&mut rt, |s| ui::pick_device_menu(s, "play-own"));
+        assert!(rt.state.input.play_own);
+        rt.frame(1.1);
+        assert!(saved_text(&dir).contains("\"play_own_notes\": true"));
+        let rt = restart(rt, &dir);
+        assert!(rt.state.input.play_own);
+    }
+
+    /// Töne vom Keyboard gehen an die Uhr; über die App klingen sie nur mit dem Schalter.
+    #[test]
+    fn own_notes_reach_the_clock_with_the_sound_switch() {
+        let s = test_state();
+        let clock = gain_clock();
+        let sound = Arc::new(AtomicBool::new(false));
+        let feed = InputFeed::new(Arc::new(|| {}));
+        let mut side = InputSide::new(feed.clone(), sound.clone());
+        let mut keyboard = input::FakeKeyboard::plug(&feed);
+        keyboard.down(60);
+        keyboard.send(&[0x90, 60, 0]); // Velocity 0 = Note Off
+        side.drain(clock.as_ref(), &s.timeline, &s.live);
+        sound.store(true, Ordering::Relaxed);
+        keyboard.down(62);
+        side.drain(clock.as_ref(), &s.timeline, &s.live);
+        // Gerät neu verbunden: 62 gilt als losgelassen.
+        let _other = input::FakeKeyboard::plug(&feed);
+        side.drain(clock.as_ref(), &s.timeline, &s.live);
+        assert_eq!(
+            *clock.notes.lock().unwrap(),
+            vec![
+                (60, 100, false),
+                (60, 0, false),
+                (62, 100, true),
+                (62, 0, true)
+            ]
+        );
     }
 }

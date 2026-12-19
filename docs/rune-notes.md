@@ -226,9 +226,19 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 | Klick auf den Eintrag | alles wieder da (Stimmen, 45 %, Loop T. 40–44 an, 1:01) |
 | Anderer Song, dann Ablage → Zuletzt geöffnet → Bohemian | Liste „Etüde, Bohemian“, alles wieder da; ⌘Q schreibt ohne liegen gebliebene `.tmp` |
 
+## MIDI-Keyboard, Popup-Menü, Pulse (Schritt 10)
+- **`Live::pulse(active, rest, hold)`**: geglättete Bindungen laufen auf `active`, bleiben `hold` lang dort und gehen dann auf `rest`; `get()` und ungeglättete Bindungen lesen sofort `rest`. Wirkt also nur mit `live.smooth(Spring::new(d, b))`, Rückweg eigens per `.rest(Spring::new(…))`. `El::live_opacity` nimmt `impl Into<Binding<f32>>` (also auch eine geglättete Bindung). Farb-Bindungen (`live_fill`) springen immer, ohne Spring. Bei uns: Feedback grün/rot auf der Taste.
+- **Pulse im Headless-Snapshot:** `--snap … --at T` zeigt den Puls nicht (die Haltezeit läuft offenbar nicht in virtueller Zeit), die Test-`Runtime` schon (`frame(1/60)`: 0,52 → 1,0 → abklingend). Farben prüfen: kurz `set(1.0)` statt `pulse`, rendern, zurück.
+- **`El::disabled(true)`**: ausgegraut für Bedienhilfen und Tests (`ElementInfo.disabled`), ohne `on_press` ist es auch nicht klickbar. Die Optik (z. B. `.opacity(0.6)`) macht man selbst. `help(…)` bleibt als Tooltip.
+- **Natives Popup-Menü:** `tx.popup_menu(PopupMenu::new().item(PopupItem::new(id, titel).checked(b).enabled(b)).separator(), "anker-key", |s, picked: Option<&str>, tx| …)`; der Anker ist der Key des Elements, unter dem es aufgeht. Tests: nach dem Klick `rt.popup_menu()` (→ `PopupMenu`, `find(id)`, `is_checked()`, `is_enabled()`), `rt.resolve_popup(Some(id))` bzw. `None` zum Schließen.
+- **Flex:** Elemente schrumpfen ohne `.shrink()` nicht. `.shrink()` + `min_w(0)` an einem Chip mit Icon lässt ihn bis auf 0 zusammenfallen (Icon verschwand unter dem Nachbarn) – nur dort setzen, wo ein Text kürzen soll.
+- **`thread::park_timeout`** statt `sleep` im Display-Clock-Thread: Ein Anschlag (midir-Callback) weckt ihn per `unpark`, die Kontur erscheint ohne bis zu 1 Tick Verzögerung.
+- **midir 0.11 (CoreMIDI):** `MidiInput::connect` verbraucht den Client und gibt bei Fehler die Daten nicht zurück; pro Verbindung ein eigener `MidiInput`. `ignore(Ignore::All)` filtert SysEx/Clock/Active Sensing. Neue Geräte meldet CoreMIDI über die Run-Loop des Threads, der den ersten Client anlegt: den Scanner im Main-Thread erzeugen, danach in den Watcher-Thread schieben (`MidiInput` ist `Send`). Note On mit Velocity 0 = Note Off, Running Status kommt vor.
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)
+- [ ] Warum `Live::pulse` im `--snap --at`-Pfad nicht sichtbar wird (Wanduhr?)
 - [ ] Ob `App::on_frame_drawn` als Takt für die Display-Clock taugt (statt eigenem Thread)
 - [x] Datei-Dialog / Drag-and-drop (`examples/drop-files`), siehe *Spurwahl, Dateien öffnen*
 - [x] Tastatureingaben (`KeyEvent`) für Leertaste = Play/Pause

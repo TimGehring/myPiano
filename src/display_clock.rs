@@ -4,19 +4,28 @@
 //! Die Berechnung „Position → Live-Werte“ ist die reine Funktion [`Timeline::frame`]. Der Thread
 //! ([`DisplayClock::spawn`]) und Runes headless `poll` nutzen dieselbe Funktion über
 //! [`LiveTargets::show`].
+//!
+//! Töne vom MIDI-Keyboard holt [`InputSide`] ab (im Thread, headless in `poll`): Kontur der
+//! gedrückten Tasten, Feedback grün/rot und Weitergabe an die Uhr (Warte-Modus, Ton).
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
 use rune::{Color, Live, LiveText, Waker};
 
+use crate::input::InputFeed;
 use crate::keys::KeyRange;
 use crate::playback::Clock;
+use crate::practice::{self, KeySet, WaitPlan};
 use crate::song::Song;
 use crate::song::mix::VoiceMix;
+use crate::style;
 use crate::theory::chords::ChordTimeline;
+
+/// So lange bleibt das Feedback (grün/rot) voll stehen, bevor es ausblendet (`Live::pulse`).
+pub const FEEDBACK_HOLD: Duration = Duration::from_millis(140);
 
 /// Takt des Display-Clock-Threads während der Wiedergabe.
 const TICK: Duration = Duration::from_micros(8_333); // ~120 Hz
@@ -44,6 +53,9 @@ pub struct Timeline {
     pub px_per_s: f32,
     /// Akkorde des ganzen Songs (alle Stimmen, unabhängig von der Sichtbarkeit), geteilt.
     pub chords: Arc<ChordTimeline>,
+    /// (Beginn, Taste) aller Noten der sichtbaren Stimmen, nach Beginn sortiert: Feedback
+    /// ([`practice::judge`]) und Warte-Plan ([`Self::wait_plan`]).
+    pub onsets: Vec<(f64, u8)>,
 }
 
 /// Live-Werte für eine Position, berechnet von [`Timeline::frame`].
@@ -106,6 +118,7 @@ impl Timeline {
             .fold(None, |acc: Option<(u8, u8)>, m| {
                 Some(acc.map_or((m, m), |(lo, hi)| (lo.min(m), hi.max(m))))
             });
+        let onsets = notes.iter().map(|n| (n.start, n.midi)).collect();
         Timeline {
             notes,
             max_duration,
@@ -114,7 +127,13 @@ impl Timeline {
             duration_s: song.duration_s,
             px_per_s,
             chords,
+            onsets,
         }
+    }
+
+    /// Haltepunkte des Warte-Modus für die sichtbaren Stimmen.
+    pub fn wait_plan(&self) -> WaitPlan {
+        WaitPlan::build(self.onsets.iter().copied())
     }
 
     /// Ein leerer Frame passender Größe, zum Wiederverwenden mit [`Self::frame_into`].
@@ -192,6 +211,16 @@ pub struct LiveTargets {
     pub total: String,
     /// Leerer Text, einmal angelegt (Setzen ohne Allokation).
     blank: Arc<str>,
+    /// Tastenbereich der Arrays (wie [`Timeline::range`]).
+    pub range: KeyRange,
+    /// Pro Taste: auf dem Keyboard gedrückt (Deckkraft der Kontur, 0 oder 1).
+    pub key_pressed: Vec<Live<f32>>,
+    /// Pro Taste: Feedback eines Anschlags (Deckkraft, per [`Live::pulse`] kurz an) und seine
+    /// Farbe (grün richtig, rot falsch), dazu die Farbe der Beschriftung darauf
+    /// ([`style::label_on`]).
+    pub key_feedback: Vec<Live<f32>>,
+    pub key_feedback_color: Vec<Live<Color>>,
+    pub key_feedback_label: Vec<Live<Color>>,
 }
 
 /// Was [`LiveTargets::show`] zuletzt gesetzt hat, damit Texte nur bei Änderungen neu gesetzt
@@ -232,6 +261,37 @@ impl LiveTargets {
             progress: Arc::new(AtomicU32::new(0)),
             total,
             blank: Arc::from(""),
+            range: timeline.range,
+            key_pressed: (0..timeline.range.len()).map(|_| Live::new(0.0)).collect(),
+            key_feedback: (0..timeline.range.len()).map(|_| Live::new(0.0)).collect(),
+            key_feedback_color: (0..timeline.range.len())
+                .map(|_| Live::new(style::rgb(style::FEEDBACK_OK)))
+                .collect(),
+            key_feedback_label: (0..timeline.range.len())
+                .map(|_| Live::new(style::rgb(style::label_on(style::FEEDBACK_OK))))
+                .collect(),
+        }
+    }
+
+    /// Kontur für die gedrückten Tasten (Tasten außerhalb des Bereichs haben keine).
+    pub fn show_pressed(&self, held: KeySet) {
+        for (i, live) in self.key_pressed.iter().enumerate() {
+            let midi = self.range.first + i as u8;
+            live.set(if held.contains(midi) { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// Feedback für einen Anschlag: kurz grün (`ok`) oder rot auf der Taste.
+    pub fn flash(&self, key: u8, ok: bool) {
+        if let Some(i) = self.range.index(key) {
+            let color = if ok {
+                style::FEEDBACK_OK
+            } else {
+                style::FEEDBACK_WRONG
+            };
+            self.key_feedback_color[i].set(style::rgb(color));
+            self.key_feedback_label[i].set(style::rgb(style::label_on(color)));
+            self.key_feedback[i].pulse(1.0, 0.0, FEEDBACK_HOLD);
         }
     }
 
@@ -292,6 +352,56 @@ pub fn stop_at_end(clock: &dyn Clock, duration_s: f64) -> bool {
     }
 }
 
+/// Liest die Töne vom Keyboard ([`InputFeed`]) und verteilt sie: Kontur der gedrückten Tasten,
+/// Feedback (nur während der Wiedergabe, auch beim Warten), [`Clock::note_input`] (Warte-Modus,
+/// „über die App spielen“). Lebt im Display-Clock-Thread, headless im `State`.
+pub struct InputSide {
+    feed: InputFeed,
+    /// „Meine Töne über die App spielen“, gesetzt vom UI-Thread.
+    sound: Arc<AtomicBool>,
+    held: KeySet,
+    generation: u64,
+}
+
+impl InputSide {
+    pub fn new(feed: InputFeed, sound: Arc<AtomicBool>) -> InputSide {
+        InputSide {
+            feed,
+            sound,
+            held: KeySet::EMPTY,
+            generation: 0,
+        }
+    }
+
+    /// Alles abholen und verteilen. Hat die Verbindung gewechselt (Gerät weg oder neu), gelten
+    /// vorher alle gedrückten Tasten als losgelassen: Ein abgezogenes Gerät schickt kein Note Off.
+    pub fn drain(&mut self, clock: &dyn Clock, timeline: &Timeline, targets: &LiveTargets) {
+        let sound = self.sound.load(Ordering::Relaxed);
+        if self.feed.reconnected(&mut self.generation) {
+            for key in self.held.iter() {
+                clock.note_input(key, 0, sound);
+            }
+            self.held = KeySet::EMPTY;
+        }
+        let held = &mut self.held;
+        self.feed.drain(|msg| {
+            if msg.velocity > 0 {
+                *held = held.with(msg.key);
+                clock.note_input(msg.key, msg.velocity, sound);
+                if clock.is_playing() {
+                    let window = practice::window(clock.speed());
+                    let ok = practice::judge(&timeline.onsets, clock.position(), msg.key, window);
+                    targets.flash(msg.key, ok);
+                }
+            } else {
+                *held = held.without(msg.key);
+                clock.note_input(msg.key, 0, sound);
+            }
+        });
+        targets.show_pressed(self.held);
+    }
+}
+
 /// Vorschau-Position beim Ziehen auf der Fortschrittsleiste: Solange sie gesetzt ist, zeigt
 /// die Display-Clock sie statt der Uhr (die Uhr bekommt erst beim Loslassen ein Seek). Klone
 /// teilen sich den Wert; lock-frei (`f64`-Bits, NaN = keine).
@@ -338,12 +448,14 @@ pub struct DisplayClock {
 impl DisplayClock {
     /// Startet den Thread. Er rechnet während der Wiedergabe mit ~120 Hz und schläft (`park`)
     /// bei Pause. Nach jeder Änderung an der Clock [`Self::wake`] aufrufen. Am Songende hält er
-    /// die Clock an und ruft `rebuild`, damit die View den Play-Button aktualisiert.
+    /// die Clock an und ruft `rebuild`, damit die View den Play-Button aktualisiert. `input`:
+    /// Töne vom Keyboard; ein Anschlag weckt ihn (`unpark`), auch während der Wiedergabe.
     pub fn spawn(
         clock: Arc<dyn Clock>,
         scrub: Scrub,
         shown: Shown,
         rebuild: Waker,
+        mut input: InputSide,
     ) -> DisplayClock {
         let shown = Arc::new(Mutex::new(Arc::new(shown)));
         let slot = shown.clone();
@@ -366,11 +478,13 @@ impl DisplayClock {
                     if scrubbing.is_none() && stop_at_end(clock.as_ref(), now.timeline.duration_s) {
                         rebuild();
                     }
+                    input.drain(clock.as_ref(), &now.timeline, &now.targets);
                     let pos = scrubbing.unwrap_or_else(|| clock.position());
                     now.timeline.frame_into(pos, &mut frame);
                     now.targets.show(&frame, &mut cache);
                     if clock.is_playing() {
-                        thread::sleep(TICK);
+                        // Nicht `sleep`: Ein Anschlag (`unpark`) soll sofort ankommen.
+                        thread::park_timeout(TICK);
                     } else {
                         // Ein `wake()` zwischen `is_playing` und `park` geht nicht verloren:
                         // `unpark` vorher lässt das nächste `park` sofort zurückkehren.
@@ -387,6 +501,11 @@ impl DisplayClock {
 
     pub fn wake(&self) {
         self.thread.unpark();
+    }
+
+    /// Der Thread (der Keyboard-Feed weckt ihn nach jedem Anschlag).
+    pub fn thread(&self) -> Thread {
+        self.thread.clone()
     }
 
     /// Tauscht Timeline und Live-Ziele aus (neue Stimmenwahl, neuer Song) und weckt den Thread.

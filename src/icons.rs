@@ -1,4 +1,4 @@
-//! SVG-Icons der Bedienleiste und Seitenleiste, 16-pt-Raster, Strich 1,5 pt (wie Runes
+//! SVG-Icons der Bedienleiste und Seitenleiste (auch Warte-Modus und MIDI-Keyboard), 16-pt-Raster, Strich 1,5 pt (wie Runes
 //! Beispiel `cursed-settings`). Gefärbt wird mit `.color()` (`currentColor`).
 
 use rune::Icon;
@@ -83,4 +83,23 @@ stroke_icon!(
     CLOSE,
     "mypiano-close",
     r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"/>"#
+);
+
+/// MIDI-Keyboard (Gerät in der Bedienleiste): Tastatur von oben, zwei schwarze Tasten.
+pub static KEYBOARD: Icon = Icon {
+    name: "mypiano-keyboard",
+    view: 16.0,
+    body: concat!(
+        r#"<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"#,
+        r#"<rect x="1.75" y="3.25" width="12.5" height="9.5" rx="1.5"/><path d="M6 9V12.75M10 9V12.75"/>"#,
+        "</g>",
+        r#"<path d="M4.75 3.25H7.25V9H4.75ZM8.75 3.25H11.25V9H8.75Z" fill="currentColor"/>"#
+    ),
+};
+
+// Warte-Modus: Sanduhr.
+stroke_icon!(
+    WAIT,
+    "mypiano-wait",
+    r#"<path d="M4 2.25H12M4 13.75H12M5 2.25C5 5.25 8 6 8 8C8 10 5 10.75 5 13.75M11 2.25C11 5.25 8 6 8 8C8 10 11 10.75 11 13.75"/>"#
 );

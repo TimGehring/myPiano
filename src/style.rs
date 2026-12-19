@@ -53,6 +53,25 @@ pub const NOTE_LABEL_LIGHT: u32 = WHITE;
 pub const NOTICE_BG: u32 = 0x3a2a12;
 pub const NOTICE_TEXT: u32 = 0xffc266;
 
+/// MIDI-Keyboard (Schritt 10): Feedback eines Anschlags auf der Taste, richtig und falsch.
+/// Mittlere Helligkeit, damit beide auf weißen **und** schwarzen Tasten ≥ 3 : 1 erreichen
+/// (WCAG 1.4.11, Nicht-Text-Kontrast); kräftiger und dunkler als die Stimmen-Grün/-Rot der
+/// Palette, damit sie nicht wie ein Glow aussehen. Die Tastenbeschriftung darauf wählt
+/// [`label_on`] (Weiß auf Rot 4,66 : 1, Dunkel auf Grün 4,87 : 1); dafür ist das Rot etwas
+/// dunkler als 0xe0383e, auf dem weder Weiß noch Dunkel 4,5 : 1 erreichte.
+pub const FEEDBACK_OK: u32 = 0x1f9d55;
+pub const FEEDBACK_WRONG: u32 = 0xd9343a;
+/// Kontur einer gedrückten Taste: Ring außen weiß, innen dunkel. Ein weißer Rahmen allein wäre
+/// auf weißen Tasten unsichtbar, ein dunkler auf schwarzen; zusammen tragen sie auf beiden und
+/// über jedem Glow.
+pub const PRESSED_RING_OUTER: u32 = WHITE;
+pub const PRESSED_RING_INNER: u32 = BG;
+/// Breite der beiden Ringe (Punkte).
+pub const PRESSED_RING_W: f32 = 2.0;
+pub const PRESSED_RING_INNER_W: f32 = 1.5;
+/// Gerätename in der Bedienleiste: höchstens so breit (gekürzt mit „…“).
+pub const DEVICE_MAX_W: f32 = 140.0;
+
 /// Reines Weiß und Schwarz, nur mit Deckkraft verwendet (Überlagerungen, Linien, Streifen).
 pub const WHITE: u32 = 0xffffff;
 pub const BLACK: u32 = 0x000000;
@@ -150,6 +169,16 @@ pub fn contrast(a: u32, b: u32) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Textfarbe auf einer farbigen Fläche: Weiß oder die dunkle Tastenfarbe, je nachdem, was mehr
+/// Kontrast hat.
+pub fn label_on(bg: u32) -> u32 {
+    if contrast(WHITE, bg) >= contrast(KEY_BLACK, bg) {
+        WHITE
+    } else {
+        KEY_BLACK
+    }
+}
+
 // ─────────── Radien ───────────
 
 pub const RADIUS_CONTROL: f32 = 8.0;
@@ -194,9 +223,10 @@ pub const NARROW_W: f32 = 1100.0;
 /// Was in der Bedienleiste zuerst wegfällt, wenn sie nicht mehr passt (Reihenfolge laut
 /// Spezifikation: Tempo-Label → Infozeile → Gesamtdauer). Das Tempo-Label fällt schon bei
 /// [`NARROW_W`]. Die beiden Schwellen sind aus den Breiten der Gruppen geschätzt (Mitte fest
-/// ~250 pt, rechts schmal ~260 pt, links Icon + Titel).
+/// ~300 pt mit Warte-Schalter, rechts schmal ~300 pt mit Keyboard-Icon, links Icon + Titel);
+/// `the_toolbar_fits_with_a_keyboard_at_every_width` prüft jede Breite.
 pub const HIDE_INFO_W: f32 = 860.0;
-pub const HIDE_TOTAL_W: f32 = 780.0;
+pub const HIDE_TOTAL_W: f32 = 820.0;
 /// Kleinstes Fenster, bis zu dem die Bedienleiste noch ohne Umbruch passt.
 pub const MIN_WINDOW: (f32, f32) = (720.0, 560.0);
 
@@ -217,6 +247,9 @@ pub const SMALL_BTN: f32 = 32.0;
 pub const ICON: f32 = 16.0;
 pub const SPEED_SLIDER_W: f32 = 140.0;
 pub const SPEED_SLIDER_W_NARROW: f32 = 80.0;
+/// Unter [`HIDE_TOTAL_W`] (Warte-Schalter und Keyboard-Icon brauchen Platz): noch kürzer, und
+/// der Trenner vor „Aa“ fällt weg.
+pub const SPEED_SLIDER_W_TIGHT: f32 = 52.0;
 
 pub const PROGRESS_H: f32 = 44.0;
 pub const PROGRESS_TRACK_H: f32 = 24.0;
@@ -347,6 +380,34 @@ mod tests {
     fn secondary_text_and_key_labels_are_readable() {
         assert!(contrast(TEXT_2, SURFACE) >= 4.5);
         assert!(contrast(KEY_LABEL, KEY_WHITE) >= 4.5);
+    }
+
+    /// Feedback und Kontur sind auf weißen und schwarzen Tasten sichtbar (≥ 3 : 1), und Grün
+    /// und Rot unterscheiden sich von den Stimmenfarben.
+    #[test]
+    fn keyboard_feedback_stands_out_on_every_key() {
+        for c in [FEEDBACK_OK, FEEDBACK_WRONG] {
+            for key in [KEY_WHITE, KEY_BLACK] {
+                let ratio = contrast(c, key);
+                assert!(ratio >= 3.0, "{c:06x} auf {key:06x}: {ratio:.2}");
+            }
+            assert!(!VOICE_PALETTE.contains(&c));
+        }
+        assert!(contrast(PRESSED_RING_INNER, KEY_WHITE) >= 3.0);
+        assert!(contrast(PRESSED_RING_OUTER, KEY_BLACK) >= 3.0);
+        assert!(contrast(PRESSED_RING_OUTER, PRESSED_RING_INNER) >= 3.0);
+    }
+
+    /// Die Tastenbeschriftung bleibt während des Aufleuchtens lesbar (Text, ≥ 4,5 : 1).
+    #[test]
+    fn key_labels_stay_readable_on_feedback() {
+        for c in [FEEDBACK_OK, FEEDBACK_WRONG] {
+            let label = label_on(c);
+            let ratio = contrast(label, c);
+            assert!(ratio >= 4.5, "{label:06x} auf {c:06x}: {ratio:.2}");
+        }
+        assert_eq!(label_on(FEEDBACK_WRONG), WHITE);
+        assert_eq!(label_on(FEEDBACK_OK), KEY_BLACK);
     }
 
     #[test]

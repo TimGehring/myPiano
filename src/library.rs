@@ -101,6 +101,9 @@ pub struct Globals {
     pub note_names: bool,
     /// Wahl der Seitenleiste per Button (`None`: Automatik).
     pub sidebar: Option<SidebarChoice>,
+    /// „Meine Töne über die App spielen“ (MIDI-Keyboard). Standard aus: Viele E-Pianos klingen
+    /// selbst, dann wäre jeder Ton doppelt.
+    pub play_own_notes: bool,
 }
 
 impl Default for Globals {
@@ -108,6 +111,7 @@ impl Default for Globals {
         Globals {
             note_names: true,
             sidebar: None,
+            play_own_notes: false,
         }
     }
 }
@@ -418,6 +422,7 @@ pub fn to_json(lib: &Library) -> String {
             obj(vec![
                 ("note_names", Value::Bool(lib.globals.note_names)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
+                ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
             ]),
         ),
         (
@@ -521,6 +526,7 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
     let globals = Globals {
         note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
+        play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
     };
     let mut songs: Vec<SongEntry> = Vec::new();
     for e in doc
@@ -684,6 +690,7 @@ mod tests {
                     open: false,
                     narrow: true,
                 }),
+                play_own_notes: true,
             },
             songs: Vec::new(),
         };
@@ -732,7 +739,7 @@ mod tests {
     fn bad_fields_fall_back_to_defaults() {
         let text = r#"{
           "schema": 1,
-          "globals": { "note_names": "ja", "sidebar": { "open": 1 } },
+          "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1 },
           "songs": [
             { "key": "aa", "path": "/x.mid", "speed_pct": "schnell", "position_s": -4,
               "loop": { "start": 8, "end": 4, "on": true },

@@ -14,4 +14,6 @@
   - [[0008-loop-und-fortschrittsleiste]]
   - [[0009-ui-tokens-und-responsive]]
   - [[0010-app-bundle]]
+  - [[0011-bibliothek-pro-song]]
+  - [[0012-midi-keyboard-und-warte-modus]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

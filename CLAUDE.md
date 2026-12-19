@@ -6,7 +6,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - Rust (Toolchain gepinnt in `rust-toolchain.toml`, gleich wie Rune)
 - UI: [Rune](https://github.com/anomalyco/rune), pre-release, gepinnt auf eine `dev`-rev in `Cargo.toml`; Controls (Slider) aus `rune-kit`, gleiche rev
 - `midly` (MIDI), `rustysynth` + `cpal` (Audio, SoundFont siehe `docs/decisions/0005-soundfont.md`), `rtrb` + `triple_buffer` (Audio-Thread)
-- Geplant: `midir` (MIDI-Keyboard)
+- `midir` (MIDI-Keyboard, siehe `docs/decisions/0012-midi-keyboard-und-warte-modus.md`)
 
 ## Arbeitsweise
 - Architektur, Planung und Backlog entstehen im Chat und landen in `docs/`. Implementiert wird hier mit Claude Code.

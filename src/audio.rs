@@ -32,11 +32,16 @@ use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use crate::playback::{
     Clock, ClockAnchor, Command, LoopSpan, MidiEvent, Sequencer, Synth, Transport,
 };
+use crate::practice::WaitPlan;
 use crate::song::{ControlKind, Song};
 
 /// Platz für Befehle, die der Audio-Thread noch nicht abgeholt hat. Er holt bei jedem Puffer
-/// (alle paar ms) alle ab; 256 reichen auch für schnelles Ziehen am Tempo-Regler.
+/// (alle paar ms) alle ab; 256 reichen auch für schnelles Ziehen am Tempo-Regler und für
+/// schnelles Spielen auf dem Keyboard (ein Befehl pro Anschlag und pro Loslassen).
 const COMMAND_CAPACITY: usize = 256;
+/// Warte-Pläne auf dem Weg zum Audio-Thread und alte auf dem Rückweg (zum Freigeben).
+const PLAN_CAPACITY: usize = 4;
+const TRASH_CAPACITY: usize = 8;
 /// Frames pro Render-Durchgang. Größere cpal-Puffer werden in mehreren Durchgängen gefüllt.
 const MAX_FRAMES: usize = 4096;
 
@@ -69,7 +74,8 @@ impl Published {
     ///
     /// Gefaltet wird erst danach: Linear ist die Extrapolation über einen Loop-Umbruch hinweg
     /// stetig, vorwärts (über B hinaus → ab A) wie rückwärts (kurz nach dem Umbruch ist noch
-    /// das Ende vor B zu hören).
+    /// das Ende vor B zu hören). Im Warte-Modus endet sie am nächsten Haltepunkt
+    /// (`anchor.until`), dort steht auch der Ton.
     pub fn position(&self, now: f64) -> f64 {
         let a = &self.anchor;
         let linear = if a.playing {
@@ -77,7 +83,7 @@ impl Published {
         } else {
             a.pos
         };
-        a.fold(linear)
+        a.fold(linear.min(a.until))
     }
 }
 
@@ -96,14 +102,60 @@ impl Default for Published {
 
 // ───────────────────────────── Engine (Audio-Thread) ─────────────────────────────
 
+/// Die Ringpuffer zwischen [`AudioClock`] (UI-Seite) und [`Engine`] (Audio-Thread).
+pub struct EngineLinks {
+    commands: Consumer<(u64, Command)>,
+    plans: Consumer<Option<Arc<WaitPlan>>>,
+    trash: Producer<Arc<WaitPlan>>,
+    publish: triple_buffer::Input<Published>,
+}
+
+/// Die UI-Seite der Ringpuffer, für [`AudioClock::new`].
+pub struct ClockLinks {
+    commands: Producer<(u64, Command)>,
+    plans: Producer<Option<Arc<WaitPlan>>>,
+    trash: Consumer<Arc<WaitPlan>>,
+    published: triple_buffer::Output<Published>,
+}
+
+/// Legt alle Ringpuffer für einen Stream an.
+pub fn links() -> (EngineLinks, ClockLinks) {
+    let (commands_in, commands_out) = RingBuffer::new(COMMAND_CAPACITY);
+    let (plans_in, plans_out) = RingBuffer::new(PLAN_CAPACITY);
+    let (trash_in, trash_out) = RingBuffer::new(TRASH_CAPACITY);
+    let (publish, published) = triple_buffer::TripleBuffer::new(&Published::default()).split();
+    (
+        EngineLinks {
+            commands: commands_out,
+            plans: plans_out,
+            trash: trash_in,
+            publish,
+        },
+        ClockLinks {
+            commands: commands_in,
+            plans: plans_in,
+            trash: trash_out,
+            published,
+        },
+    )
+}
+
 /// Alles, was im Audio-Callback läuft.
 pub struct Engine<S> {
     transport: Transport,
     synth: S,
-    commands: Consumer<(u64, Command)>,
-    publish: triple_buffer::Input<Published>,
+    /// Eigener Synth für die Töne vom MIDI-Keyboard („Meine Töne über die App spielen“): Ein
+    /// Seek (`Reset`) des Song-Synths schneidet sie so nicht ab, und kein Kanal des Songs wird
+    /// belegt.
+    live: S,
+    links: EngineLinks,
+    /// Alter Warte-Plan, der noch nicht zurück in den UI-Thread passte (wird nie hier
+    /// freigegeben).
+    pending_trash: Option<Arc<WaitPlan>>,
     left: Vec<f32>,
     right: Vec<f32>,
+    live_left: Vec<f32>,
+    live_right: Vec<f32>,
     sample_rate: f64,
     channels: usize,
     applied: u64,
@@ -114,18 +166,21 @@ impl<S: Synth> Engine<S> {
     pub fn new(
         transport: Transport,
         synth: S,
-        commands: Consumer<(u64, Command)>,
-        publish: triple_buffer::Input<Published>,
+        live: S,
+        links: EngineLinks,
         sample_rate: u32,
         channels: usize,
     ) -> Engine<S> {
         Engine {
             transport,
             synth,
-            commands,
-            publish,
+            live,
+            links,
+            pending_trash: None,
             left: vec![0.0; MAX_FRAMES],
             right: vec![0.0; MAX_FRAMES],
+            live_left: vec![0.0; MAX_FRAMES],
+            live_right: vec![0.0; MAX_FRAMES],
             sample_rate: f64::from(sample_rate),
             channels: channels.max(1),
             applied: 0,
@@ -133,10 +188,51 @@ impl<S: Synth> Engine<S> {
         }
     }
 
+    /// Neue Warte-Pläne übernehmen. Der alte geht über den Rückgabe-Ring zurück; passt er nicht,
+    /// bleibt er hier liegen, und neue warten, bis Platz ist.
+    fn take_plans(&mut self) {
+        loop {
+            if let Some(old) = self.pending_trash.take()
+                && let Err(rtrb::PushError::Full(old)) = self.links.trash.push(old)
+            {
+                self.pending_trash = Some(old);
+                return;
+            }
+            let Ok(plan) = self.links.plans.pop() else {
+                return;
+            };
+            self.pending_trash = self.transport.set_wait_plan(plan);
+        }
+    }
+
+    /// Ein Ton vom Keyboard: auf dem eigenen Synth (Anschlag nur mit `sound`, Loslassen immer,
+    /// damit nichts hängt, wenn der Schalter inzwischen aus ist).
+    fn play_live(&mut self, command: Command) {
+        if let Command::NoteInput {
+            key,
+            velocity,
+            sound,
+        } = command
+        {
+            let key = key & 0x7f;
+            if velocity == 0 {
+                self.live.midi(MidiEvent::NoteOff { channel: 0, key });
+            } else if sound {
+                self.live.midi(MidiEvent::NoteOn {
+                    channel: 0,
+                    key,
+                    velocity: velocity.min(127),
+                });
+            }
+        }
+    }
+
     /// Ein cpal-Callback: Befehle anwenden, `data` (interleaved) füllen, Anker veröffentlichen.
     /// `playback_s`: Stream-Zeit, zu der das erste Frame von `data` zu hören ist.
     pub fn process(&mut self, data: &mut [f32], playback_s: f64, latency_s: f64) {
-        while let Ok((seq, command)) = self.commands.pop() {
+        self.take_plans();
+        while let Ok((seq, command)) = self.links.commands.pop() {
+            self.play_live(command);
             self.transport.apply(command, &mut self.synth);
             self.applied = seq;
         }
@@ -146,6 +242,7 @@ impl<S: Synth> Engine<S> {
             speed: self.transport.speed(),
             playing: self.transport.is_playing(),
             looping: self.transport.engaged_loop(),
+            until: self.transport.until_linear(),
         };
         let floor = self.transport.floor();
         let frames = data.len() / self.channels;
@@ -154,6 +251,12 @@ impl<S: Synth> Engine<S> {
             let (left, right) = (&mut self.left[..n], &mut self.right[..n]);
             self.transport
                 .render(self.sample_rate, &mut self.synth, left, right);
+            let (live_left, live_right) = (&mut self.live_left[..n], &mut self.live_right[..n]);
+            self.live.render(live_left, live_right);
+            for i in 0..n {
+                left[i] += live_left[i];
+                right[i] += live_right[i];
+            }
             for (i, frame) in chunk.chunks_exact_mut(self.channels).enumerate() {
                 match frame {
                     [mono] => *mono = 0.5 * (left[i] + right[i]),
@@ -167,7 +270,7 @@ impl<S: Synth> Engine<S> {
             }
         }
         self.callbacks += 1;
-        self.publish.write(Published {
+        self.links.publish.write(Published {
             anchor,
             applied: self.applied,
             buffer_frames: frames as u32,
@@ -214,6 +317,11 @@ impl Synth for RustySynth {
 
 struct ClockSide {
     commands: Producer<(u64, Command)>,
+    plans: Producer<Option<Arc<WaitPlan>>>,
+    /// Alte Pläne vom Audio-Thread, hier freigegeben.
+    trash: Consumer<Arc<WaitPlan>>,
+    /// Zuletzt geschickter Warte-Plan.
+    plan: Option<Arc<WaitPlan>>,
     published: triple_buffer::Output<Published>,
     /// Nummer des zuletzt gesendeten Befehls.
     sent: u64,
@@ -256,16 +364,15 @@ pub struct AudioClock {
 }
 
 impl AudioClock {
-    pub fn new(
-        commands: Producer<(u64, Command)>,
-        published: triple_buffer::Output<Published>,
-        now: Box<dyn Fn() -> f64 + Send + Sync>,
-    ) -> AudioClock {
+    pub fn new(links: ClockLinks, now: Box<dyn Fn() -> f64 + Send + Sync>) -> AudioClock {
         AudioClock {
             now,
             side: Mutex::new(ClockSide {
-                commands,
-                published,
+                commands: links.commands,
+                plans: links.plans,
+                trash: links.trash,
+                plan: None,
+                published: links.published,
                 sent: 0,
                 predicted: ClockAnchor::START,
                 loop_span: None,
@@ -273,8 +380,12 @@ impl AudioClock {
         }
     }
 
+    /// Die UI-Seite, gesperrt. Gibt dabei alte Warte-Pläne frei, die der Audio-Thread
+    /// zurückgeschickt hat (die Display-Clock fragt ~120 Mal pro Sekunde).
     fn side(&self) -> std::sync::MutexGuard<'_, ClockSide> {
-        self.side.lock().unwrap_or_else(|e| e.into_inner())
+        let mut side = self.side.lock().unwrap_or_else(|e| e.into_inner());
+        while side.trash.pop().is_ok() {}
+        side
     }
 
     fn anchor(&self) -> ClockAnchor {
@@ -287,9 +398,12 @@ impl AudioClock {
     fn send(&self, make: impl FnOnce(&ClockAnchor, f64) -> (Command, ClockAnchor)) {
         let now = (self.now)();
         let mut side = self.side();
+        // Ohne Grenze: Die veröffentlichte gilt in den linearen Koordinaten des Audio-Threads,
+        // nicht an der gefalteten Position, und die Vorhersage gilt nur bis zum nächsten Puffer.
         let base = ClockAnchor {
             pos: side.position(now),
             at: now,
+            until: f64::INFINITY,
             ..side.anchor()
         };
         let (command, predicted) = make(&base, now);
@@ -355,9 +469,38 @@ impl Clock for AudioClock {
     /// Nummer des letzten Befehls hinaus, die Bestätigung (`applied ≥ sent`) bleibt gültig, und
     /// die Position läuft ohne Umweg über die Vorhersage weiter.
     fn set_voice_gain(&self, voice: usize, gain: f32) {
+        self.send_unanchored(Command::SetVoiceGain { voice, gain });
+    }
+    /// Wie [`Self::set_voice_gain`]: ändert den Anker nicht selbst. Gibt der Ton einen
+    /// Haltepunkt frei, läuft die Position mit dem nächsten veröffentlichten Anker weiter.
+    fn note_input(&self, key: u8, velocity: u8, sound: bool) {
+        self.send_unanchored(Command::NoteInput {
+            key,
+            velocity,
+            sound,
+        });
+    }
+    /// Der Plan geht über einen eigenen Ring an den Audio-Thread (als `Arc`, nicht kopierbar);
+    /// den alten schickt er zurück. Ist der Ring voll (der Audio-Thread steht), wird nichts
+    /// geändert.
+    fn set_wait(&self, plan: Option<Arc<WaitPlan>>) {
+        let mut side = self.side();
+        match side.plans.push(plan.clone()) {
+            Ok(()) => side.plan = plan,
+            Err(_) => eprintln!("Audio: Warte-Plan verworfen, Audio-Thread antwortet nicht"),
+        }
+    }
+    fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
+        self.side().plan.clone()
+    }
+}
+
+impl AudioClock {
+    /// Befehl, der den Anker nicht ändert: geht mit der Nummer des letzten Befehls hinaus, die
+    /// Bestätigung (`applied ≥ sent`) bleibt gültig.
+    fn send_unanchored(&self, command: Command) {
         let mut side = self.side();
         let seq = side.sent;
-        let command = Command::SetVoiceGain { voice, gain };
         if side.commands.push((seq, command)).is_err() {
             eprintln!("Audio: Befehl {command:?} verworfen, Audio-Thread antwortet nicht");
         }
@@ -456,14 +599,16 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
     let settings = SynthesizerSettings::new(sample_rate as i32);
     let synth =
         Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
+    // Zweiter Synth für das Keyboard: dieselbe SoundFont (geteilt), Kanal 0 = Klavier.
+    let live =
+        Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
 
-    let (producer, consumer) = RingBuffer::new(COMMAND_CAPACITY);
-    let (input, output) = triple_buffer::TripleBuffer::new(&Published::default()).split();
+    let (engine_links, clock_links) = links();
     let mut engine = Engine::new(
         Transport::new(Sequencer::new(song)),
         RustySynth(synth),
-        consumer,
-        input,
+        RustySynth(live),
+        engine_links,
         sample_rate,
         channels,
     );
@@ -496,7 +641,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         stream_seconds(stream.now())
     });
     Ok(AudioOutput {
-        clock: Arc::new(AudioClock::new(producer, output, now)),
+        clock: Arc::new(AudioClock::new(clock_links, now)),
         description,
         font,
     })
@@ -511,6 +656,17 @@ mod tests {
     #[derive(Default)]
     struct FakeSynth {
         events: Vec<MidiEvent>,
+        /// Rendert Stille (der Live-Synth im Test), sonst konstant ±0,25.
+        silent: bool,
+    }
+
+    impl FakeSynth {
+        fn silent() -> FakeSynth {
+            FakeSynth {
+                silent: true,
+                ..FakeSynth::default()
+            }
+        }
     }
 
     impl Synth for FakeSynth {
@@ -518,8 +674,9 @@ mod tests {
             self.events.push(event);
         }
         fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-            left.fill(0.25);
-            right.fill(-0.25);
+            let level = if self.silent { 0.0 } else { 0.25 };
+            left.fill(level);
+            right.fill(-level);
         }
     }
 
@@ -547,21 +704,19 @@ mod tests {
     /// Engine + AudioClock wie im echten Start, aber mit Fake-Synth und Fake-Uhr
     /// (Stream-Zeit in Nanosekunden).
     fn setup(channels: usize) -> (Engine<FakeSynth>, AudioClock, Arc<AtomicU64>) {
-        let (producer, consumer) = RingBuffer::new(COMMAND_CAPACITY);
-        let (input, output) = triple_buffer::TripleBuffer::new(&Published::default()).split();
+        let (engine_links, clock_links) = links();
         let engine = Engine::new(
             Transport::new(Sequencer::new(&song())),
             FakeSynth::default(),
-            consumer,
-            input,
+            FakeSynth::silent(),
+            engine_links,
             SR,
             channels,
         );
         let nanos = Arc::new(AtomicU64::new(0));
         let source = nanos.clone();
         let clock = AudioClock::new(
-            producer,
-            output,
+            clock_links,
             Box::new(move || source.load(Ordering::SeqCst) as f64 / 1e9),
         );
         (engine, clock, nanos)
@@ -976,5 +1131,156 @@ mod tests {
         let max_latency = latencies.iter().cloned().fold(0.0, f64::max);
         assert!(lag >= -0.002 && lag < max_latency + 0.05, "lag {lag}");
         assert!(frames.iter().all(|&f| f > 0));
+    }
+
+    // ─────────── Warte-Modus und Keyboard ───────────
+
+    fn wait_plan(gates: &[(f64, u8)]) -> Arc<WaitPlan> {
+        Arc::new(WaitPlan::build(gates.iter().copied()))
+    }
+
+    /// Die Anzeige läuft nie über den Haltepunkt (auch nicht in der Extrapolation zwischen den
+    /// Puffern) und läuft weiter, sobald der Ton freigibt.
+    #[test]
+    fn the_clock_stops_at_the_gate_and_follows_the_release() {
+        let (mut engine, clock, now) = setup(2);
+        let mut data = vec![0.0; 480 * 2]; // 10 ms
+        let latency = 0.025;
+        clock.set_wait(Some(wait_plan(&[(0.1, 60)])));
+        clock.play();
+        let mut t = 1.0;
+        let mut callback = |engine: &mut Engine<FakeSynth>, t: f64| {
+            set_now(&now, t);
+            engine.process(&mut data, t + latency, latency);
+            for j in 0..10 {
+                set_now(&now, t + 0.001 * f64::from(j));
+                let pos = clock.position();
+                assert!(pos <= 0.1 + 1e-12, "bei {t}: {pos} hinter dem Haltepunkt");
+            }
+        };
+        for _ in 0..30 {
+            callback(&mut engine, t);
+            t += 0.010;
+        }
+        set_now(&now, t);
+        assert!(
+            (clock.position() - 0.1).abs() < 1e-12,
+            "steht am Haltepunkt"
+        );
+        assert!(clock.is_playing());
+        assert!(engine.transport.is_holding());
+        clock.note_input(60, 80, false);
+        set_now(&now, t);
+        engine.process(&mut data, t + latency, latency);
+        assert!(!engine.transport.is_holding());
+        set_now(&now, t + latency + 0.005);
+        assert!(
+            (clock.position() - 0.105).abs() < 1e-9,
+            "{}",
+            clock.position()
+        );
+    }
+
+    /// Der alte Plan kommt über den Rückgabe-Ring zurück und wird auf der UI-Seite freigegeben.
+    #[test]
+    fn wait_plans_travel_to_the_audio_thread_and_back() {
+        let (mut engine, clock, _now) = setup(2);
+        let mut data = vec![0.0; 64 * 2];
+        let first = wait_plan(&[(1.0, 60)]);
+        clock.set_wait(Some(first.clone()));
+        assert_eq!(Arc::strong_count(&first), 3, "Test, Uhr, Ring");
+        engine.process(&mut data, 0.0, 0.0);
+        assert!(engine.transport.until_linear().is_finite());
+        clock.set_wait(None);
+        assert!(clock.wait_plan().is_none());
+        engine.process(&mut data, 0.0, 0.0);
+        assert_eq!(engine.transport.until_linear(), f64::INFINITY);
+        let _ = clock.position(); // leert den Rückgabe-Ring
+        assert_eq!(Arc::strong_count(&first), 1, "nur noch der Test hält ihn");
+    }
+
+    /// Holt die UI-Seite den Rückgabe-Ring nicht ab, bleibt ein alter Plan im Audio-Thread
+    /// liegen (wird nicht freigegeben), und neue warten im Ring, bis wieder Platz ist.
+    #[test]
+    fn a_full_trash_ring_keeps_old_plans_alive_and_new_ones_waiting() {
+        let (engine_links, mut ui) = links();
+        let mut engine = Engine::new(
+            Transport::new(Sequencer::new(&song())),
+            FakeSynth::default(),
+            FakeSynth::silent(),
+            engine_links,
+            SR,
+            2,
+        );
+        let mut data = vec![0.0; 64 * 2];
+        let plans: Vec<_> = (0..TRASH_CAPACITY + 3)
+            .map(|i| wait_plan(&[(i as f64 + 1.0, 60)]))
+            .collect();
+        for plan in &plans {
+            ui.plans.push(Some(plan.clone())).unwrap();
+            engine.process(&mut data, 0.0, 0.0);
+        }
+        // Plan 0 … 7 im Rückgabe-Ring, Plan 8 liegt bereit, Plan 9 ist aktiv, Plan 10 wartet.
+        assert_eq!(ui.trash.slots(), TRASH_CAPACITY);
+        assert!(Arc::ptr_eq(
+            engine.pending_trash.as_ref().unwrap(),
+            &plans[8]
+        ));
+        assert!(Arc::ptr_eq(
+            engine.transport.waiter_plan().unwrap(),
+            &plans[9]
+        ));
+        assert_eq!(
+            ui.plans.slots(),
+            PLAN_CAPACITY - 1,
+            "Plan 10 wartet im Ring"
+        );
+        while ui.trash.pop().is_ok() {}
+        engine.process(&mut data, 0.0, 0.0);
+        assert!(Arc::ptr_eq(
+            engine.transport.waiter_plan().unwrap(),
+            &plans[10]
+        ));
+        assert_eq!(ui.trash.slots(), 2, "Plan 8 und 9 zurück");
+    }
+
+    /// Eigene Töne nur mit „über die App spielen“, Loslassen immer (nichts bleibt hängen).
+    #[test]
+    fn keyboard_notes_reach_the_live_synth_only_when_wanted() {
+        let (mut engine, clock, _now) = setup(2);
+        let mut data = vec![0.0; 64 * 2];
+        clock.note_input(60, 100, true);
+        clock.note_input(62, 90, false);
+        clock.note_input(60, 0, false);
+        clock.note_input(62, 0, true);
+        engine.process(&mut data, 0.0, 0.0);
+        assert_eq!(
+            engine.live.events,
+            [
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    key: 60,
+                    velocity: 100
+                },
+                MidiEvent::NoteOff {
+                    channel: 0,
+                    key: 60
+                },
+                MidiEvent::NoteOff {
+                    channel: 0,
+                    key: 62
+                },
+            ]
+        );
+        assert!(
+            engine
+                .synth
+                .events
+                .iter()
+                .all(|e| !matches!(e, MidiEvent::NoteOn { key: 60 | 62, .. })),
+            "nicht auf dem Song-Synth"
+        );
+        // Ändert den Anker nicht: keine Vorhersage nötig, Bestätigung bleibt gültig.
+        assert_eq!(clock.side().sent, 0);
     }
 }

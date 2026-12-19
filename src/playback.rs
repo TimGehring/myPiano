@@ -11,10 +11,14 @@
 //!   einen [`Synth`]. Läuft im Audio-Callback (`audio`), ist aber selbst ohne Soundkarte testbar.
 //! - [`LoopSpan`]: Loop A–B. Der Sequencer bricht an B sample-genau auf A um, die Anker tragen
 //!   den aktiven Loop und falten ihre Extrapolation (siehe [[0008-loop-und-fortschrittsleiste]]).
+//! - Warte-Modus: Mit einem [`WaitPlan`] hält die Uhr vor jedem Haltepunkt, bis seine Tasten
+//!   angeschlagen sind (`practice::Waiter`). Der `Transport` hält sample-genau, die Anker tragen
+//!   die Grenze als `until` (siehe [[0012-midi-keyboard-und-warte-modus]]).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::practice::{self, WaitPlan, Waiter};
 use crate::song::{ControlKind, Song};
 
 /// Gemeinsame Sicht auf eine Wiedergabe-Uhr. Alle Methoden nehmen `&self`, damit UI-Thread und
@@ -39,6 +43,14 @@ pub trait Clock: Send + Sync {
     fn loop_span(&self) -> Option<LoopSpan>;
     /// Ein Loop ist aktiv: Die Position bricht an seinem Ende um (also kein Songende).
     fn is_looping(&self) -> bool;
+    /// Warte-Modus: Haltepunkte (`None` = aus). Ab jetzt hält die Uhr vor jedem, bis seine
+    /// Tasten angeschlagen sind ([`Clock::note_input`]).
+    fn set_wait(&self, plan: Option<Arc<WaitPlan>>);
+    /// Der eingestellte Plan (für [`SwitchClock::switch_to`]).
+    fn wait_plan(&self) -> Option<Arc<WaitPlan>>;
+    /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). `sound`: über die App spielen
+    /// (nur mit Ton wirksam). Zählt für den Warte-Modus.
+    fn note_input(&self, key: u8, velocity: u8, sound: bool);
 
     fn toggle(&self) {
         if self.is_playing() {
@@ -108,6 +120,9 @@ pub struct ClockAnchor {
     pub playing: bool,
     /// Aktiver Loop: Die Position wird mit [`LoopSpan::fold`] gefaltet.
     pub looping: Option<LoopSpan>,
+    /// Warte-Modus: Weiter als bis hierher (in denselben Koordinaten wie `pos`, vor dem Falten)
+    /// läuft die Position nicht, der nächste Haltepunkt. ∞ = keiner.
+    pub until: f64,
 }
 
 impl ClockAnchor {
@@ -117,15 +132,21 @@ impl ClockAnchor {
         speed: 1.0,
         playing: false,
         looping: None,
+        until: f64::INFINITY,
     };
 
     pub fn position(&self, now: f64) -> f64 {
+        self.fold(self.linear(now))
+    }
+
+    /// Ungefaltete Position bei `now`, höchstens `until`.
+    pub fn linear(&self, now: f64) -> f64 {
         let linear = if self.playing {
             self.pos + (now - self.at).max(0.0) * self.speed
         } else {
             self.pos
         };
-        self.fold(linear)
+        linear.min(self.until)
     }
 
     /// Lineare Position → Song-Position mit dem aktiven Loop.
@@ -181,41 +202,111 @@ impl ClockAnchor {
     }
 }
 
+/// Song-Sekunden von `pos` bis zur nächsten Stelle, an der der Warte-Modus hält, über einen
+/// aktiven Loop hinweg (nach dem Umbruch ist nichts angeschlagen, es hält am ersten Haltepunkt in
+/// [A, B)). `pos` darf auf oder hinter B liegen (Umbruch steht an). ∞ = hält nirgends.
+pub fn hold_distance(pos: f64, looping: Option<LoopSpan>, waiter: &Waiter) -> f64 {
+    if !waiter.is_active() {
+        return f64::INFINITY;
+    }
+    let after_wrap = |l: LoopSpan| waiter.first_gate_in(l.start, l.end);
+    let d = match looping {
+        Some(l) if pos >= l.end => {
+            after_wrap(l).map_or(f64::INFINITY, |g| g - l.start - (pos - l.end))
+        }
+        Some(l) => match waiter.barrier() {
+            Some(b) if b < l.end => b - pos,
+            _ => after_wrap(l).map_or(f64::INFINITY, |g| (l.end - pos) + (g - l.start)),
+        },
+        None => waiter.barrier().map_or(f64::INFINITY, |b| b - pos),
+    };
+    d.max(0.0)
+}
+
+/// Zustand einer Anker-Uhr: Anker, eingestellter Loop, Warte-Modus.
+struct Anchored {
+    anchor: ClockAnchor,
+    span: Option<LoopSpan>,
+    waiter: Waiter,
+}
+
+impl Anchored {
+    /// Warte-Modus: Position bis `now` nachziehen. Haltepunkte, über die sie gelaufen ist, sind
+    /// passiert (sie waren frei, sonst stünde sie davor), ein Loop-Umbruch setzt den `Waiter`
+    /// auf A. Danach steht der Anker auf (Position, `now`) mit neuer Grenze. Ohne Warte-Modus
+    /// nichts (der Anker bleibt, wie er ist).
+    fn sync(&mut self, now: f64) {
+        if !self.waiter.is_active() {
+            return;
+        }
+        let a = self.anchor;
+        let linear = a.linear(now);
+        if let Some(l) = a.looping
+            && linear >= l.end
+        {
+            self.waiter.seek(l.start);
+        }
+        let pos = a.fold(linear);
+        self.waiter.advance_to(pos, practice::window(a.speed));
+        self.anchor = ClockAnchor { pos, at: now, ..a };
+        self.bound();
+    }
+
+    /// `until` neu: nächster Haltepunkt ab der Anker-Position.
+    fn bound(&mut self) {
+        let a = &mut self.anchor;
+        a.until = a.pos + hold_distance(a.pos, a.looping, &self.waiter);
+    }
+}
+
 /// Anker plus Zeitquelle; `WallClock` und `VirtualClock` unterscheiden sich nur in `now`.
 struct AnchoredClock<F> {
     now: F,
-    /// Anker und eingestellter Loop.
-    anchor: Mutex<(ClockAnchor, Option<LoopSpan>)>,
+    state: Mutex<Anchored>,
 }
 
 impl<F: Fn() -> f64 + Send + Sync> AnchoredClock<F> {
     fn new(now: F) -> Self {
         AnchoredClock {
             now,
-            anchor: Mutex::new((ClockAnchor::START, None)),
+            state: Mutex::new(Anchored {
+                anchor: ClockAnchor::START,
+                span: None,
+                waiter: Waiter::default(),
+            }),
         }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, (ClockAnchor, Option<LoopSpan>)> {
-        self.anchor.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> std::sync::MutexGuard<'_, Anchored> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn anchor(&self) -> ClockAnchor {
-        self.state().0
+        self.state().anchor
     }
 
     /// Neuer Anker; danach entscheidet [`ClockAnchor::engage`] neu, ob der Loop greift.
-    fn update(&self, f: impl FnOnce(&ClockAnchor, f64) -> ClockAnchor) {
+    /// `seeks`: Die Position springt, der Warte-Modus fängt dort neu an.
+    fn update(&self, seeks: bool, f: impl FnOnce(&ClockAnchor, f64) -> ClockAnchor) {
         let now = (self.now)();
         let mut state = self.state();
-        let (anchor, span) = &mut *state;
-        *anchor = f(anchor, now).engage(*span);
+        state.sync(now);
+        let span = state.span;
+        state.anchor = f(&state.anchor, now).engage(span);
+        if seeks {
+            let pos = state.anchor.pos;
+            state.waiter.seek(pos);
+        }
+        state.bound();
     }
 }
 
 impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
     fn position(&self) -> f64 {
-        self.anchor().position((self.now)())
+        let now = (self.now)();
+        let mut state = self.state();
+        state.sync(now);
+        state.anchor.position(now)
     }
     fn is_playing(&self) -> bool {
         self.anchor().playing
@@ -224,28 +315,55 @@ impl<F: Fn() -> f64 + Send + Sync> Clock for AnchoredClock<F> {
         self.anchor().speed
     }
     fn play(&self) {
-        self.update(|a, now| a.play(now));
+        self.update(false, |a, now| a.play(now));
     }
     fn pause(&self) {
-        self.update(|a, now| a.pause(now));
+        self.update(false, |a, now| a.pause(now));
     }
     fn seek(&self, pos_s: f64) {
-        self.update(|a, now| a.seek(now, pos_s));
+        self.update(true, |a, now| a.seek(now, pos_s));
     }
     fn set_speed(&self, speed: f64) {
-        self.update(|a, now| a.set_speed(now, speed));
+        self.update(false, |a, now| a.set_speed(now, speed));
     }
     fn set_loop(&self, span: Option<LoopSpan>) {
         let now = (self.now)();
         let mut state = self.state();
-        state.1 = span;
-        state.0 = state.0.rebase(now).engage(span);
+        state.sync(now);
+        state.span = span;
+        state.anchor = state.anchor.rebase(now).engage(span);
+        state.bound();
     }
     fn loop_span(&self) -> Option<LoopSpan> {
-        self.state().1
+        self.state().span
     }
     fn is_looping(&self) -> bool {
         self.anchor().looping.is_some()
+    }
+    fn set_wait(&self, plan: Option<Arc<WaitPlan>>) {
+        let now = (self.now)();
+        let mut state = self.state();
+        state.sync(now);
+        state.anchor = state.anchor.rebase(now);
+        let pos = state.anchor.pos;
+        state.waiter.set_plan(plan, pos);
+        state.bound();
+    }
+    fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
+        self.state().waiter.plan().cloned()
+    }
+    /// Zählt für den Warte-Modus. Gibt der Anschlag den Haltepunkt frei, an dem die Uhr steht,
+    /// läuft sie ab jetzt weiter (der Anker steht nach `sync` auf jetzt).
+    fn note_input(&self, key: u8, velocity: u8, _sound: bool) {
+        let now = (self.now)();
+        let mut state = self.state();
+        if !state.waiter.is_active() || velocity == 0 {
+            return;
+        }
+        state.sync(now);
+        let (pos, speed) = (state.anchor.pos, state.anchor.speed);
+        state.waiter.press(key, pos, practice::window(speed));
+        state.bound();
     }
 }
 
@@ -298,6 +416,11 @@ macro_rules! delegate_clock {
             fn set_loop(&self, span: Option<LoopSpan>) { self.$($field)+.set_loop(span) }
             fn loop_span(&self) -> Option<LoopSpan> { self.$($field)+.loop_span() }
             fn is_looping(&self) -> bool { self.$($field)+.is_looping() }
+            fn set_wait(&self, plan: Option<Arc<WaitPlan>>) { self.$($field)+.set_wait(plan) }
+            fn wait_plan(&self) -> Option<Arc<WaitPlan>> { self.$($field)+.wait_plan() }
+            fn note_input(&self, key: u8, velocity: u8, sound: bool) {
+                self.$($field)+.note_input(key, velocity, sound)
+            }
         }
     };
 }
@@ -322,8 +445,9 @@ impl SwitchClock {
         self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Wechselt zu `next` und übergibt Tempo, Loop, Position und Play/Pause: Die neue Uhr macht
-    /// dort weiter, wo die alte gerade steht (die alte wird angehalten).
+    /// Wechselt zu `next` und übergibt Tempo, Loop, Warte-Plan, Position und Play/Pause: Die
+    /// neue Uhr macht dort weiter, wo die alte gerade steht (die alte wird angehalten).
+    /// Angeschlagene Tasten eines Haltepunkts gehen dabei verloren.
     pub fn switch_to(&self, next: std::sync::Arc<dyn Clock>) {
         let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let old = inner.clone();
@@ -333,6 +457,7 @@ impl SwitchClock {
         }
         next.set_speed(old.speed());
         next.set_loop(old.loop_span());
+        next.set_wait(old.wait_plan());
         next.seek(old.position());
         if playing {
             next.play();
@@ -374,6 +499,15 @@ impl Clock for SwitchClock {
     }
     fn is_looping(&self) -> bool {
         self.current().is_looping()
+    }
+    fn set_wait(&self, plan: Option<Arc<WaitPlan>>) {
+        self.current().set_wait(plan)
+    }
+    fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
+        self.current().wait_plan()
+    }
+    fn note_input(&self, key: u8, velocity: u8, sound: bool) {
+        self.current().note_input(key, velocity, sound)
     }
 }
 
@@ -628,6 +762,41 @@ impl Sequencer {
         }
     }
 
+    /// Bis genau `target` vorrücken (Events < `target`), ohne Loop-Umbruch: `target` darf
+    /// höchstens B eines aktiven Loops sein. Für den Warte-Modus, der genau vor einem
+    /// Haltepunkt stehen muss (`pos + Abstand` träfe ihn nicht immer auf das Bit genau).
+    pub fn advance_to(&mut self, target: f64, out: &mut impl FnMut(MidiEvent)) {
+        debug_assert!(target >= self.pos, "advance_to rückwärts");
+        debug_assert!(
+            self.engaged_loop().is_none_or(|l| target <= l.end),
+            "advance_to über B"
+        );
+        self.emit_until(target, out);
+        self.pos = target;
+    }
+
+    /// Steht ein Umbruch an (Position auf oder hinter B eines aktiven Loops), jetzt umbrechen.
+    /// `true`, wenn umgebrochen wurde.
+    pub fn wrap_if_due(&mut self, out: &mut impl FnMut(MidiEvent)) -> bool {
+        let Some(l) = self.engaged_loop() else {
+            return false;
+        };
+        if self.pos < l.end {
+            return false;
+        }
+        let over = self.pos - l.end;
+        self.wrap(l, out);
+        self.emit_until(self.pos + over, out);
+        self.pos += over;
+        true
+    }
+
+    /// Schlägt neu an, was an der Position klingt (Start davor, Ende danach). Nur gültig, wenn
+    /// nichts klingt (nach [`Self::release_all`]); der Warte-Modus nach dem Halten.
+    pub fn restrike_held(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        self.strike_held(self.pos, out);
+    }
+
     /// Umbruch an B: klingende Noten mit NoteOff loslassen (kein `Reset`, damit sie
     /// ausklingen), Regler auf den Stand bei A, gehaltene Noten bei A neu anschlagen. Was genau
     /// auf A beginnt, kommt regulär über den Cursor.
@@ -831,6 +1000,14 @@ pub enum Command {
         voice: usize,
         gain: f32,
     },
+    /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). Zählt für den Warte-Modus; die
+    /// `Engine` spielt ihn mit `sound` über einen eigenen Synth. Ändert den Anker nicht direkt
+    /// (gibt er einen Haltepunkt frei, kommt das mit dem nächsten Puffer).
+    NoteInput {
+        key: u8,
+        velocity: u8,
+        sound: bool,
+    },
 }
 
 /// Ein Klangerzeuger: nimmt MIDI-Events und rendert Stereo-Samples.
@@ -852,13 +1029,20 @@ pub const EVENT_BLOCK: usize = 64;
 /// oder Loop-Wechsel gleich der Sequencer-Position, danach ohne Loop-Umbruch weitergezählt. Der
 /// Audio-Thread veröffentlicht sie im Anker; gefaltet mit dem aktiven Loop ergibt sie die
 /// Sequencer-Position, und die Extrapolation der Anzeige bleibt über den Umbruch stetig.
+///
+/// **Warte-Modus:** Mit einem Plan hält er vor jedem Haltepunkt, der nicht frei ist: Der
+/// Render-Block endet genau dort, klingende Noten bekommen ein NoteOff, die Position steht. Ist
+/// er frei ([`Command::NoteInput`]), werden gehaltene Noten neu angeschlagen, und es geht weiter.
 pub struct Transport {
     seq: Sequencer,
     playing: bool,
     speed: f64,
     linear: f64,
-    /// Lineare Position des letzten Play/Seek: Davor hat der Ton nicht begonnen.
+    /// Lineare Position des letzten Play/Seek oder Haltepunkts: Davor ist nichts mehr zu hören.
     floor: f64,
+    waiter: Waiter,
+    /// Steht gerade an einem Haltepunkt (Noten sind losgelassen).
+    holding: bool,
 }
 
 impl Transport {
@@ -869,7 +1053,42 @@ impl Transport {
             speed: 1.0,
             linear: 0.0,
             floor: 0.0,
+            waiter: Waiter::default(),
+            holding: false,
         }
+    }
+
+    /// Warte-Plan setzen (`None` = aus). Gibt den alten zurück: Im Audio-Thread darf er nicht
+    /// fallen gelassen werden (siehe `audio::Engine`).
+    pub fn set_wait_plan(&mut self, plan: Option<Arc<WaitPlan>>) -> Option<Arc<WaitPlan>> {
+        let pos = self.seq.position();
+        self.waiter.set_plan(plan, pos)
+    }
+
+    #[cfg(test)]
+    pub fn waiter_plan(&self) -> Option<&Arc<WaitPlan>> {
+        self.waiter.plan()
+    }
+
+    /// Steht an einem Haltepunkt.
+    #[cfg(test)]
+    pub fn is_holding(&self) -> bool {
+        self.holding
+    }
+
+    /// Weiter als bis zu dieser linearen Position kommt die Wiedergabe nicht, solange der
+    /// nächste Haltepunkt nicht frei ist (∞ = keiner). Für den Anker (`ClockAnchor::until`).
+    pub fn until_linear(&self) -> f64 {
+        self.linear
+            + hold_distance(
+                self.seq.unfolded_position(),
+                self.seq.engaged_loop(),
+                &self.waiter,
+            )
+    }
+
+    fn window(&self) -> f64 {
+        practice::window(self.speed)
     }
 
     #[cfg(test)]
@@ -913,6 +1132,8 @@ impl Transport {
                 self.seq.release_all(out);
                 self.seq.set_position(pos);
                 self.playing = false;
+                self.holding = false;
+                self.waiter.seek(self.seq.position());
                 self.restart_linear();
             }
             Command::Play | Command::Pause(_) => {}
@@ -922,10 +1143,14 @@ impl Transport {
                     // Pausiert soll nichts klingen; der Zustand (Instrumente) ist aber gesetzt.
                     self.seq.release_all(out);
                 }
+                self.holding = false;
+                self.waiter.seek(self.seq.position());
                 self.restart_linear();
             }
             Command::SetLoop { span, shown } => {
                 self.seq.set_loop(span, shown, out);
+                // Kann umgebrochen haben; Angeschlagenes für den nächsten Haltepunkt verfällt.
+                self.waiter.seek(self.seq.position());
                 // Neuer Abschnitt: linear = Sequencer-Position, ungefaltet (liegt sie schon
                 // hinter B, faltet die Anzeige erst, wenn das Gehörte B erreicht), `floor` um
                 // dieselbe Differenz mit (er begrenzt nur die Extrapolation nach Play/Seek).
@@ -939,6 +1164,12 @@ impl Transport {
                 }
             }
             Command::SetVoiceGain { voice, gain } => self.seq.set_voice_gain(voice, gain, out),
+            Command::NoteInput { key, velocity, .. } => {
+                if velocity > 0 {
+                    let (pos, window) = (self.seq.position(), self.window());
+                    self.waiter.press(key, pos, window);
+                }
+            }
         }
     }
 
@@ -949,7 +1180,8 @@ impl Transport {
 
     /// Rendert `left.len()` Frames (in Häppchen zu [`EVENT_BLOCK`]) und rückt die Position
     /// entsprechend vor. Pausiert klingt nur nach, was noch ausschwingt. Mit aktivem Loop endet
-    /// ein Häppchen spätestens an B, damit der Umbruch auf das Sample genau kommt.
+    /// ein Häppchen spätestens an B, damit der Umbruch auf das Sample genau kommt. Im
+    /// Warte-Modus endet es am nächsten Haltepunkt, der nicht frei ist, und steht dort.
     pub fn render(
         &mut self,
         sample_rate: f64,
@@ -960,23 +1192,98 @@ impl Transport {
         let mut done = 0;
         while done < left.len() {
             let mut n = EVENT_BLOCK.min(left.len() - done);
-            if self.playing {
-                let step = self.speed / sample_rate;
-                if let Some(l) = self.seq.engaged_loop() {
-                    // Ganze Samples bis B (mindestens 1: liegt B näher als ein Sample, bricht
-                    // dieses Häppchen um, weniger als ein Sample zu früh).
-                    let to_end = ((l.end - self.seq.pos) / step).floor();
-                    if to_end < n as f64 {
-                        n = (to_end as usize).max(1);
-                    }
+            if self.playing && !self.step(sample_rate, &mut n, synth) {
+                // Hält (Häppchen klingt nur aus) oder ist ohne Samples auf eine Grenze gerückt.
+                if n == 0 {
+                    continue;
                 }
-                let song_dt = n as f64 * step;
-                self.seq.advance(song_dt, &mut |e| synth.midi(e));
-                self.linear += song_dt;
             }
             synth.render(&mut left[done..done + n], &mut right[done..done + n]);
             done += n;
         }
+    }
+
+    /// Ein Häppchen weiter, höchstens `n` Samples (wird gekürzt). `false`, wenn die Position
+    /// dabei steht: Halten am Haltepunkt (Häppchen rendert nur den Ausklang) oder `n = 0` (auf
+    /// eine Grenze gerückt, die näher als ein Sample lag, ohne Samples zu rendern).
+    fn step(&mut self, sample_rate: f64, n: &mut usize, synth: &mut impl Synth) -> bool {
+        let out = &mut |e| synth.midi(e);
+        let step = self.speed / sample_rate;
+        let waiting = self.waiter.is_active();
+        if waiting && self.seq.wrap_if_due(out) {
+            self.waiter.seek(self.seq.position());
+        }
+        let pos = self.seq.unfolded_position();
+        let looping = self.seq.engaged_loop();
+        // Haltepunkt in diesem Durchlauf (vor B)?
+        let barrier = self
+            .waiter
+            .barrier()
+            .filter(|&b| looping.is_none_or(|l| b < l.end));
+        if let Some(b) = barrier {
+            let room = b - pos;
+            if room <= 0.0 {
+                if !self.holding {
+                    self.seq.release_all(out);
+                    self.holding = true;
+                }
+                // Die Anzeige extrapoliert vom Anker auch rückwärts (die Latenz ist länger als
+                // ein Puffer). Während des Haltens und direkt danach ist aber der Haltepunkt zu
+                // hören, nicht eine Stelle davor.
+                self.floor = self.linear;
+                return false;
+            }
+            if self.holding {
+                self.holding = false;
+                self.seq.restrike_held(out);
+            }
+            let to_gate = (room / step).floor();
+            if to_gate < 1.0 {
+                // Näher als ein Sample: genau bis davor, gehalten wird im nächsten Häppchen.
+                self.seq.advance_to(b, out);
+                self.linear += room;
+                self.waiter.advance_to(b, self.window());
+                *n = 0;
+                return false;
+            }
+            if to_gate < *n as f64 {
+                *n = to_gate as usize;
+            }
+        } else if self.holding {
+            self.holding = false;
+            self.seq.restrike_held(out);
+        }
+        if let Some(l) = looping {
+            // Ganze Samples bis B (mindestens 1: liegt B näher als ein Sample, bricht dieses
+            // Häppchen um, weniger als ein Sample zu früh).
+            let to_end = ((l.end - pos) / step).floor();
+            if to_end < 1.0 && waiting {
+                // Im Warte-Modus nicht über B hinaus: Ein Haltepunkt auf A darf beim Umbruch
+                // nicht angeschlagen werden. Genau bis B, umgebrochen wird im nächsten.
+                self.seq.advance_to(l.end, out);
+                self.linear += l.end - pos;
+                self.waiter.advance_to(l.end, self.window());
+                *n = 0;
+                return false;
+            }
+            if to_end < *n as f64 {
+                *n = (to_end as usize).max(1);
+            }
+        }
+        let song_dt = *n as f64 * step;
+        let before = self.seq.position();
+        self.seq.advance(song_dt, out);
+        self.linear += song_dt;
+        if waiting {
+            let after = self.seq.position();
+            if let Some(l) = looping
+                && after < before
+            {
+                self.waiter.seek(l.start);
+            }
+            self.waiter.advance_to(after, self.window());
+        }
+        true
     }
 }
 
@@ -1805,5 +2112,335 @@ mod tests {
         assert_eq!(t.speed(), 1.0);
         t.apply(Command::SetSpeed(0.0), &mut synth);
         assert_eq!(t.speed(), 0.05);
+    }
+
+    // ─────────── Warte-Modus ───────────
+
+    fn plan(gates: &[(f64, u8)]) -> Option<Arc<WaitPlan>> {
+        Some(Arc::new(WaitPlan::build(gates.iter().copied())))
+    }
+
+    /// Melodie (Stimme 0): C4 bei 0,5 s, E4 bei 1,0 s. Begleitung (Stimme 1, Kanal 1): G3
+    /// lang 0–2 s, C3 kurz bei 0,75 s. Gewartet wird auf die Melodie.
+    fn melody_and_accompaniment() -> Transport {
+        Transport::new(Sequencer::new(&song(
+            &[
+                (60, 0.5, 0.5, 0, 0),
+                (64, 1.0, 0.5, 0, 0),
+                (55, 0.0, 2.0, 1, 1),
+                (48, 0.75, 0.1, 1, 1),
+            ],
+            &[],
+        )))
+    }
+
+    fn press(t: &mut Transport, synth: &mut FakeSynth, key: u8) {
+        t.apply(
+            Command::NoteInput {
+                key,
+                velocity: 90,
+                sound: false,
+            },
+            synth,
+        );
+    }
+
+    fn events_since(synth: &FakeSynth, from: usize) -> Vec<MidiEvent> {
+        synth.log[from..].iter().map(|&(_, e)| e).collect()
+    }
+
+    /// Vor dem Haltepunkt hält alles: Melodie und Begleitung schlagen nichts an, klingende
+    /// Noten werden losgelassen, die Position steht genau am Haltepunkt.
+    #[test]
+    fn wait_holds_before_the_gate_until_its_keys_are_pressed() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (1.0, 64)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5, "steht genau am Haltepunkt");
+        assert!(t.is_holding());
+        assert_eq!(
+            events_since(&synth, 0)
+                .into_iter()
+                .filter(|e| !matches!(e, MidiEvent::Reset))
+                .collect::<Vec<_>>(),
+            [on(1, 55, 100), off(1, 55)],
+            "G3 klang und ist losgelassen, C4 und C3 kamen nicht"
+        );
+        assert_eq!(synth.rendered, 48_000, "der Ausklang wird weiter gerendert");
+
+        // Falscher Ton: weiter warten.
+        press(&mut t, &mut synth, 62);
+        let mark = synth.log.len();
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert_eq!(t.position(), 0.5);
+        assert!(events_since(&synth, mark).is_empty());
+
+        // Richtiger Ton: G3 neu, dann C4 am Haltepunkt, dann C3 bei 0,75.
+        press(&mut t, &mut synth, 60);
+        let mark = synth.log.len();
+        render_seconds(&mut t, &mut synth, 0.3);
+        assert!(!t.is_holding());
+        assert!((t.position() - 0.8).abs() < 1e-9, "{}", t.position());
+        assert_eq!(
+            events_since(&synth, mark),
+            [on(1, 55, 100), on(0, 60, 100), on(1, 48, 100)]
+        );
+        // Und vor E4 bei 1,0 wieder halten.
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 1.0);
+        assert!(t.is_holding());
+    }
+
+    #[test]
+    fn a_chord_waits_for_every_key_in_any_order() {
+        let mut t = Transport::new(Sequencer::new(&song(
+            &[
+                (60, 0.5, 1.0, 0, 0),
+                (64, 0.52, 1.0, 0, 0),
+                (67, 0.54, 1.0, 0, 0),
+            ],
+            &[],
+        )));
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (0.52, 64), (0.54, 67)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5);
+        for key in [67, 61, 60, 59] {
+            press(&mut t, &mut synth, key);
+            render_seconds(&mut t, &mut synth, 0.1);
+            assert_eq!(t.position(), 0.5, "nach {key}: E fehlt noch");
+        }
+        press(&mut t, &mut synth, 64);
+        render_seconds(&mut t, &mut synth, 0.1);
+        assert!((t.position() - 0.6).abs() < 1e-9, "{}", t.position());
+        let keys: Vec<u8> = note_on_times(&synth).iter().map(|&(_, k)| k).collect();
+        assert_eq!(
+            keys,
+            [60, 64, 67],
+            "der ganze Akkord, gestaffelt wie im Song"
+        );
+    }
+
+    /// Wer pünktlich (knapp vor dem Haltepunkt) spielt, merkt den Warte-Modus nicht.
+    #[test]
+    fn keys_pressed_in_time_never_stop_playback() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (1.0, 64)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.3);
+        press(&mut t, &mut synth, 60); // 0,2 s vor dem Haltepunkt
+        for _ in 0..60 {
+            render_seconds(&mut t, &mut synth, 0.01);
+            assert!(!t.is_holding(), "bei {}", t.position());
+        }
+        assert!((t.position() - 0.9).abs() < 1e-9);
+        press(&mut t, &mut synth, 64); // 0,1 s davor
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert!((t.position() - 1.4).abs() < 1e-9);
+        // Zu früh (0,3 s) zählt nicht.
+        let mut t = melody_and_accompaniment();
+        t.set_wait_plan(plan(&[(0.5, 60)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.2);
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5);
+    }
+
+    /// Ein Haltepunkt genau am Start: Play hält sofort.
+    #[test]
+    fn a_gate_at_the_start_holds_right_away() {
+        let mut t = Transport::new(Sequencer::new(&song(&[(60, 0.0, 1.0, 0, 0)], &[])));
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.0, 60)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert_eq!(t.position(), 0.0);
+        assert!(note_on_times(&synth).is_empty());
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert_eq!(
+            note_on_times(&synth),
+            [(0.5, 60)],
+            "Ton beim ersten Sample danach"
+        );
+    }
+
+    #[test]
+    fn turning_wait_off_or_seeking_while_holding() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (1.0, 64)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 1.0);
+        // Seek zurück: hält wieder bei 0,5, auch wenn 60 vorher angeschlagen war.
+        press(&mut t, &mut synth, 60);
+        t.apply(Command::Seek(0.25), &mut synth);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5, "Seek vergisst den Anschlag");
+        // Aus: läuft weiter (G3 neu angeschlagen).
+        let old = t.set_wait_plan(None);
+        assert!(old.is_some());
+        let mark = synth.log.len();
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert!((t.position() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            events_since(&synth, mark)[..2],
+            [on(1, 55, 100), on(0, 60, 100)]
+        );
+        // Pause am Haltepunkt und wieder Play: hält weiter.
+        t.set_wait_plan(plan(&[(1.5, 67)]));
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 1.5);
+        t.apply(Command::Pause(1.5), &mut synth);
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.2);
+        assert_eq!(t.position(), 1.5);
+    }
+
+    /// Loop A–B mit Haltepunkten bei A und mitten drin: In jedem Durchlauf neu anschlagen.
+    #[test]
+    fn wait_mode_inside_a_loop_waits_again_on_every_pass() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (1.0, 64)]));
+        let span = LoopSpan::new(0.5, 1.5);
+        t.apply(Command::SetLoop { span, shown: 0.0 }, &mut synth);
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5);
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 1.0);
+        press(&mut t, &mut synth, 64);
+        render_seconds(&mut t, &mut synth, 0.25);
+        assert!((t.position() - 1.25).abs() < 1e-9);
+        // Grenze für die Anzeige über den Umbruch: bis B (0,25 s), dann 0 bis zum Haltepunkt A.
+        assert!((t.until_linear() - (t.linear() + 0.25)).abs() < 1e-9);
+        let ons_before = note_on_times(&synth).len();
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5, "nach dem Umbruch wartet A wieder");
+        assert!(t.is_holding());
+        assert_eq!(
+            note_on_times(&synth).len(),
+            ons_before + 1,
+            "nur G3 bei A neu angeschlagen, C4 nicht"
+        );
+        assert_eq!(note_on_times(&synth).last().unwrap().1, 55);
+        assert!((t.until_linear() - t.linear()).abs() < 1e-12);
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 0.25);
+        assert!((t.position() - 0.75).abs() < 1e-9);
+    }
+
+    /// Der Haltepunkt liegt bei jedem Tempo an derselben Song-Stelle; das Fenster für frühe
+    /// Anschläge ist in Echtzeit gleich (in Song-Zeit also kürzer).
+    #[test]
+    fn wait_mode_at_half_speed() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.5, 60), (1.0, 64)]));
+        t.apply(Command::SetSpeed(0.5), &mut synth);
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.7); // Song 0,35: 0,3 s Echtzeit vor dem Haltepunkt
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert_eq!(t.position(), 0.5, "0,3 s Echtzeit zu früh zählt nicht");
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 0.8); // Song 0,9: 0,2 s Echtzeit vor E4
+        press(&mut t, &mut synth, 64);
+        render_seconds(&mut t, &mut synth, 0.4);
+        assert!((t.position() - 1.1).abs() < 1e-9, "{}", t.position());
+    }
+
+    #[test]
+    fn note_input_does_not_change_anything_without_a_plan() {
+        let mut t = melody_and_accompaniment();
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        press(&mut t, &mut synth, 60);
+        render_seconds(&mut t, &mut synth, 1.0);
+        assert!((t.position() - 1.0).abs() < 1e-9);
+        assert_eq!(t.until_linear(), f64::INFINITY);
+    }
+
+    // ─────────── Warte-Modus in der virtuellen Uhr ───────────
+
+    fn key_down(c: &dyn Clock, key: u8) {
+        c.note_input(key, 90, false);
+    }
+
+    #[test]
+    fn virtual_clock_holds_at_the_gate_and_resumes_when_pressed() {
+        let c = VirtualClock::new();
+        c.set_wait(plan(&[(1.0, 60), (2.0, 64), (2.01, 67)]));
+        c.play();
+        c.set_time(5.0);
+        assert_eq!(c.position(), 1.0);
+        assert!(c.is_playing(), "wartet, ist aber nicht angehalten");
+        key_down(&c, 61);
+        assert_eq!(c.position(), 1.0, "falscher Ton");
+        c.set_time(6.0);
+        key_down(&c, 60);
+        assert_eq!(c.position(), 1.0, "läuft ab jetzt weiter");
+        c.set_time(6.5);
+        assert_eq!(c.position(), 1.5);
+        c.set_time(9.0);
+        assert_eq!(c.position(), 2.0);
+        key_down(&c, 67);
+        key_down(&c, 64);
+        c.set_time(9.25);
+        assert_eq!(c.position(), 2.25);
+        // Rückwärts: wieder warten.
+        c.seek(0.5);
+        c.set_time(12.0);
+        assert_eq!(c.position(), 1.0);
+        // Aus: läuft weiter.
+        c.set_wait(None);
+        c.set_time(12.5);
+        assert_eq!(c.position(), 1.5);
+    }
+
+    #[test]
+    fn virtual_clock_waits_on_every_loop_pass_and_respects_the_tempo() {
+        let c = VirtualClock::new();
+        c.set_wait(plan(&[(1.0, 60), (2.0, 64)]));
+        c.set_loop(LoopSpan::new(1.0, 3.0));
+        c.set_speed(0.5);
+        c.play();
+        c.set_time(10.0);
+        assert_eq!(c.position(), 1.0);
+        key_down(&c, 60);
+        c.set_time(12.0);
+        assert_eq!(c.position(), 2.0);
+        key_down(&c, 64);
+        c.set_time(13.0);
+        assert_eq!(c.position(), 2.5);
+        c.set_time(20.0);
+        assert_eq!(c.position(), 1.0, "nach dem Umbruch wartet A wieder");
+        // Anschlag zu früh (0,3 s Echtzeit bei halbem Tempo = 0,15 Song-s vor 2,0) zählt nicht.
+        key_down(&c, 60);
+        c.set_time(21.7);
+        assert!((c.position() - 1.85).abs() < 1e-9);
+        key_down(&c, 64);
+        c.set_time(25.0);
+        assert_eq!(c.position(), 2.0);
+    }
+
+    #[test]
+    fn switching_clocks_keeps_the_wait_plan() {
+        let first = Arc::new(VirtualClock::new());
+        let clock = SwitchClock::new(first.clone());
+        clock.set_wait(plan(&[(1.0, 60)]));
+        let second = Arc::new(VirtualClock::new());
+        clock.switch_to(second.clone());
+        assert!(second.wait_plan().is_some());
+        clock.play();
+        second.set_time(3.0);
+        assert_eq!(clock.position(), 1.0);
     }
 }

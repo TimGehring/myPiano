@@ -30,9 +30,8 @@ triple_buffer = "9"
 # Beide aus Runes Workspace in derselben rev, ohne weitere Abhängigkeiten.
 rune-sha = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
-
-# Kommt später dazu (siehe docs/roadmap.md):
-# midir = "…"       # MIDI-Keyboard-Eingang
+# MIDI-Keyboard-Eingang (CoreMIDI), siehe docs/decisions/0012-midi-keyboard-und-warte-modus.md.
+midir = "0.11.2"
 
 # App-Bundle für `rune bundle` (rune-cli in der gepinnten rev, siehe docs/rune-notes.md
 # „App-Bundle“). Privat: Ad-hoc-Signatur, keine Notarisierung. Installieren: scripts/install.sh

@@ -65,7 +65,7 @@ Tokens in `src/style.rs`, Icons in `src/icons.rs`, Aufbau in `src/ui.rs`. Begrü
 - **Zeit:** aktuelle Zeit live, Gesamtdauer statisch in text-3.
 - **Infozeile:** Taktart und Tempo am Songanfang (spätere Wechsel zählen nicht, Bohemian Rhapsody zeigt „2/4 · 78 BPM“). Ohne Tempo-Event 120 BPM, SMPTE-Dateien ohne BPM.
 - **Seitenleiste:** Eine Wahl per Button gilt, bis das Fenster die 1100-pt-Schwelle überquert; danach wieder automatisch.
-- **Wegfallen in der Bedienleiste:** Tempo-Label unter 1100 pt, Infozeile unter 860 pt, Gesamtdauer unter 780 pt. Mindestgröße des Fensters 720 × 560 pt, Startgröße 1280 × 800 pt.
+- **Wegfallen in der Bedienleiste:** Tempo-Label unter 1100 pt, Infozeile unter 860 pt, Gesamtdauer unter 820 pt (darunter auch Tempo-Regler 52 pt, ohne Trenner vor „Aa“; seit Schritt 10 mit Warte-Schalter und Keyboard-Icon). Mindestgröße des Fensters 720 × 560 pt, Startgröße 1280 × 800 pt.
 - **Klaviatur:** höchstens 56 pt pro weißer Taste (bei wenigen Oktaven stehen Roll und Klaviatur zentriert). Reicht die Breite bei 18 pt nicht, Zoom auf die sichtbaren Noten plus so viel Umgebung, wie bei 18 pt passt. Passen die Noten allein nicht, werden die Tasten schmaler.
 - **Hinweise** über der Roll („Lädt Klänge…“, Fehler): gedämpftes Bernstein, weder Akzent noch Stimmenfarbe.
 

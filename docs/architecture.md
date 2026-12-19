@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 19.12.2026, Schritt 1 bis 9 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 10 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -20,9 +20,9 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetVoiceGain { voice, gain }` (siehe *Stimmen & Spurwahl*), `SetLoop { span, shown }` (siehe *Fortschrittsleiste & Loop*), später `NoteInput(midi)` für den Warte-Modus. Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
+- **Commands** UI → Audio: `Play`, `Pause(pos)` (Position, die die UI beim Anhalten zeigt), `Seek(s)`, `SetSpeed(f64)`, `SetVoiceGain { voice, gain }` (siehe *Stimmen & Spurwahl*), `SetLoop { span, shown }` (siehe *Fortschrittsleiste & Loop*), `NoteInput { key, velocity, sound }` (siehe *MIDI-Keyboard & Warte-Modus*). Ringpuffer `rtrb` mit `(laufende Nummer, Command)`, weil echtzeitsicher (keine Locks oder Allokationen im Audio-Callback).
 - **Published** Audio → Display, nach jedem Puffer über `triple_buffer` (lock-frei, ein Schreiber; die Leser-Seite teilen sich UI und Display-Clock hinter einem Mutex, der Audio-Thread lockt nie):
-  `{ anchor: ClockAnchor { pos, at, speed, playing }, applied, floor, buffer_frames, latency_s, callbacks }`
+  `{ anchor: ClockAnchor { pos, at, speed, playing, looping, until }, applied, floor, buffer_frames, latency_s, callbacks }`
   - `pos` = Song-Position des **ersten Samples** dieses Puffers (= gerenderte Samples × Tempo), `at` = wann es **zu hören** ist: `timestamp().playback` von cpal (Callback-Zeit + Gerätepuffer + Gerätelatenz + Safety-Offset).
   - **Zeitbasis ist die Uhr des Streams** (`StreamInstant`, macOS: `mach_absolute_time`), nicht `Instant`. „Jetzt“ liest die `AudioClock` über `Stream::now()` auf derselben Uhr. So ist die Latenz eingerechnet, ohne zwei Uhren ineinander umzurechnen.
   - Position: `pos + (now − at) × speed`, **ohne** Klemme auf `now ≥ at`, nach unten begrenzt durch `floor` (Position des letzten Play/Seek). `at` liegt immer um die Latenz in der Zukunft, und die ist länger als ein Puffer (14 ms gegenüber 11,6 ms gemessen). Mit Klemme stünde die Roll bis zum nächsten Puffer still.
@@ -191,7 +191,7 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 ```json
 {
   "schema": 1,
-  "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false } },
+  "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false }, "play_own_notes": false },
   "songs": [
     { "key": "<sha256 hex>", "path": "/…/x.mid", "title": "x", "duration_s": 246.1,
       "last_opened": 1797600000, "recent": true,
@@ -225,6 +225,49 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 - `menu::items(&recent)` baut die Einträge (rein, testbar mit `MenuItem::children`/`invoke`). `State::menu: Option<AppHandle<State>>` (nur im Fenster) ruft `set_menu` nach jeder Änderung der Liste.
 - **Start:** `main` registriert `menu::items(&[])` per `App::menu_item`, `setup` ersetzt sie mit der geladenen Liste. Ohne Einträge beim Bauen erscheint das Menü nie, und `set_menu` aus `init` scheitert mit `NotRunning` (siehe [[rune-notes]]).
 
+## MIDI-Keyboard & Warte-Modus
+Begründung und Alternativen: [[0012-midi-keyboard-und-warte-modus]].
+
+### Weg eines Tons
+```
+E-Piano ─USB─▶ CoreMIDI-Thread: midir-Callback ── input::parse ──▶ rtrb (pro Verbindung) + unpark
+                                                                        │
+Display-Clock-Thread (Fenster) bzw. poll (headless) ◀───────────────────┘
+   InputSide::drain: gedrückte Tasten, Feedback (Live), clock.note_input(key, vel, sound)
+                                                                        │ Command::NoteInput (Command-Ring)
+Audio-Thread: Engine ── live-Synth (wenn sound) ── Transport::note_input → Waiter ◀┘
+```
+- **`input` (IO + rein):** `parse(bytes) -> NoteMsg { key, velocity }` (Note On mit Velocity 0 = Off, Note Off, alle Kanäle; mehrere Nachrichten und Running Status in einem Paket, SysEx und Realtime übersprungen). `Devices` (rein): Portliste, gewähltes und verbundenes Gerät, `step(ports) -> Action` (verbinden, trennen, nichts). `spawn_watcher` (Thread „midi-watcher“, alle 500 ms oder sofort nach einer Wahl; den CoreMIDI-Scanner legt der Main-Thread an): Ports abfragen, `Devices::step` anwenden, `MidiInput::connect` mit neuem Ring (`InputFeed::open`), Ergebnis als `DeviceStatus { names, connected }` in den geteilten `StatusSlot` (`publish`, in `poll` per `take_change` gelesen), Waker (View neu: Gerätename). Wahl aus der UI per `StatusSlot::choose(name)`. Tests: `FakeKeyboard::plug(&feed)` schreibt wie der midir-Callback, `slot.publish(…)` spielt den Watcher.
+- **`InputFeed`:** geteilter Slot mit dem `Consumer` der aktuellen Verbindung und einer Generation. Der Display-Clock-Thread leert ihn bei jedem Tick und nach jedem `unpark`. Wechselt die Generation (Gerät weg oder neu), lässt `InputSide` alle gedrückten Tasten los (NoteOff an die Uhr), damit nichts hängt.
+- **Fake-Eingabe (Tests):** `InputFeed::fake()` liefert einen Producer, der wie der Callback schreibt. App-Tests setzen den `DeviceStatus` direkt.
+
+### Warte-Modus (`practice`, rein)
+- `WaitPlan::build(notes)`: Notenbeginne der sichtbaren Stimmen, sortiert; ein Haltepunkt pro Gruppe von Beginnen innerhalb von `CHORD_S` = 50 ms (Song-Zeit) ab dem ersten. `Gate { time, keys: KeySet }`.
+- `Waiter { plan, next, pressed, extra }`: `seek(pos)` (nächster Haltepunkt ≥ pos, nichts gedrückt), `press(key, pos, window)` (zählt nur, wenn `gate.time − pos ≤ window`; Tasten außerhalb des Haltepunkts landen in `extra` und zählen für den übernächsten), `barrier()` (Zeit des nächsten nicht freien Haltepunkts), `advance_to(pos)` (Haltepunkte < pos sind passiert, `extra` geht auf den nächsten über).
+- `window = TOLERANCE_S × Tempo`, `TOLERANCE_S` = 0,25 s Echtzeit.
+- `judge(notes, pos, key, window)`: richtig, wenn eine sichtbare Note auf `key` in `[pos − window, pos + window]` beginnt.
+
+### Im Transport (Audio-Thread)
+- `Transport { …, waiter, holding }`. In `render` pro Häppchen: fälligen Loop-Umbruch zuerst (`Sequencer::wrap_if_due`, dann `waiter.seek(A)`), dann `room = barrier − pos` (Haltepunkte ≥ B zählen im laufenden Durchlauf nicht).
+  - `room ≤ 0`: halten. Beim Übergang `release_all` (NoteOff). Häppchen rendern (Ausklang), Position und `linear` bleiben.
+  - sonst: aus dem Halten kommend `restrike_held` (Noten mit `start < pos < end`). Häppchen auf `floor(room / Schritt)` Samples kürzen. Liegt der Haltepunkt näher als ein Sample, `advance_to(barrier)` genau bis dorthin, dann halten.
+  - nach jedem Schritt `waiter.advance_to(pos)`.
+- `note_input(key, velocity)`: NoteOn → `waiter.press(key, pos, window)`. Seek, Pause und Loop setzen rufen `waiter.seek`.
+- `until_linear()`: `linear + (barrier − pos)`, mit aktivem Loop und Haltepunkt hinter B `linear + (B − pos) + (g − A)` (g = erster Haltepunkt ≥ A), sonst ∞. Geht als `anchor.until` in `Published`.
+- **Engine:** zweiter Synth `live` (Programm 0, Kanal 0) für die eigenen Töne, eigene Puffer, wird zum Song addiert. `NoteInput`: NoteOn nur mit `sound`, NoteOff immer. Plan-Ring `Option<Arc<WaitPlan>>` (Kapazität 4) und Rückgabe-Ring für den alten Plan (Kapazität 8); passt der alte nicht zurück, bleibt er in `pending_trash`, und neue Pläne warten.
+
+### Uhren
+- `ClockAnchor::until` (∞ = kein Haltepunkt): `position = fold(min(linear, until))`. Vorhergesagte Anker der `AudioClock` haben `until = ∞` (die alte Grenze gälte in anderen Koordinaten).
+- `AnchoredClock` (Wand-/virtuelle Uhr) hält einen `Waiter`. Vor jeder Abfrage und Änderung `sync(now)`: Position bestimmen, war ein Loop-Umbruch dazwischen `waiter.seek(A)`, dann `advance_to(pos)`, Anker auf (pos, now) setzen und `until` neu. Ein Anschlag, der den Haltepunkt freigibt, lässt die Uhr ab diesem Moment weiterlaufen.
+- `Clock::set_wait(Option<Arc<WaitPlan>>)`, `wait_plan()`, `note_input(key, velocity, sound)`. `SwitchClock::switch_to` übergibt den Plan.
+
+### State und UI
+- `State::input: InputState { status, slot, feed, wait_on, play_own, notice, … }` (`device()` = verbundenes Gerät). Wirksam ist der Warte-Modus, wenn `wait_on` und ein Gerät verbunden ist. Dann bekommt die Uhr den Plan der sichtbaren Stimmen, sonst `None`. Neu gebaut wird er bei Sichtbarkeit, neuem Song oder Umschalten.
+- **W:** Warte-Modus an/aus, nur mit Gerät. **Bedienleiste:** Warte-Schalter (Icon) in der Wiedergabe-Gruppe neben Loop, ohne Gerät ausgegraut (`.disabled(true)`) mit Tooltip. Rechts vor dem Trenner das Gerät (Keyboard-Icon + Name, 11 pt, text-2, ohne Gerät gedämpft „Kein MIDI-Keyboard“, gekürzt auf 140 pt; schmal nur Icon, Name im Tooltip). Unter 820 pt (`HIDE_TOTAL_W`, Gesamtdauer weg) ist der Tempo-Regler 52 pt kurz und der Trenner fällt weg; `the_toolbar_fits_with_a_keyboard_at_every_width` prüft jede Breite ab 720 pt. Ein Klick öffnet ein natives Popup-Menü: Geräte (verbundenes mit Haken), Trenner, „Meine Töne über die App spielen“ (Haken).
+- **Gerät weg:** Läuft die Wiedergabe mit wirksamem Warte-Modus, hält sie an, Hinweis „MIDI-Keyboard getrennt – Wiedergabe angehalten“. Er verschwindet, sobald ein Gerät verbunden ist oder Play gedrückt wird.
+- **Klaviatur:** Pro Taste über dem Glow: Feedback-Fläche (`live_fill` + `live_opacity` mit `Live::pulse`, Spring) und Kontur (Ring weiß außen, dunkel innen, `live_opacity`). `LiveTargets::{key_pressed, key_feedback, key_feedback_color}` über den Tastenbereich der Timeline. Farben in `style.rs` (`FEEDBACK_OK`, `FEEDBACK_WRONG`, `PRESSED_RING_OUTER/INNER`), Kontrast ≥ 3 : 1 gegen weiße und schwarze Tasten (Test). Die Feedback-Fläche liegt über der C-Beschriftung und bringt eine eigene mit (`live_text_color`, `key_feedback_label`): Weiß oder Dunkel nach `style::label_on`, ≥ 4,5 : 1 (Test; Weiß auf Rot 4,66, Dunkel auf Grün 4,87).
+- **Bibliothek:** `globals.play_own_notes` (fehlt = aus).
+
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
@@ -236,6 +279,8 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
 | `display_clock` | `Timeline` (nur sichtbare Stimmen, `note_span` = tiefste/höchste Note für den Zoom, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show` (inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live` |
 | `library` | `Library`, `SongEntry`, `SongSettings`, `SongKey` (SHA-256), `VoiceId`, `Globals`, `restore_mix`, `fitting_loop`/`fitting_position`, `to_json`/`from_json`, `Debounce`, `ago`; `library::store`: `Store` (`load` mit Sicherung, `save` atomar), in Tests `TempDir` | `rune-sha`, `rune-json`, `song`, `playback` |
+| `input` | `parse`, `NoteMsg`, `Devices` (rein: Auswahl, Hot-Plug), `Watcher` (Thread, midir), `InputFeed` (Ring der aktuellen Verbindung, Fake für Tests), `DeviceStatus` | `midir`, `rtrb` |
+| `practice` | `KeySet`, `Gate`, `WaitPlan::build` (Akkorde ≤ 50 ms), `Waiter` (Freigabe, Fenster, Übertrag), `judge` (Feedback); rein | – |
 | `menu` | Menü Ablage (`items`: „Öffnen…“, „Zuletzt geöffnet“, „Liste leeren“), `set_german_labels` | `rune` |
 | `ui` | `view` mit `Metrics` (alle Maße aus Fenstergröße), `toolbar` (Gruppen Datei, Wiedergabe, Ansicht; Icon-Buttons, „Aa“, Seitenleisten-Toggle), `progress_row`/`progress_bar` (Taktstriche, Loop-Bereich, gespielter Teil, Positionsmarke, „Loop T. a–b“, `on_drag`), `voice_panel` (Zähler, Presets als Segment-Control, scrollende Liste mit Farbpunkt, gekürztem Namen + Tooltip, Icon-Schaltern Sehen/Hören), `voice_rail` (eingeklappt: Farbpunkte), `note_roll` (Führungslinien, Balken, Streifen ab Stimme 17 via `stripe_bands`, Notennamen ab 22 × 24 pt, Hinweise), `start_screen`/`recent_row` (statt der Roll ohne Song), `chord_bar`, `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit`, `style`, `icons` |
 | `style` | Design-Tokens: Farben (`u32`), Radien, Schriftstile, Maße, `VOICE_PALETTE` (16), `voice_rgb`, `is_striped`, `bar_rgb`, `note_label_rgb`, `note_name_fits`, `is_narrow`, WCAG-Kontrast | `rune` (nur `Color`, `TextStyle`) |

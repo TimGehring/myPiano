@@ -26,11 +26,11 @@
     - [x] Seitenleiste fest: einklappbar (56 pt mit Farbpunkten), unter 1100 pt automatisch zu (Tests `sidebar_collapses_automatically_in_a_narrow_window`, `sidebar_choice_holds_until_the_window_crosses_1100`).
 - [x] **8. App-Bundle:** `rune bundle` (.app, Konfiguration in `Cargo.toml`), ad-hoc signiert, Demo-Song aus `Contents/Resources` statt `CARGO_MANIFEST_DIR`, SoundFont weiter aus Application Support, „Öffnen mit“ und Doppelklick (`App::on_open_files`), Platzhalter-Icon (SVG → .icns), `scripts/install.sh` ([[0010-app-bundle]])
 - [x] **9. Auswahl pro Song & zuletzt geöffnet:** `library.json` in Application Support (Schlüssel = SHA-256 des Inhalts), pro Song Sehen/Hören pro Stimme (Spur + Kanal), Tempo, Loop A–B, Position; global Notennamen und Seitenleiste. Gebündelt gespeichert (1 s, beim Beenden), atomar, kaputte Datei als `.bak` gesichert. Startbildschirm mit den letzten 10 Songs statt Demo-Song, Menü Ablage → Zuletzt geöffnet ([[0011-bibliothek-pro-song]])
-- [ ] **10. Hände trennen:** eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar
-- [ ] **11. Feinschliff:** Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon), Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne), Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
+- [x] **10. MIDI-Keyboard:** `midir`, erstes Gerät automatisch, Hot-Plug, Gerätename und Auswahl in der Bedienleiste; gespielte Tasten live (Kontur), Feedback grün/rot, Warte-Modus (W) sample-genau im Audio-Thread (Akkorde ≤ 50 ms, Begleitung und Roll warten mit), „Meine Töne über die App spielen“ (global, Standard aus), Gerät weg → Pause + Hinweis ([[0012-midi-keyboard-und-warte-modus]]). **Test mit echtem Keyboard steht noch aus** (Checkliste in ADR 0012; geprüft bisher nur mit Fake-Eingabe und Tests)
+- [ ] **11. Hände trennen:** eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar
+- [ ] **12. Feinschliff:** Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon), Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne), Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
 
 ## Danach (Backlog)
-- [ ] MIDI-Keyboard (`midir`): Tasten live anzeigen, Modus „Warten auf richtige Taste“
 - [ ] Vorzähler vor A: ein Takt Klick vor jedem Loop-Durchlauf (oder nur vor dem ersten)
 - [ ] „Langsam steigern“: Tempo pro Loop-Durchlauf um 5 % erhöhen, bis ein Zieltempo erreicht ist
 - [ ] (vielleicht) Audio → Noten per Transkription

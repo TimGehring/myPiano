@@ -8,7 +8,8 @@
 //! `display_clock`). Während der Wiedergabe läuft `view()` deshalb nicht.
 
 use rune::{
-    Cx, Drag, El, FileDialogOptions, Icon, ScrollSpec, Shape, Tx, canvas, col, el, icon, row, text,
+    Cx, Drag, El, FileDialogOptions, Icon, PopupItem, PopupMenu, ScrollSpec, Shape, Spring, Tx,
+    canvas, col, el, icon, row, text,
 };
 
 use crate::icons;
@@ -310,6 +311,7 @@ fn transport_group(s: &State, m: &Metrics) -> El {
             .fill(rgb(st::ACCENT_SURFACE))
             .border(1.0, rgb(st::ACCENT_BORDER));
     }
+    let wait_btn = wait_button(s);
     let mut time = row().gap(5.0).items_center().child(
         text("0:00")
             .key("time")
@@ -342,7 +344,116 @@ fn transport_group(s: &State, m: &Metrics) -> El {
         )
         .child(play)
         .child(loop_btn)
+        .child(wait_btn)
         .child(time.ml(4.0))
+}
+
+/// Warte-Modus (W): Akzent wie der Loop, wenn er wirkt. Ohne MIDI-Keyboard ausgegraut, mit
+/// Tooltip, warum.
+fn wait_button(s: &State) -> El {
+    let has_device = s.input.device().is_some();
+    let on = s.wait_active();
+    let (help, color) = match (has_device, on) {
+        (false, _) => ("Warte-Modus (W): braucht ein MIDI-Keyboard", st::MUTED_ICON),
+        (true, true) => (
+            "Warte-Modus an (W): hält vor jeder Note, bis du sie spielst",
+            st::ACCENT,
+        ),
+        (true, false) => (
+            "Warte-Modus (W): hält vor jeder Note, bis du sie spielst",
+            st::TEXT_2,
+        ),
+    };
+    let btn = icon_button("wait", "Warte-Modus", &icons::WAIT, st::ICON_BTN, color)
+        .help(help)
+        .role("switch")
+        .checked(on);
+    if !has_device {
+        return btn.disabled(true).opacity(0.6);
+    }
+    let btn = btn.on_press(|s: &mut State| s.toggle_wait());
+    if on {
+        btn.fill(rgb(st::ACCENT_SURFACE))
+            .border(1.0, rgb(st::ACCENT_BORDER))
+    } else {
+        btn
+    }
+}
+
+/// Gerät in der Bedienleiste: Keyboard-Icon und Name (schmal nur das Icon, Name im Tooltip).
+/// Ein Klick öffnet ein Menü: Geräte (verbundenes mit Haken), „Meine Töne über die App
+/// spielen“.
+fn device_chip(s: &State, m: &Metrics) -> El {
+    let name = s.input.device();
+    let label = name.unwrap_or("Kein MIDI-Keyboard");
+    let color = if name.is_some() {
+        st::TEXT_2
+    } else {
+        st::MUTED_ICON
+    };
+    let mut chip = row()
+        .key("device")
+        .role("button")
+        .label(format!("MIDI-Keyboard: {label}"))
+        .help(format!("MIDI-Keyboard: {label}"))
+        .focusable(true)
+        .h(st::SMALL_BTN)
+        .gap(6.0)
+        .px(8.0)
+        .items_center()
+        .radius(st::RADIUS_CONTROL)
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.popup_menu(device_menu(s), "device", |s: &mut State, picked, _| {
+                if let Some(id) = picked {
+                    pick_device_menu(s, id);
+                }
+            });
+        })
+        .child(icon(&icons::KEYBOARD, st::ICON).color(rgb(color)));
+    if !m.narrow {
+        // Breit: Der Name kürzt sich, bevor die Leiste umbricht.
+        chip = chip.min_w(0.0).shrink().child(
+            text(label)
+                .key("device-name")
+                .font(st::SMALL)
+                .color(rgb(color))
+                .truncate()
+                .max_w(st::DEVICE_MAX_W),
+        );
+    }
+    chip
+}
+
+/// Menü am Gerät: eine Zeile pro Eingang (`device:N`), Trenner, `play-own`.
+pub fn device_menu(s: &State) -> PopupMenu {
+    let connected = s.input.device();
+    let mut menu = PopupMenu::new();
+    if s.input.status.names.is_empty() {
+        menu = menu.item(PopupItem::new("none", "Kein MIDI-Keyboard gefunden").enabled(false));
+    }
+    for (i, name) in s.input.status.names.iter().enumerate() {
+        menu = menu.item(
+            PopupItem::new(format!("device:{i}"), name.as_str())
+                .checked(connected == Some(name.as_str())),
+        );
+    }
+    menu.separator().item(
+        PopupItem::new("play-own", "Meine Töne über die App spielen").checked(s.input.play_own),
+    )
+}
+
+pub fn pick_device_menu(s: &mut State, id: &str) {
+    if id == "play-own" {
+        let on = !s.input.play_own;
+        s.set_play_own(on);
+    } else if let Some(name) = id
+        .strip_prefix("device:")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| s.input.status.names.get(i).cloned())
+    {
+        s.choose_device(&name);
+    }
 }
 
 fn view_group(s: &State, m: &Metrics) -> El {
@@ -384,7 +495,8 @@ fn view_group(s: &State, m: &Metrics) -> El {
         names
     };
     let window_w = m.window_w;
-    group
+    let tight = window_w < st::HIDE_TOTAL_W;
+    let group = group
         .child(
             rune_kit::Slider::new("speed", s.speed_pct)
                 .range(25.0..=100.0)
@@ -392,7 +504,9 @@ fn view_group(s: &State, m: &Metrics) -> El {
                 .label("Tempo")
                 .hide_label()
                 .value_text(format!("{:.0} %", s.speed_pct))
-                .width(if m.narrow {
+                .width(if tight {
+                    st::SPEED_SLIDER_W_TIGHT
+                } else if m.narrow {
                     st::SPEED_SLIDER_W_NARROW
                 } else {
                     st::SPEED_SLIDER_W
@@ -407,18 +521,18 @@ fn view_group(s: &State, m: &Metrics) -> El {
                 .font(st::NUMBERS)
                 .color(rgb(st::TEXT_2)),
         )
-        .child(divider())
-        .child(names)
-        .child(
-            icon_toggle(
-                "voices-toggle",
-                "Seitenleiste",
-                m.sidebar_open,
-                (&icons::SIDEBAR, &icons::SIDEBAR),
-                st::TEXT_2,
-            )
-            .on_press(move |s: &mut State| s.toggle_sidebar(window_w)),
+        .child(device_chip(s, m));
+    let group = if tight { group } else { group.child(divider()) };
+    group.child(names).child(
+        icon_toggle(
+            "voices-toggle",
+            "Seitenleiste",
+            m.sidebar_open,
+            (&icons::SIDEBAR, &icons::SIDEBAR),
+            st::TEXT_2,
         )
+        .on_press(move |s: &mut State| s.toggle_sidebar(window_w)),
+    )
 }
 
 // ─────────── Fortschrittsleiste ───────────
@@ -892,6 +1006,7 @@ fn notices(s: &State) -> El {
         ("song-notice", s.song_notice.as_deref()),
         ("library-notice", s.library_notice.as_deref()),
         ("audio-notice", s.audio_notice.as_deref()),
+        ("input-notice", s.input.notice.as_deref()),
     ];
     let mut stack = col().absolute(12.0, 10.0).gap(6.0);
     for (key, notice) in notices {
@@ -1135,14 +1250,62 @@ fn keyboard(s: &State, m: &Metrics) -> El {
                     .live_opacity(&s.live.key_glow[i]),
             );
         }
+        let live = s.timeline.range.index(midi);
         // Beschriftung nur an C, mit Oktave.
-        if midi % 12 == 0 && s.show_note_names {
-            key = key.child(
-                el().size(w, 14.0).absolute(0.0, h - 18.0).center().child(
+        let labeled = midi % 12 == 0 && s.show_note_names;
+        let label = |color: El| {
+            el().size(w, 14.0)
+                .absolute(0.0, h - 18.0)
+                .center()
+                .child(color)
+        };
+        if labeled {
+            key = key.child(label(
+                text(note_label(midi))
+                    .font(st::KEY_NAME)
+                    .color(rgb(st::KEY_LABEL)),
+            ));
+        }
+        // Feedback eines Anschlags (grün/rot): kurz voll, dann ausblenden (`Live::pulse`). Liegt
+        // über der Beschriftung und bringt eine eigene mit, in Weiß oder Dunkel nach Kontrast.
+        if let Some(i) = live {
+            let mut feedback = el()
+                .key(format!("feedback-{midi}"))
+                .size(w, h)
+                .absolute(0.0, 0.0)
+                .radius(radius)
+                .live_fill(&s.live.key_feedback_color[i])
+                .live_opacity(
+                    s.live.key_feedback[i]
+                        .smooth(Spring::new(0.06, 0.0))
+                        .rest(Spring::new(0.35, 0.0)),
+                );
+            if labeled {
+                feedback = feedback.child(label(
                     text(note_label(midi))
+                        .key(format!("feedback-label-{midi}"))
                         .font(st::KEY_NAME)
-                        .color(rgb(st::KEY_LABEL)),
-                ),
+                        .live_text_color(&s.live.key_feedback_label[i]),
+                ));
+            }
+            key = key.child(feedback);
+        }
+        // Auf dem Keyboard gedrückt: Ring weiß außen, dunkel innen (unabhängig vom Glow).
+        if let Some(i) = live {
+            let inner = st::PRESSED_RING_W;
+            key = key.child(
+                el().key(format!("pressed-{midi}"))
+                    .size(w, h)
+                    .absolute(0.0, 0.0)
+                    .radius(radius)
+                    .border(st::PRESSED_RING_W, rgb(st::PRESSED_RING_OUTER))
+                    .live_opacity(&s.live.key_pressed[i])
+                    .child(
+                        el().size((w - 2.0 * inner).max(0.0), (h - 2.0 * inner).max(0.0))
+                            .absolute(inner, inner)
+                            .radius((radius - inner).max(0.0))
+                            .border(st::PRESSED_RING_INNER_W, rgb(st::PRESSED_RING_INNER)),
+                    ),
             );
         }
         board = board.child(key);
