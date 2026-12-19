@@ -1,5 +1,6 @@
 //! Aufbau der View (Schritt 7, `docs/design/ui-redesign.md`): Bedienleiste in drei Gruppen,
-//! Fortschrittsleiste, Stimmen-Seitenleiste (einklappbar), Notenrolle, Akkordzeile, Klaviatur.
+//! Fortschrittsleiste, Stimmen-Seitenleiste (einklappbar), Notenrolle (ohne Song: Startbildschirm
+//! mit den zuletzt geöffneten Songs), Akkordzeile, Klaviatur.
 //! Nur Aufbau, keine Logik. Farben, Maße und Schriften kommen aus [`crate::style`].
 //!
 //! Die Notenrolle ist EINE Ebene in Song-Koordinaten in einem geclippten Viewport. Bewegt wird sie
@@ -15,7 +16,7 @@ use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
 use crate::style::{self as st, rgb, rgba};
 use crate::theory::{note_label, note_name};
-use crate::{MIDI_EXTENSIONS, ProgressDrag, State};
+use crate::{MIDI_EXTENSIONS, ProgressDrag, RecentItem, State};
 
 /// Was die View aus Fenstergröße und Zustand ableitet (eine Stelle für alle Maße).
 struct Metrics {
@@ -112,8 +113,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
 }
 
-/// Dialog „Öffnen…“ für eine MIDI-Datei.
-fn open_dialog(_: &mut State, tx: &mut Tx) {
+/// Dialog „Öffnen…“ für eine MIDI-Datei (Button, Startbildschirm, Menü Ablage).
+pub fn open_dialog(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Song öffnen".into(),
         ..Default::default()
@@ -199,9 +200,10 @@ fn toolbar(s: &State, m: &Metrics) -> El {
         .child(view_group(s, m))
 }
 
-fn file_group(s: &State, m: &Metrics) -> El {
-    let mut open = row()
-        .key("open")
+/// Button „Öffnen“ (Ordner-Icon, mit Text oder nur Icon).
+fn open_button(key: &str, label: Option<&str>) -> El {
+    let open = row()
+        .key(key)
         .role("button")
         .label("Song öffnen")
         .help("Song öffnen (MIDI)")
@@ -215,12 +217,16 @@ fn file_group(s: &State, m: &Metrics) -> El {
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
         .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx))
         .child(icon(&icons::FOLDER, st::ICON).color(rgb(st::TEXT_2)));
-    open = if m.narrow {
-        open.w(st::SMALL_BTN).justify_center()
-    } else {
-        open.px(10.0)
-            .child(text("Öffnen").font(st::BODY_MEDIUM).color(rgb(st::TEXT)))
-    };
+    match label {
+        None => open.w(st::SMALL_BTN).justify_center(),
+        Some(label) => open
+            .px(10.0)
+            .child(text(label).font(st::BODY_MEDIUM).color(rgb(st::TEXT))),
+    }
+}
+
+fn file_group(s: &State, m: &Metrics) -> El {
+    let open = open_button("open", (!m.narrow).then_some("Öffnen"));
     let mut title = text(s.song_title.as_str())
         .key("song-title")
         .font(st::BODY_BOLD)
@@ -231,7 +237,7 @@ fn file_group(s: &State, m: &Metrics) -> El {
         title = title.max_w(st::TITLE_MAX_W_NARROW);
     }
     let mut names = col().shrink().min_w(0.0).gap(1.0).child(title);
-    if m.window_w >= st::HIDE_INFO_W {
+    if m.window_w >= st::HIDE_INFO_W && !s.start_screen {
         names = names.child(
             text(song_info(s))
                 .key("song-info")
@@ -674,30 +680,37 @@ fn voice_panel(s: &State, m: &Metrics) -> El {
     }
     if s.song.voices.is_empty() {
         list = list.child(
-            text("Keine Noten im Song")
-                .font(st::BODY)
-                .color(rgb(st::TEXT_2))
-                .px(10.0),
+            text(if s.start_screen {
+                "Noch kein Song geöffnet"
+            } else {
+                "Keine Noten im Song"
+            })
+            .font(st::BODY)
+            .color(rgb(st::TEXT_2))
+            .px(10.0),
         );
     }
-    col()
+    let mut panel = col()
         .key("voices")
         .w(st::SIDEBAR_W)
         .h(m.body_h)
         .fill(rgb(st::SURFACE))
         .border_sides([0.0, 1.0, 0.0, 0.0], rgb(st::BORDER))
-        .child(header)
-        .child(presets)
-        .child(
-            col()
-                .key("voice-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .mt(8.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
-        )
+        .child(header);
+    // Ohne Song passte die leere Auswahl auf jedes Preset, alle sähen gewählt aus.
+    if !s.start_screen {
+        panel = panel.child(presets);
+    }
+    panel.child(
+        col()
+            .key("voice-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .mt(8.0)
+            .scroll(ScrollSpec::default())
+            .child(list),
+    )
 }
 
 /// Eingeklappte Seitenleiste: Aufklapp-Button und die Farbpunkte der sichtbaren Stimmen
@@ -760,7 +773,11 @@ fn stage(s: &State, m: &Metrics) -> El {
         .padding(st::MAIN_PADDING)
         .gap(st::MAIN_GAP)
         .items_center()
-        .child(note_roll(s, m))
+        .child(if s.start_screen {
+            start_screen(s, m)
+        } else {
+            note_roll(s, m)
+        })
         .child(chord_bar(s, m))
         .child(keyboard(s, m))
 }
@@ -866,9 +883,14 @@ fn note_roll(s: &State, m: &Metrics) -> El {
         }
         layer = layer.child(bar);
     }
-    roll = roll.child(layer);
+    roll.child(layer).child(notices(s))
+}
+
+/// Hinweise oben links über Roll bzw. Startbildschirm (gedämpftes Bernstein).
+fn notices(s: &State) -> El {
     let notices = [
         ("song-notice", s.song_notice.as_deref()),
+        ("library-notice", s.library_notice.as_deref()),
         ("audio-notice", s.audio_notice.as_deref()),
     ];
     let mut stack = col().absolute(12.0, 10.0).gap(6.0);
@@ -888,7 +910,139 @@ fn note_roll(s: &State, m: &Metrics) -> El {
             );
         }
     }
-    roll.child(stack)
+    stack
+}
+
+// ─────────── Startbildschirm ───────────
+
+/// Statt der Roll, solange kein Song offen ist: Überschrift mit „Öffnen…“, Hinweis auf
+/// Drag-and-drop und die zuletzt geöffneten Songs (scrollt, wenn sie nicht passen). Fehlende
+/// Dateien ausgegraut mit „nicht gefunden“ und Entfernen-Button.
+fn start_screen(s: &State, m: &Metrics) -> El {
+    let panel_w = st::START_PANEL_W.min(m.stage_w - 48.0).max(200.0);
+    let panel_h = (m.roll_h - 48.0).max(0.0);
+    let header = row()
+        .w_full()
+        .gap(12.0)
+        .items_center()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("Zuletzt geöffnet")
+                        .font(st::HEADING)
+                        .color(rgb(st::TEXT)),
+                )
+                .child(
+                    text("Song wählen, öffnen oder eine MIDI-Datei ins Fenster ziehen")
+                        .key("drop-hint")
+                        .font(st::SMALL)
+                        .color(rgb(st::TEXT_3))
+                        .truncate(),
+                ),
+        )
+        .child(open_button("start-open", Some("Öffnen…")));
+    let mut list = col().key("recent-list").w_full().gap(4.0);
+    for (i, item) in s.recent.iter().enumerate() {
+        list = list.child(recent_row(i, item));
+    }
+    if s.recent.is_empty() {
+        list = list.child(
+            el().key("recent-empty")
+                .w_full()
+                .h(st::RECENT_ROW_H)
+                .px(12.0)
+                .items_center()
+                .radius(st::RADIUS_CONTROL)
+                .border(1.0, rgb(st::BORDER))
+                .child(
+                    text("Noch keine Songs geöffnet")
+                        .font(st::BODY)
+                        .color(rgb(st::TEXT_2)),
+                ),
+        );
+    }
+    let panel = col().w(panel_w).h(panel_h).gap(16.0).child(header).child(
+        col()
+            .key("recent-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list),
+    );
+    el().key("start-screen")
+        .size(m.stage_w, m.roll_h)
+        .fill(rgb(st::SURFACE))
+        .radius(st::RADIUS_CONTROL)
+        .clip_soft(0.0)
+        .justify_center()
+        .pt(24.0)
+        .child(panel)
+        .child(notices(s))
+}
+
+/// Ein Song der Liste: Titel über Dauer und „zuletzt geübt vor …“. Klick öffnet ihn; fehlt die
+/// Datei, ist die Zeile ausgegraut und hat stattdessen „nicht gefunden“ und Entfernen.
+fn recent_row(i: usize, item: &RecentItem) -> El {
+    let title_color = if item.missing { st::TEXT_3 } else { st::TEXT };
+    let names = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(item.title.as_str())
+                .font(st::BODY_MEDIUM)
+                .color(rgb(title_color))
+                .truncate()
+                .help_when_truncated(item.title.as_str()),
+        )
+        .child(
+            text(item.detail.as_str())
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3))
+                .truncate(),
+        );
+    let line = row()
+        .key(format!("recent-{i}"))
+        .w_full()
+        .h(st::RECENT_ROW_H)
+        .pl(12.0)
+        .pr(6.0)
+        .gap(10.0)
+        .items_center()
+        .radius(st::RADIUS_CONTROL)
+        .child(names);
+    if item.missing {
+        let key = item.key.clone();
+        line.border(1.0, rgb(st::BORDER))
+            .child(
+                text("nicht gefunden")
+                    .key(format!("recent-missing-{i}"))
+                    .font(st::SMALL)
+                    .color(rgb(st::TEXT_3)),
+            )
+            .child(
+                icon_button(
+                    format!("recent-remove-{i}"),
+                    format!("{} aus der Liste entfernen", item.title),
+                    &icons::CLOSE,
+                    st::SMALL_BTN,
+                    st::TEXT_2,
+                )
+                .on_press(move |s: &mut State| s.forget_recent(&key)),
+            )
+    } else {
+        let path = item.path.clone();
+        line.role("button")
+            .label(format!("{} öffnen", item.title))
+            .focusable(true)
+            .fill(rgb(st::SURFACE_2))
+            .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+            .on_press(move |s: &mut State| s.open_song(&path))
+    }
 }
 
 /// Akkordzeile: aktueller Akkord groß und genau in der Mitte, rechts daneben „→ nächster“

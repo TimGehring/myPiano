@@ -205,6 +205,27 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 | „Öffnen mit“, App läuft nicht | App startet direkt mit dem Song, Ton da (SoundFont nur einmal geladen) |
 | Doppelklick (`open x.mid`, nach `scripts/install.sh -y`) | Standard-App für `public.midi-audio` jetzt `~/Applications/myPiano.app` (vorher GarageBand), ohne Rückfrage des Systems. `open x.mid` startet sie mit dem Song, Ton da. Finder per AppleScript (`tell application "Finder" to open …`) startete nichts (vermutlich fehlende Automations-Freigabe); einen echten Doppelklick im Finder von Hand prüfen |
 
+## Bibliothek, Menü, Beenden (Schritt 9)
+- **Natives Menü:** `MenuItem::new(titel, fn)`, `MenuItem::with_action(titel, closure)` (Closure `Send + Sync`, z. B. mit einem `PathBuf` pro Eintrag), `MenuItem::submenu(titel, kinder)`, `MenuItem::separator()`, `.id(..)`, `.menu("File")` (Top-Level-Menü), `.enabled(false)`, `.key_equivalent("cmd+o".parse()?)`. Zur Laufzeit ersetzt `AppHandle::set_menu(items)` **alle** eigenen Einträge (`App::handle()` vor `run`, per `App::init(move || …)` in den State).
+  - **Fallstrick:** Ohne `App::menu_item(..)` beim Bauen erscheint ein per `set_menu` gesetztes Menü nie (kein Fehler). Und `set_menu` aus `init` liefert `Err(MenuError::NotRunning)`. Lösung: Startwerte per `App::menu_item` registrieren, in `setup` (oder später) `set_menu`.
+  - **Reihenfolge:** Menünamen „File“, „Edit“, „Window“, „Help“ sortiert Rune wie macOS (`standard::top_index`). Ein Menü „Ablage“ landete hinter „Bearbeiten“. Deshalb intern `"File"` und übersetzen: `rune::set_labels(|l| match l { Label::Menu("File") => Some("Ablage".into()), … })` (auch `Cut`, `Quit(app)`, `About(app)` usw.; „Start Dictation…“ kommt von AppKit selbst und bleibt englisch).
+  - Test: `menu.children()`, `title()`, `is_enabled()`, `is_separator()`, `invoke(&mut s, tx)` in `rt.update(|s, tx| …)`.
+  - System Events: `click menu item "X" of menu 1 of menu item "Zuletzt geöffnet" of menu 1 of menu bar item "Ablage" of menu bar 1` (Prozessname `mypiano`).
+- **Beenden:** `App::on_quit(fn(&mut S, &mut Tx))` läuft synchron bei ⌘Q, Dock, letztem Fenster zu, Abmelden. Dort speichern. (`on_quit_request` = Rückfrage, `on_quit_cleanup` = asynchrones Aufräumen mit Frist.)
+- **Timer ohne Thread:** `tx.wake_after(Duration)` bzw. `tx.wake_at(t)` aus `poll` oder Handlern: `poll` läuft dann zur Frist (Debounce). `poll` läuft im Fenster nach jedem nicht-`live_only`-Handler im selben Frame; in der Test-Runtime nach `rt.update` erst im nächsten `rt.frame`.
+- **`rune-sha`** (`sha256(&[u8]) -> [u8; 32]`, `hex_lower`) und **`rune-json`** (`parse_owned(&str) -> Value`, `Value::{Object(Vec<(String, Value)>), Array, Float, Uint, …}`, `get`, `as_f64/as_u64/as_bool/as_str`, `to_string_pretty()`) gibt es als eigene Crates im Workspace, ohne Abhängigkeiten; `rune` exportiert nur `rune::rune_json`. Als Git-Dependency mit derselben rev einbinden.
+- **Echtes Fenster per Skript:** Der Bedienungshilfen-Baum ist für System Events leer (`entire contents` liefert nichts). `click at {x, y}` von System Events trifft Buttons (`on_press`), aber nicht `on_drag` (Fortschrittsleiste) und nicht die Bedienleiste (`window_drag`). Ein CGEvent-Klick mit 120 ms Haltezeit (`mouseMoved`, `leftMouseDown`, `leftMouseUp`) geht überall. Vorsicht: Ein Screenshot, den der Editor öffnet, holt den Editor nach vorn, folgende Klicks und Tasten landen dort.
+
+### Prüfung Schritt 9 (2026-12-19, `target/bundle/myPiano.app`, per `open` gestartet)
+| Prüfung | Ergebnis |
+|---|---|
+| Start ohne Datei | Startbildschirm, Menü Ablage → „Öffnen…“, „Zuletzt geöffnet“ (leer: „Keine Einträge“, „Liste leeren“ aus) |
+| Song per „Öffnen mit“ | geladen, Menü und `library.json` ziehen nach |
+| Ändern (Klicks/Tasten): Waldhorn sichtbar, E-Bass stumm, Tempo 45 %, Loop T. 40–44 an, Position 1:01, „Aa“ aus, Seitenleiste zu | 1 s danach in `library.json`; die Seitenleiste (0,3 s vor ⌘Q) über `on_quit` |
+| ⌘Q, Neustart ohne Datei | Startbildschirm mit „Bohemian · 5:30 · zuletzt geübt vor 1 Minute“, „Aa“ aus, Seitenleiste zu |
+| Klick auf den Eintrag | alles wieder da (Stimmen, 45 %, Loop T. 40–44 an, 1:01) |
+| Anderer Song, dann Ablage → Zuletzt geöffnet → Bohemian | Liste „Etüde, Bohemian“, alles wieder da; ⌘Q schreibt ohne liegen gebliebene `.tmp` |
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

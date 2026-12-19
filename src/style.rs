@@ -231,6 +231,13 @@ pub const VOICE_ROW_H: f32 = 44.0;
 pub const VOICE_DOT: f32 = 10.0;
 pub const SEGMENT_H: f32 = 28.0;
 
+/// Startbildschirm (Liste „Zuletzt geöffnet“ im Roll-Bereich): Breite der Spalte, Zeilenhöhe
+/// wie die Stimmenzeilen plus Luft für zwei Zeilen Text.
+pub const START_PANEL_W: f32 = 560.0;
+pub const RECENT_ROW_H: f32 = 52.0;
+/// Überschrift „Zuletzt geöffnet“.
+pub const HEADING: TextStyle = TextStyle::new(17.0, 650.0);
+
 /// Hauptbereich: Innenabstand und Abstände zwischen Roll, Akkordzeile und Klaviatur.
 pub const MAIN_PADDING: f32 = 16.0;
 pub const MAIN_GAP: f32 = 8.0;

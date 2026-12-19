@@ -1,4 +1,4 @@
-//! myPiano – Schritt 8: App-Bundle (`rune bundle`, Dateien per Finder öffnen, `on_open_files`).
+//! myPiano – Schritt 9: Auswahl pro Song und zuletzt geöffnet (`library`, Startbildschirm, Menü).
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -6,9 +6,11 @@
 //! Klaviatur stehen der aktuelle und der nächste Akkord (vorab pro Schlag erkannt, `theory`).
 //! Unter der Bedienleiste zeigt eine Fortschrittsleiste den ganzen Song mit Taktstrichen: Klick
 //! oder Ziehen springt, Shift+Ziehen zieht einen Loop auf Takten auf. Tasten: A/B setzen Loop-
-//! Beginn und -Ende, L schaltet den Loop, ← / → springen einen Takt.
+//! Beginn und -Ende, L schaltet den Loop, ← / → springen einen Takt. Stimmen, Tempo, Loop und
+//! Position merkt sich die App pro Song (`library.json` in Application Support), ohne Datei
+//! startet sie mit der Liste der zuletzt geöffneten Songs.
 //!
-//! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
+//! - `cargo run` öffnet das Fenster mit dem Startbildschirm, `--song PFAD` direkt einen Song
 //! - `rune bundle` baut `target/bundle/myPiano.app` (Konfiguration in Cargo.toml), installieren
 //!   mit `scripts/install.sh`. Im Bundle öffnen `.mid`/`.midi` per Finder in myPiano
 //! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
@@ -17,7 +19,9 @@
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
-//!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody)
+//!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody), `start` =
+//!   Startbildschirm mit Beispielen. Headless ohne `--song`: `assets/midi/test.mid`, nie die
+//!   echte Bibliothek
 
 #![forbid(unsafe_code)]
 
@@ -26,6 +30,8 @@ mod bars;
 mod display_clock;
 mod icons;
 mod keys;
+mod library;
+mod menu;
 mod playback;
 mod song;
 mod style;
@@ -35,12 +41,14 @@ mod ui;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rune::{AppSpec, Key, KeyEvent, Phase, Tx, Waker};
+use rune::{AppHandle, AppSpec, Key, KeyEvent, Phase, Tx, Waker};
 
 use bars::Bars;
 use display_clock::{DisplayClock, LiveTargets, Scrub, ShowCache, Shown, Timeline};
+use library::store::Store;
+use library::{Debounce, Globals, Library, SongKey, SongSettings};
 use playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use song::mix::{self, Preset, VoiceMix};
 use theory::chords::ChordTimeline;
@@ -48,12 +56,12 @@ use theory::chords::ChordTimeline;
 /// Vertikaler Maßstab der Notenrolle.
 const PX_PER_SECOND: f32 = 110.0;
 
-/// Standard-Song beim Entwickeln (`cargo run`, Tests), wenn weder `--song` noch ein geöffneter
-/// Song da ist. Im App-Bundle gilt die Kopie in `Contents/Resources` ([`BUNDLED_SONG`]).
+/// Song für Tests und headless Snapshots ohne `--song` (deterministisch). Im Fenster startet
+/// die App ohne Datei mit dem Startbildschirm.
 const DEFAULT_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
 
-/// Demo-Song im App-Bundle, relativ zu `Contents/Resources` (siehe `resources` in Cargo.toml).
-const BUNDLED_SONG: &str = "midi/test.mid";
+/// Titel in der Bedienleiste, solange kein Song offen ist.
+const START_TITLE: &str = "myPiano";
 
 /// Dateiendungen, die „Öffnen…“ und Drag-and-drop annehmen.
 pub const MIDI_EXTENSIONS: [&str; 2] = ["mid", "midi"];
@@ -72,6 +80,9 @@ const BACK_TOLERANCE_S: f64 = 0.25;
 
 /// Hinweis, solange die SoundFont im Hintergrund lädt.
 const LOADING_NOTICE: &str = "Lädt Klänge…";
+
+/// Anfang des Hinweises, wenn die Bibliothek nicht geschrieben werden konnte.
+const SAVE_FAILED: &str = "Einstellungen nicht gespeichert";
 
 /// Woher die Position kommt.
 enum Driver {
@@ -132,6 +143,86 @@ pub struct State {
     pub loop_preview: Option<LoopSpan>,
     /// Vorschau-Position beim Ziehen auf der Leiste (geteilt mit der Display-Clock).
     pub scrub: Scrub,
+    // ─────────── Bibliothek (siehe `library`) ───────────
+    /// Einstellungen aller Songs und die Liste „Zuletzt geöffnet“, immer im Speicher.
+    pub library: Library,
+    /// Wohin die Bibliothek geschrieben wird. `None`: nur im Speicher (headless, Tests, oder
+    /// eine unlesbare Datei, die nicht gesichert werden konnte).
+    store: Option<Store>,
+    /// Schlüssel des offenen Songs (`None` auf dem Startbildschirm und beim Sync-Test).
+    song_key: Option<SongKey>,
+    /// Zuletzt in die Bibliothek übernommener Stand (siehe [`State::persist`]).
+    persisted: Persisted,
+    /// Bibliothek hat sich geändert, ohne dass `persisted` es merkt (Song geöffnet, Liste).
+    library_dirty: bool,
+    save_debounce: Debounce,
+    /// Hinweis zur Bibliothek (Datei kaputt und gesichert, Speichern gescheitert).
+    pub library_notice: Option<String>,
+    /// Ohne Datei gestartet: Der Roll-Bereich zeigt die zuletzt geöffneten Songs.
+    pub start_screen: bool,
+    /// Liste „Zuletzt geöffnet“ für Startbildschirm und Menü (siehe [`State::refresh_recent`]).
+    pub recent: Vec<RecentItem>,
+    /// Im Fenster: ersetzt das native Menü, wenn sich die Liste ändert.
+    menu: Option<AppHandle<State>>,
+}
+
+/// Ein Eintrag der Liste „Zuletzt geöffnet“, fertig für die Anzeige.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentItem {
+    pub key: SongKey,
+    pub title: String,
+    pub path: PathBuf,
+    /// „4:06 · zuletzt geübt vor 3 Tagen“
+    pub detail: String,
+    /// Datei liegt nicht mehr unter `path`.
+    pub missing: bool,
+}
+
+/// Was gespeichert wird, wie es zuletzt in die Bibliothek ging. [`State::persist`] vergleicht
+/// es nach jedem Handler mit dem aktuellen Stand (ohne Allokation).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Persisted {
+    mix: Vec<VoiceMix>,
+    speed_pct: f32,
+    loop_range: Option<LoopSpan>,
+    loop_on: bool,
+    position_s: f64,
+    note_names: bool,
+    sidebar: Option<SidebarChoice>,
+}
+
+impl Persisted {
+    /// Gleich dem aktuellen Stand? Die Position zählt nur bei Pause: Während der Wiedergabe
+    /// ändert sie sich jeden Frame.
+    fn matches(&self, s: &State) -> bool {
+        self.mix == s.mix
+            && self.speed_pct == s.speed_pct
+            && self.loop_range == s.loop_range
+            && self.loop_on == s.loop_on
+            && self.note_names == s.show_note_names
+            && self.sidebar == s.sidebar_choice.get()
+            && (s.clock.is_playing() || self.position_s == s.clock.position())
+    }
+
+    /// Aktuellen Stand übernehmen (`mix` ohne neue Allokation, wenn die Länge passt).
+    fn capture(&mut self, s: &State) {
+        self.mix.clone_from(&s.mix);
+        self.speed_pct = s.speed_pct;
+        self.loop_range = s.loop_range;
+        self.loop_on = s.loop_on;
+        self.note_names = s.show_note_names;
+        self.sidebar = s.sidebar_choice.get();
+        if !s.clock.is_playing() {
+            self.position_s = s.clock.position();
+        }
+    }
+}
+
+/// Jetzt in Unix-Sekunden (für „zuletzt geöffnet“).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Was beim Ziehen auf der Fortschrittsleiste passiert.
@@ -289,9 +380,229 @@ impl State {
             loop_on: false,
             loop_preview: None,
             scrub: Scrub::default(),
+            library: Library::default(),
+            store: None,
+            song_key: None,
+            persisted: Persisted::default(),
+            library_dirty: false,
+            save_debounce: Debounce::new(library::SAVE_DELAY_S),
+            library_notice: None,
+            start_screen: false,
+            recent: Vec::new(),
+            menu: None,
         };
         s.clock_changed();
         s
+    }
+
+    /// Startbildschirm: leerer Song, die Liste „Zuletzt geöffnet“ im Roll-Bereich.
+    fn start_screen_state(headless: bool) -> State {
+        let mut s = State::new(song::Song::empty(), START_TITLE.into(), headless);
+        s.start_screen = true;
+        s
+    }
+
+    /// Scene `start`: Startbildschirm mit festen Beispielen (der letzte nicht gefunden), ohne
+    /// Bibliothek und ohne Dateizugriff.
+    fn show_sample_start_screen(&mut self) {
+        self.song_key = None;
+        self.replace_song(song::Song::empty(), START_TITLE.into(), None);
+        self.start_screen = true;
+        let sample = |i: usize, title: &str, detail: &str, missing: bool| RecentItem {
+            key: SongKey(format!("beispiel-{i}")),
+            title: title.into(),
+            path: PathBuf::from(format!("/Noten/{title}.mid")),
+            detail: detail.into(),
+            missing,
+        };
+        self.recent = vec![
+            sample(
+                0,
+                "Queen - Bohemian Rhapsody",
+                "5:55 · zuletzt geübt gerade eben",
+                false,
+            ),
+            sample(1, "Für Elise", "2:54 · zuletzt geübt gestern", false),
+            sample(
+                2,
+                "Gymnopédie No. 1",
+                "3:20 · zuletzt geübt vor 3 Tagen",
+                false,
+            ),
+            sample(
+                3,
+                "Ein sehr langer Songtitel, der in der Liste gekürzt werden muss",
+                "4:06 · zuletzt geübt vor 2 Wochen",
+                false,
+            ),
+            sample(4, "Alte Etüde", "1:12 · zuletzt geübt vor 3 Monaten", true),
+        ];
+    }
+
+    /// Bibliothek übernehmen (beim Start): globale Einstellungen anwenden, Liste bauen. Ab
+    /// jetzt gilt der Stand als gespeichert.
+    fn attach_library(&mut self, library: Library, store: Option<Store>, notice: Option<String>) {
+        self.show_note_names = library.globals.note_names;
+        self.sidebar_choice.set(library.globals.sidebar);
+        self.library = library;
+        self.store = store;
+        self.library_notice = notice;
+        self.capture_persisted();
+        self.refresh_recent();
+    }
+
+    // ─────────── Bibliothek ───────────
+
+    /// Einstellungen des offenen Songs, mit der Position `position_s`.
+    fn song_settings(&self, position_s: f64) -> SongSettings {
+        SongSettings {
+            voices: library::voice_settings(&self.song.voices, &self.mix),
+            speed_pct: self.speed_pct,
+            loop_span: self.loop_range,
+            loop_on: self.loop_on,
+            position_s,
+        }
+    }
+
+    /// Aktuellen Stand in die Bibliothek übernehmen (nur im Speicher).
+    fn commit(&mut self, position_s: f64) {
+        if let Some(key) = self.song_key.clone() {
+            let settings = self.song_settings(position_s);
+            self.library.update(&key, settings);
+        }
+        self.library.globals = Globals {
+            note_names: self.show_note_names,
+            sidebar: self.sidebar_choice.get(),
+        };
+    }
+
+    /// Aktuellen Stand als gespeichert merken.
+    fn capture_persisted(&mut self) {
+        let mut persisted = std::mem::take(&mut self.persisted);
+        persisted.capture(self);
+        self.persisted = persisted;
+    }
+
+    /// Läuft in jedem `poll`: Hat sich seit dem letzten Mal etwas geändert, geht es in die
+    /// Bibliothek, und die Datei wird [`library::SAVE_DELAY_S`] nach der letzten Änderung
+    /// geschrieben (`wake_after`, kein Timer-Thread). Gibt `true` zurück, wenn sich ein
+    /// Hinweis geändert hat (View neu).
+    fn persist(&mut self, t: f64, tx: &mut Tx) -> bool {
+        if self.library_dirty || !self.persisted.matches(self) {
+            self.library_dirty = false;
+            self.capture_persisted();
+            self.commit(self.persisted.position_s);
+            self.save_debounce.poke(t);
+        }
+        if self.save_debounce.fire(t) {
+            return self.save_library();
+        }
+        if let Some(due) = self.save_debounce.due() {
+            tx.wake_after(Duration::from_secs_f64((due - t).max(0.0)));
+        }
+        false
+    }
+
+    /// Beim Beenden: aktueller Stand (Position auch während der Wiedergabe) sofort schreiben.
+    pub fn save_now(&mut self) {
+        let position = self.clock.position();
+        self.capture_persisted();
+        self.commit(position);
+        self.save_debounce.cancel();
+        self.save_library();
+    }
+
+    /// Bibliothek schreiben (ohne `Store` nichts). `true`, wenn sich der Hinweis geändert hat.
+    fn save_library(&mut self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let next = match store.save(&self.library) {
+            Ok(()) => self
+                .library_notice
+                .clone()
+                .filter(|n| !n.starts_with(SAVE_FAILED)),
+            Err(e) => {
+                eprintln!("{}: {e}", store.file().display());
+                Some(format!("{SAVE_FAILED}: {e}"))
+            }
+        };
+        let changed = next != self.library_notice;
+        self.library_notice = next;
+        changed
+    }
+
+    /// Liste „Zuletzt geöffnet“ neu bauen (prüft, ob die Dateien noch da sind) und ins Menü.
+    fn refresh_recent(&mut self) {
+        let now = unix_now();
+        self.recent = self
+            .library
+            .recent(library::RECENT_LEN)
+            .into_iter()
+            .map(|e| RecentItem {
+                key: e.key.clone(),
+                title: e.title.clone(),
+                path: e.path.clone(),
+                detail: format!(
+                    "{} · zuletzt geübt {}",
+                    display_clock::format_time(e.duration_s.ceil() as u32),
+                    library::ago(now, e.last_opened)
+                ),
+                missing: !e.path.is_file(),
+            })
+            .collect();
+        self.update_menu();
+    }
+
+    /// Menü Ablage mit der aktuellen Liste. Vor dem Start der App (aus `init`) lehnt Rune ab
+    /// (`NotRunning`); `setup` ruft es deshalb noch einmal.
+    fn update_menu(&self) {
+        if let Some(handle) = &self.menu
+            && let Err(e) = handle.set_menu(menu::items(&self.recent))
+            && !matches!(e, rune::MenuError::NotRunning)
+        {
+            eprintln!("Menü: {e:?}");
+        }
+    }
+
+    /// „Entfernen“: Song aus der Liste (seine Einstellungen bleiben).
+    pub fn forget_recent(&mut self, key: &SongKey) {
+        self.library.forget_recent(key);
+        self.library_dirty = true;
+        self.refresh_recent();
+    }
+
+    /// „Liste leeren“ (Einstellungen bleiben).
+    pub fn clear_recent(&mut self) {
+        self.library.clear_recent();
+        self.library_dirty = true;
+        self.refresh_recent();
+    }
+
+    /// Gespeicherte Einstellungen auf den gerade geladenen Song anwenden: Stimmen per ID (neue
+    /// mit Vorschlag), Tempo, Loop und Position, soweit sie in den Song passen.
+    fn apply_settings(&mut self, saved: &SongSettings) {
+        self.mix = library::restore_mix(&self.song.voices, &saved.voices);
+        self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
+        self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
+        let grid_end = self
+            .bars
+            .starts()
+            .last()
+            .copied()
+            .unwrap_or(self.song.duration_s);
+        self.loop_range = library::fitting_loop(saved.loop_span, grid_end);
+        self.loop_on = saved.loop_on && self.loop_range.is_some();
+        self.clock.seek(library::fitting_position(
+            saved.position_s,
+            self.song.duration_s,
+        ));
+        self.clock.set_loop(self.active_loop());
+        if let Some(l) = self.active_loop()
+            && self.clock.position() >= l.end
+        {
+            self.clock.seek(l.start);
+        }
     }
 
     /// Nach jeder Änderung an der Clock: Live-Werte nachziehen.
@@ -441,6 +752,9 @@ impl State {
     }
 
     pub fn toggle_play(&mut self) {
+        if self.start_screen {
+            return;
+        }
         if !self.clock.is_playing() && self.clock.position() >= self.timeline.duration_s {
             self.clock.seek(0.0); // am Ende: von vorn
         }
@@ -548,23 +862,39 @@ impl State {
         }
     }
 
-    /// Öffnet eine MIDI-Datei. Ist sie nicht lesbar, bleibt der alte Song, mit Hinweis.
+    /// Öffnet eine MIDI-Datei. Ist sie nicht lesbar, bleibt der alte Song (oder der
+    /// Startbildschirm), mit Hinweis. Kennt die Bibliothek den Song (per Hash, sonst per
+    /// Pfad), kommen seine Einstellungen zurück; vorher gehen die des alten Songs hinein.
     pub fn open_song(&mut self, path: &Path) {
-        match song::Song::load(path) {
-            Ok(song) => {
-                eprint!("{}: {}", path.display(), song.voice_summary());
-                self.replace_song(song, title_of(path));
-            }
+        let loaded = std::fs::read(path)
+            .map_err(song::LoadError::Io)
+            .and_then(|bytes| Ok((song::Song::from_bytes(&bytes)?, SongKey::of(&bytes))));
+        let (song, key) = match loaded {
+            Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{}: {e}", path.display());
                 self.song_notice = Some(format!("{} nicht geöffnet: {e}", title_of(path)));
+                return;
             }
-        }
+        };
+        eprint!("{}: {}", path.display(), song.voice_summary());
+        // Der alte Song mit seiner Position (auch mitten in der Wiedergabe).
+        self.commit(self.clock.position());
+        let title = title_of(path);
+        let (_, saved) = self
+            .library
+            .open(&key, path, &title, song.duration_s, unix_now());
+        self.song_key = Some(key);
+        self.start_screen = false;
+        self.replace_song(song, title, saved.as_ref());
+        self.library_dirty = true;
+        self.refresh_recent();
     }
 
-    /// Neuer Song: Wiedergabe stoppt, Position 0, neuer Vorschlag. Tempo bleibt. Im Fenster
-    /// startet ein neuer Audio-Stream (siehe [`Self::start_audio_loading`]).
-    fn replace_song(&mut self, song: song::Song, title: String) {
+    /// Neuer Song: Wiedergabe stoppt. Mit gespeicherten Einstellungen gelten diese, sonst
+    /// Position 0 und neuer Vorschlag, das Tempo bleibt. Im Fenster startet ein neuer
+    /// Audio-Stream (siehe [`Self::start_audio_loading`]).
+    fn replace_song(&mut self, song: song::Song, title: String, saved: Option<&SongSettings>) {
         self.clock.pause();
         self.clock.seek(0.0);
         self.song = Arc::new(song);
@@ -578,6 +908,9 @@ impl State {
         self.loop_preview = None;
         self.scrub.set(None);
         self.clock.set_loop(None);
+        if let Some(saved) = saved {
+            self.apply_settings(saved);
+        }
         if let Driver::Threaded { switch, .. } = &self.driver {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
@@ -675,26 +1008,6 @@ fn has_flag(name: &str) -> bool {
     rune::extra_args().iter().any(|a| a == name)
 }
 
-fn song_path() -> String {
-    arg_value("--song").unwrap_or_else(|| {
-        bundle_resource(BUNDLED_SONG)
-            .map_or_else(|| DEFAULT_SONG.to_string(), |p| p.display().to_string())
-    })
-}
-
-/// Datei aus `Contents/Resources` des App-Bundles (die Binary liegt in `Contents/MacOS`).
-/// `None` außerhalb eines Bundles (`cargo run`) oder wenn die Datei fehlt.
-fn bundle_resource(relative: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    resource_beside(&exe, relative)
-}
-
-fn resource_beside(exe: &Path, relative: &str) -> Option<PathBuf> {
-    let contents = exe.parent()?.parent()?;
-    let path = contents.join("Resources").join(relative);
-    path.is_file().then_some(path)
-}
-
 /// `App::on_open_files`: Finder-Doppelklick, „Öffnen mit“, Datei aufs Dock-Symbol oder
 /// `open -a myPiano x.mid`. Kommt beim Start (vor dem ersten Frame) und, wenn die App schon
 /// läuft, ins offene Fenster. Es gilt die erste MIDI-Datei, andere werden ignoriert.
@@ -758,6 +1071,8 @@ fn spawn_sync_report(clock: Arc<audio::AudioClock>) {
     }
 }
 
+/// Song für Tests (ohne Bibliothek); nicht lesbar → leerer Song.
+#[cfg(test)]
 fn load_song(path: &str) -> song::Song {
     match song::Song::load(path) {
         Ok(song) => {
@@ -771,17 +1086,30 @@ fn load_song(path: &str) -> song::Song {
     }
 }
 
-fn initial_state() -> State {
-    let sync_test = has_flag("--sync-test");
-    let (song, title) = if sync_test {
-        (song::Song::click_track(600), "Sync-Test".to_string())
-    } else {
-        let path = song_path();
-        (load_song(&path), title_of(Path::new(&path)))
-    };
-    // Headless (Snapshots, Traces) nie Audio: deterministisch und ohne Soundkarte.
-    let mut s = State::new(song, title, rune::is_headless());
-    s.sync_test = sync_test;
+/// Startzustand. Fenster: Bibliothek aus Application Support, dann der Song aus `--song` oder
+/// der Startbildschirm (eine Datei per Finder kommt danach über `on_open_files`). Headless
+/// (Snapshots, Traces): nie Audio und nie die echte Bibliothek, ohne `--song` `test.mid`.
+fn initial_state(menu: Option<AppHandle<State>>) -> State {
+    let headless = rune::is_headless();
+    if has_flag("--sync-test") {
+        let mut s = State::new(song::Song::click_track(600), "Sync-Test".into(), headless);
+        s.sync_test = true;
+        return s;
+    }
+    let mut s = State::start_screen_state(headless);
+    if !headless {
+        s.menu = menu;
+        let store = Store::default_location();
+        let loaded = store.as_ref().map(Store::load);
+        let (library, notice, writable) = loaded.map_or((Library::default(), None, false), |l| {
+            (l.library, l.notice, l.writable)
+        });
+        s.attach_library(library, store.filter(|_| writable), notice);
+    }
+    let song = arg_value("--song").or_else(|| headless.then(|| DEFAULT_SONG.to_string()));
+    if let Some(path) = song {
+        s.open_song(Path::new(&path));
+    }
     s
 }
 
@@ -805,24 +1133,31 @@ fn setup(s: &mut State, wake: Waker) {
     }
     s.wake = Some(wake.clone());
     s.start_audio_loading(Some(wake));
+    s.update_menu();
 }
 
 /// Fenster: holt das Ergebnis des SoundFont-Ladens ab (der Waker hat einen Frame erzwungen) und
 /// baut dann die View neu (Hinweis weg). Headless (Snapshots, Traces, Tests): virtuelle Zeit
 /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let notice_changed = s.persist(t, tx);
     if s.poll_audio_loading() {
         return true;
     }
     let Driver::Virtual(clock) = &s.driver else {
-        return false;
+        return notice_changed;
     };
     clock.set_time(t);
     let ended = s.scrub.get().is_none()
         && display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
     s.show_now();
     tx.instant();
-    ended
+    ended || notice_changed
+}
+
+/// `App::on_quit` (⌘Q, Dock, letztes Fenster zu, Abmelden): Einstellungen sofort schreiben.
+fn on_quit(s: &mut State, _: &mut Tx) {
+    s.save_now();
 }
 
 /// Fensterweite Tastenbelegung. Läuft als `on_key_capture` VOR dem fokussierten Element:
@@ -892,20 +1227,29 @@ fn main() {
                 s.set_speed_pct(50.0);
                 s.toggle_play()
             }),
+            // Startbildschirm mit Beispielen (einer davon nicht gefunden), headless ohne
+            // Bibliothek.
+            ("start", |s| s.show_sample_start_screen()),
         ],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some(style::MIN_WINDOW),
-        ..AppSpec::new("myPiano", (1280.0, 800.0), initial_state, ui::view)
+        ..AppSpec::new("myPiano", (1280.0, 800.0), || initial_state(None), ui::view)
     };
-    rune::App::new(spec)
+    menu::set_german_labels();
+    let app = menu::items(&[])
+        .into_iter()
+        .fold(rune::App::new(spec), rune::App::menu_item)
         // Bedienleiste als Titelleiste: Inhalt bis ganz oben, Ampel in der Leiste zentriert,
         // Fenster ziehen über `.window_drag()` (siehe `ui::toolbar`).
         .titlebar(rune::Titlebar::new(style::TOOLBAR_H))
         .on_key_capture(on_key_capture)
         .on_open_files(on_open_files)
-        .run();
+        .on_quit(on_quit);
+    // Das Menü „Zuletzt geöffnet“ ändert sich zur Laufzeit: Der State bekommt die Handle.
+    let handle = app.handle();
+    app.init(move || initial_state(Some(handle))).run();
 }
 
 #[cfg(test)]
@@ -1202,27 +1546,6 @@ mod tests {
         let files: Vec<PathBuf> = vec!["a.txt".into(), "b.MIDI".into(), "c.mid".into()];
         assert_eq!(first_midi(&files), Some(Path::new("b.MIDI")));
         assert_eq!(first_midi(&["midi".into()]), None);
-    }
-
-    /// Im Bundle liegt die Binary in `Contents/MacOS`, Ressourcen in `Contents/Resources`.
-    #[test]
-    fn bundle_resources_sit_beside_the_macos_folder() {
-        let dir = std::env::temp_dir().join(format!("mypiano-bundle-{}", std::process::id()));
-        let resources = dir.join("myPiano.app/Contents/Resources/midi");
-        std::fs::create_dir_all(&resources).unwrap();
-        std::fs::write(resources.join("test.mid"), b"").unwrap();
-        let exe = dir.join("myPiano.app/Contents/MacOS/mypiano");
-        assert_eq!(
-            resource_beside(&exe, BUNDLED_SONG),
-            Some(resources.join("test.mid"))
-        );
-        assert_eq!(resource_beside(&exe, "midi/fehlt.mid"), None);
-        // `cargo run`: target/debug/mypiano → kein Bundle.
-        assert_eq!(
-            resource_beside(Path::new("/x/target/debug/mypiano"), BUNDLED_SONG),
-            None
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1830,5 +2153,417 @@ mod tests {
         assert_eq!(s.clock.speed(), 0.25);
         s.set_speed_pct(150.0);
         assert_eq!(s.clock.speed(), 1.0);
+    }
+
+    // ─────────── Bibliothek: Auswahl pro Song, Startbildschirm, Menü ───────────
+
+    use library::store::TempDir;
+
+    /// Wie `initial_state` im Fenster, aber mit Bibliothek im temp-Verzeichnis und virtueller
+    /// Uhr (nie die echte `library.json`).
+    fn runtime_with(dir: &TempDir) -> Runtime<State> {
+        let mut s = State::start_screen_state(true);
+        let loaded = dir.store().load();
+        s.attach_library(loaded.library, Some(dir.store()), loaded.notice);
+        let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt
+    }
+
+    fn copy_song(dir: &TempDir, from: &str, name: &str) -> PathBuf {
+        let path = dir.0.join(name);
+        std::fs::copy(from, &path).unwrap();
+        path
+    }
+
+    /// Änderung wie per Klick: Im Fenster läuft `poll` nach jedem Handler im selben Frame, die
+    /// Test-Runtime braucht dafür einen Frame ohne Zeitfortschritt.
+    fn change(rt: &mut Runtime<State>, f: impl FnOnce(&mut State) + Send + 'static) {
+        rt.update(move |s, _| f(s));
+        rt.frame(0.0);
+    }
+
+    fn open(rt: &mut Runtime<State>, path: &Path) {
+        let path = path.to_path_buf();
+        change(rt, move |s| s.open_song(&path));
+    }
+
+    /// Beenden (wie `on_quit`) und neu starten.
+    fn restart(mut rt: Runtime<State>, dir: &TempDir) -> Runtime<State> {
+        rt.state.save_now();
+        drop(rt);
+        runtime_with(dir)
+    }
+
+    fn saved_text(dir: &TempDir) -> String {
+        std::fs::read_to_string(dir.store().file()).unwrap()
+    }
+
+    fn flipped(mix: &[VoiceMix]) -> Vec<VoiceMix> {
+        mix.iter()
+            .map(|m| VoiceMix {
+                visible: !m.visible,
+                audible: !m.audible,
+            })
+            .collect()
+    }
+
+    /// Alles, was pro Song und global gespeichert wird, ist nach Beenden und Neustart wieder
+    /// da.
+    #[test]
+    fn reopening_a_song_after_a_restart_restores_every_setting() {
+        let dir = TempDir::new("restore");
+        let song = copy_song(&dir, DEFAULT_SONG, "Etüde.mid");
+        let mut rt = runtime_with(&dir);
+        assert!(rt.state.start_screen);
+        open(&mut rt, &song);
+        let mix = flipped(&rt.state.mix);
+        let target = mix.clone();
+        change(&mut rt, move |s| {
+            for (i, m) in target.iter().enumerate() {
+                if s.mix[i].visible != m.visible {
+                    s.toggle_visible(i);
+                }
+                if s.mix[i].audible != m.audible {
+                    s.toggle_audible(i);
+                }
+            }
+            s.set_speed_pct(60.0);
+            s.set_loop(LoopSpan::new(4.0, 8.0), true);
+            s.seek(5.5);
+            s.show_note_names = false;
+            s.toggle_sidebar(WIDE.0);
+        });
+        assert_eq!(rt.state.mix, mix);
+
+        let mut rt = restart(rt, &dir);
+        // Global: gleich beim Start.
+        assert!(rt.state.start_screen);
+        assert!(!rt.state.show_note_names);
+        assert!(rt.find("voices-rail").is_some(), "Seitenleiste bleibt zu");
+        assert_eq!(rt.state.recent.len(), 1);
+        assert_eq!(rt.state.recent[0].title, "Etüde");
+        // Pro Song: beim Öffnen.
+        open(&mut rt, &song);
+        let s = &rt.state;
+        assert!(!s.start_screen);
+        assert_eq!(s.mix, mix);
+        assert_eq!(s.speed_pct, 60.0);
+        assert_eq!(s.clock.speed(), 0.6);
+        assert_eq!(s.loop_range, LoopSpan::new(4.0, 8.0));
+        assert!(s.loop_on);
+        assert_eq!(s.clock.loop_span(), LoopSpan::new(4.0, 8.0));
+        assert!(
+            (s.clock.position() - 5.5).abs() < 1e-6,
+            "{}",
+            s.clock.position()
+        );
+        assert!(rt.find("loop-on").is_some());
+    }
+
+    /// Ein anderer Song dazwischen: Beim Wechsel gehen die Einstellungen des alten Songs mit,
+    /// der neue bekommt den Vorschlag und behält das Tempo.
+    #[test]
+    fn switching_songs_keeps_each_songs_settings() {
+        let dir = TempDir::new("switch");
+        let a = copy_song(&dir, DEFAULT_SONG, "a.mid");
+        let b = copy_song(&dir, FORMAT0_SONG, "b.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &a);
+        change(&mut rt, |s| {
+            s.set_speed_pct(40.0);
+            s.toggle_visible(1);
+            s.seek(3.0);
+        });
+        let a_mix = rt.state.mix.clone();
+        open(&mut rt, &b);
+        assert_eq!(rt.state.mix, mix::suggest_mix(&rt.state.song.voices));
+        assert_eq!(rt.state.speed_pct, 40.0, "unbekannter Song: Tempo bleibt");
+        assert_eq!(rt.state.clock.position(), 0.0);
+        change(&mut rt, |s| s.set_speed_pct(90.0));
+        open(&mut rt, &a);
+        assert_eq!(rt.state.mix, a_mix);
+        assert_eq!(rt.state.speed_pct, 40.0);
+        assert_eq!(rt.state.clock.position(), 3.0);
+        open(&mut rt, &b);
+        assert_eq!(rt.state.speed_pct, 90.0);
+    }
+
+    /// Umbenannt: Der Hash findet den Song wieder, der Pfad in der Liste zieht nach.
+    #[test]
+    fn a_renamed_song_is_recognized_by_its_content() {
+        let dir = TempDir::new("rename");
+        let old = copy_song(&dir, DEFAULT_SONG, "alt.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &old);
+        change(&mut rt, |s| s.set_speed_pct(50.0));
+        let new = dir.0.join("Neuer Name.mid");
+        std::fs::rename(&old, &new).unwrap();
+
+        let mut rt = restart(rt, &dir);
+        assert!(rt.state.recent[0].missing, "alter Pfad fehlt");
+        assert!(rt.find("recent-missing-0").is_some());
+        open(&mut rt, &new);
+        assert_eq!(rt.state.speed_pct, 50.0);
+        assert_eq!(rt.state.song_title, "Neuer Name");
+        assert_eq!(rt.state.library.songs.len(), 1);
+        assert_eq!(rt.state.library.songs[0].path, new);
+        assert!(!rt.state.recent[0].missing);
+        assert_eq!(rt.state.recent[0].title, "Neuer Name");
+    }
+
+    /// Datei unter demselben Pfad geändert (eine Spur auf einen anderen Kanal gelegt):
+    /// Stimmen mit derselben Spur und demselben Kanal behalten ihre Auswahl, die neue Stimme
+    /// bekommt den Vorschlag.
+    #[test]
+    fn a_changed_file_restores_matching_voices_and_suggests_new_ones() {
+        let dir = TempDir::new("changed");
+        let path = copy_song(&dir, DEFAULT_SONG, "Song.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &path);
+        let voices = rt.state.song.voices.len();
+        let saved = flipped(&rt.state.mix);
+        let target = saved.clone();
+        change(&mut rt, move |s| {
+            for (i, m) in target.iter().enumerate() {
+                if s.mix[i].visible != m.visible {
+                    s.toggle_visible(i);
+                }
+                if s.mix[i].audible != m.audible {
+                    s.toggle_audible(i);
+                }
+            }
+        });
+        let mut rt = restart(rt, &dir);
+
+        // Letzte Spur (Kanal 4) auf Kanal 6 umlegen: anderer Inhalt, gleiche Spurzahl.
+        let bytes = std::fs::read(DEFAULT_SONG).unwrap();
+        let mut smf = midly::Smf::parse(&bytes).unwrap();
+        let last = smf.tracks.len() - 1;
+        for ev in &mut smf.tracks[last] {
+            if let midly::TrackEventKind::Midi { channel, .. } = &mut ev.kind {
+                *channel = 5.into();
+            }
+        }
+        smf.save(&path).unwrap();
+
+        open(&mut rt, &path);
+        let s = &rt.state;
+        assert_eq!(s.song.voices.len(), voices);
+        assert_eq!(s.library.songs.len(), 1, "umgeschlüsselt, nicht neu");
+        let suggested = mix::suggest_mix(&s.song.voices);
+        let moved = s.song.voices.iter().position(|v| v.channel == 5).unwrap();
+        for i in 0..voices {
+            let expected = if i == moved { suggested[i] } else { saved[i] };
+            assert_eq!(s.mix[i], expected, "Stimme {i}");
+        }
+    }
+
+    /// Gespeichert wird 1 s nach der letzten Änderung, nicht während der Wiedergabe (die
+    /// Position zählt erst wieder bei Pause).
+    #[test]
+    fn saving_waits_one_second_after_the_last_change() {
+        let dir = TempDir::new("debounce");
+        let song = copy_song(&dir, DEFAULT_SONG, "s.mid");
+        let file = dir.store().file();
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &song);
+        rt.frame(0.5);
+        assert!(!file.exists(), "noch nicht nach 0,5 s");
+        rt.frame(0.6);
+        assert!(file.exists(), "nach 1 s geschrieben");
+        let first = saved_text(&dir);
+
+        change(&mut rt, |s| s.set_speed_pct(70.0));
+        rt.frame(0.6);
+        change(&mut rt, |s| s.set_speed_pct(60.0)); // verschiebt die Frist
+        rt.frame(0.6);
+        assert_eq!(saved_text(&dir), first, "Frist läuft noch");
+        rt.frame(0.5);
+        let second = saved_text(&dir);
+        assert!(second.contains("\"speed_pct\": 60"), "{second}");
+        assert!(!second.contains("\"speed_pct\": 70"));
+
+        change(&mut rt, |s| s.toggle_play());
+        for _ in 0..180 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(saved_text(&dir), second, "Wiedergabe schreibt nicht");
+        change(&mut rt, |s| s.toggle_play());
+        rt.frame(1.1);
+        let paused = library::from_json(&saved_text(&dir)).unwrap();
+        let position = paused.songs[0].settings.as_ref().unwrap().position_s;
+        assert!(
+            (position - rt.state.clock.position()).abs() < 1e-3,
+            "{position}"
+        );
+        assert!(position > 1.0, "{position}");
+    }
+
+    /// Beenden mitten in der Wiedergabe: Die aktuelle Position wird mitgespeichert.
+    #[test]
+    fn quitting_while_playing_saves_the_position() {
+        let dir = TempDir::new("quit");
+        let song = copy_song(&dir, DEFAULT_SONG, "s.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &song);
+        change(&mut rt, |s| s.toggle_play());
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        let at = rt.state.clock.position();
+        assert!(at > 1.5);
+        let mut rt = restart(rt, &dir);
+        open(&mut rt, &song);
+        assert!((rt.state.clock.position() - at).abs() < 1e-3);
+        assert!(!rt.state.clock.is_playing());
+    }
+
+    /// Startbildschirm: neueste zuerst, fehlende ausgegraut mit Entfernen, Klick öffnet.
+    #[test]
+    fn the_start_screen_lists_recent_songs_and_opens_them() {
+        let dir = TempDir::new("start");
+        let song = copy_song(&dir, DEFAULT_SONG, "Etüde.mid");
+        let gone = dir.0.join("Weg.mid");
+        let now = unix_now();
+        let mut lib = Library::default();
+        let key = SongKey::of(&std::fs::read(&song).unwrap());
+        lib.open(&key, &song, "Etüde", 24.0, now - 3 * 86_400);
+        lib.open(&SongKey("weg".into()), &gone, "Weg", 2.0, now - 60);
+        dir.store().save(&lib).unwrap();
+
+        let mut rt = runtime_with(&dir);
+        assert!(rt.find("start-screen").is_some());
+        assert!(rt.find("roll").is_none());
+        assert_eq!(rt.state.song_title, START_TITLE);
+        let titles: Vec<&str> = rt.state.recent.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["Weg", "Etüde"]);
+        assert_eq!(
+            rt.state.recent[1].detail,
+            "0:24 · zuletzt geübt vor 3 Tagen"
+        );
+        assert!(rt.find("recent-missing-0").is_some());
+        assert!(rt.find("recent-remove-1").is_none());
+
+        // Ein Klick auf den fehlenden Song tut nichts, Entfernen nimmt ihn aus der Liste.
+        click(&mut rt, "recent-0");
+        assert!(rt.state.start_screen);
+        click(&mut rt, "recent-remove-0");
+        assert_eq!(rt.state.recent.len(), 1);
+        assert_eq!(rt.state.library.songs.len(), 2, "Einstellungen bleiben");
+
+        click(&mut rt, "recent-0");
+        assert!(!rt.state.start_screen);
+        assert_eq!(rt.state.song_title, "Etüde");
+        assert!(rt.find("roll").is_some());
+        assert!(rt.find("start-screen").is_none());
+    }
+
+    #[test]
+    fn the_start_screen_has_an_open_button_and_drop() {
+        let dir = TempDir::new("start-open");
+        let mut rt = runtime_with(&dir);
+        assert!(rt.find("recent-empty").is_some());
+        assert!(rt.find("drop-hint").is_some());
+        click(&mut rt, "start-open");
+        rt.resolve_file_dialog_files(Some(vec![FORMAT0_SONG.into()]))
+            .unwrap();
+        rt.frame(0.0);
+        assert!(!rt.state.start_screen);
+        assert_eq!(rt.state.song_title, "test-format0");
+        assert_eq!(rt.state.recent.len(), 1);
+
+        let mut rt = restart(rt, &dir);
+        let root = rt.find("start-screen");
+        rt.drop_files(vec![DEFAULT_SONG.into()], root);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert_eq!(rt.state.song_title, "test");
+        assert_eq!(rt.state.recent.len(), 2);
+    }
+
+    /// Ein nicht lesbarer Song lässt den Startbildschirm stehen, mit Hinweis.
+    #[test]
+    fn an_unreadable_song_keeps_the_start_screen() {
+        let dir = TempDir::new("start-bad");
+        let bad = dir.0.join("kaputt.mid");
+        std::fs::write(&bad, b"kein MIDI").unwrap();
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &bad);
+        assert!(rt.state.start_screen);
+        assert!(rt.find("song-notice").is_some());
+        assert!(rt.state.recent.is_empty());
+    }
+
+    /// Menü Ablage → Zuletzt geöffnet: derselbe Inhalt, Einträge öffnen, „Liste leeren“ leert.
+    #[test]
+    fn the_recent_menu_opens_songs_and_clears_the_list() {
+        let dir = TempDir::new("menu");
+        let a = copy_song(&dir, DEFAULT_SONG, "a.mid");
+        let b = copy_song(&dir, FORMAT0_SONG, "b.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &a);
+        open(&mut rt, &b);
+        let items = menu::items(&rt.state.recent);
+        let recent = items[1].children().unwrap().to_vec();
+        assert_eq!(recent.len(), rt.state.recent.len() + 2);
+        let open_a = recent.iter().find(|i| i.title() == "a").unwrap().clone();
+        rt.update(move |s, tx| {
+            assert!(open_a.invoke(s, tx));
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.song_title, "a");
+        let clear = recent.last().unwrap().clone();
+        assert_eq!(clear.title(), "Liste leeren");
+        rt.update(move |s, tx| {
+            assert!(clear.invoke(s, tx));
+        });
+        rt.frame(0.0);
+        assert!(rt.state.recent.is_empty());
+        assert_eq!(rt.state.library.songs.len(), 2);
+        rt.frame(1.1);
+        let saved = library::from_json(&saved_text(&dir)).unwrap();
+        assert!(saved.recent(10).is_empty());
+        assert_eq!(saved.songs.len(), 2);
+    }
+
+    /// Kaputte Bibliothek: gesichert, Hinweis, die App läuft leer weiter und speichert neu.
+    #[test]
+    fn a_broken_library_is_backed_up_with_a_notice() {
+        let dir = TempDir::new("broken-start");
+        std::fs::write(dir.store().file(), "{ kaputt").unwrap();
+        let mut rt = runtime_with(&dir);
+        assert!(rt.find("library-notice").is_some());
+        let notice = rt.state.library_notice.clone().unwrap();
+        assert!(notice.contains("library.json.bak"), "{notice}");
+        assert!(dir.store().backup().exists());
+        assert!(rt.state.recent.is_empty());
+        open(&mut rt, Path::new(DEFAULT_SONG));
+        rt.frame(1.1);
+        assert_eq!(
+            library::from_json(&saved_text(&dir)).unwrap().songs.len(),
+            1
+        );
+    }
+
+    /// Scheitert das Schreiben, erscheint ein Hinweis; klappt es wieder, verschwindet er.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_shows_a_notice_until_it_works_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("save-fails");
+        let mut rt = runtime_with(&dir);
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        open(&mut rt, Path::new(DEFAULT_SONG));
+        rt.frame(1.1);
+        rt.frame(0.0);
+        let failed = rt.find("library-notice").is_some();
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed);
+        change(&mut rt, |s| s.set_speed_pct(80.0));
+        rt.frame(1.1);
+        rt.frame(0.0);
+        assert!(rt.find("library-notice").is_none());
     }
 }

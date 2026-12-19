@@ -26,6 +26,10 @@ cpal = "0.18"
 # Echtzeitsicher zwischen UI und Audio-Callback: Befehle (Ringpuffer) und Anker (Triple-Buffer)
 rtrb = "0.4"
 triple_buffer = "9"
+# Bibliothek (library.json): SHA-256 des Dateiinhalts als Schlüssel, JSON lesen/schreiben.
+# Beide aus Runes Workspace in derselben rev, ohne weitere Abhängigkeiten.
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
 
 # Kommt später dazu (siehe docs/roadmap.md):
 # midir = "…"       # MIDI-Keyboard-Eingang
@@ -40,8 +44,6 @@ icon = "assets/icon/myPiano.icns"
 category = "public.app-category.music"
 formats = ["app"]
 sign_identity = "-"
-# Demo-Song beim Start ohne Datei (Contents/Resources/midi/test.mid)
-resources = ["assets/midi/test.mid:midi/test.mid"]
 # „Öffnen mit“ und Doppelklick: CFBundleDocumentTypes per Endung, ohne UTI (rune exportiert eine
 # angegebene UTI, public.midi-audio gehört aber dem System)
 file_types = ["mid:audio/midi::Viewer", "midi:audio/midi::Viewer"]

@@ -290,7 +290,9 @@ dependencies = [
  "midly",
  "rtrb",
  "rune",
+ "rune-json",
  "rune-kit",
+ "rune-sha",
  "rustysynth",
  "triple_buffer",
 ]
@@ -1015,6 +1017,11 @@ dependencies = [
  "rune-spell",
  "rune-text",
 ]
+
+[[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=4434ae9f6e82bdee833be66cec7bae3db52e33b3#4434ae9f6e82bdee833be66cec7bae3db52e33b3"
 
 [[package]]
 name = "rune-shape"

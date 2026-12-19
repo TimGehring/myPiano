@@ -77,3 +77,10 @@ stroke_icon!(
     "mypiano-sidebar",
     r#"<path d="M3.5 2.75H12.5C13.33 2.75 14 3.42 14 4.25V11.75C14 12.58 13.33 13.25 12.5 13.25H3.5C2.67 13.25 2 12.58 2 11.75V4.25C2 3.42 2.67 2.75 3.5 2.75Z M6.25 2.75V13.25"/>"#
 );
+
+// Entfernen (aus der Liste „Zuletzt geöffnet“).
+stroke_icon!(
+    CLOSE,
+    "mypiano-close",
+    r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"/>"#
+);

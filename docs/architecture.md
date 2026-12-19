@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 8 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 9 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -85,8 +85,8 @@ Begründung und Alternativen: [[0006-stimmen-spurwahl]].
 ### Song öffnen
 - Button „Öffnen…“ (`Tx::open_files`, Filter `.mid`/`.midi`) und Drag-and-drop aufs Fenster (`on_drop_files` + `accepts_extensions(["mid", "midi"])`). Bei mehreren Dateien gilt die erste. `--song PFAD` bleibt.
 - Im App-Bundle zusätzlich Finder „Öffnen mit“, Doppelklick, Datei aufs Dock-Symbol (`App::on_open_files` → `on_open_files`: erste `.mid`/`.midi`, siehe [[0010-app-bundle]]). Läuft die App schon, lädt sie den Song im offenen Fenster. Beim Start kommt die Datei vor `setup`: `replace_song` startet das Laden des Tons nur, wenn `State::wake` schon gesetzt ist, sonst übernimmt `setup`.
-- Ohne `--song` und ohne Datei: Demo-Song `test.mid`, im Bundle aus `Contents/Resources/midi/` (`bundle_resource`), sonst aus `assets/midi/`.
-- Neuer Song: Wiedergabe stoppt, Position 0, neuer Vorschlag, Tempo bleibt.
+- Ohne `--song` und ohne Datei: Startbildschirm mit den zuletzt geöffneten Songs (siehe *Bibliothek*). Headless (Snapshots) ohne `--song`: `assets/midi/test.mid`.
+- Neuer Song: Wiedergabe stoppt, gespeicherte Einstellungen des Songs (Stimmen, Tempo, Loop, Position), sonst Position 0, Vorschlag, Tempo bleibt.
 - **Audio:** Der Sequencer gehört zum Stream. Für einen neuen Song startet `State` einen neuen Stream mit neuem `Sequencer` und der **schon geladenen SoundFont** (`Arc<SoundFont>`, wird nicht neu gelesen), im Hintergrund wie beim Start (`spawn_reply`). Bis er läuft, gilt wieder die stumme `WallClock` (sonst spielte Play den alten Song). Die alte `AudioClock` und damit der alte Stream samt Engine werden im UI-Thread freigegeben, nie im Callback. Ein noch laufendes Laden für den vorigen Song wird verworfen.
 - Datei nicht lesbar: Hinweis über der Roll, der alte Song bleibt.
 
@@ -183,6 +183,48 @@ Begründung und Alternativen: [[0008-loop-und-fortschrittsleiste]].
 - **← / →:** einen Takt zurück/vor (Seek). ← springt an den Anfang des aktuellen Takts, kurz nach dem Taktbeginn (< 0,25 s × Tempo) an den des vorigen.
 - Neuer Song: Loop aus und weg.
 
+## Bibliothek: Auswahl pro Song & zuletzt geöffnet
+Begründung und Alternativen: [[0011-bibliothek-pro-song]].
+
+### Datei
+`~/Library/Application Support/myPiano/library.json`, von Hand lesbar:
+```json
+{
+  "schema": 1,
+  "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false } },
+  "songs": [
+    { "key": "<sha256 hex>", "path": "/…/x.mid", "title": "x", "duration_s": 246.1,
+      "last_opened": 1797600000, "recent": true,
+      "speed_pct": 75, "loop": { "start": 96.0, "end": 104.0, "on": true }, "position_s": 101.2,
+      "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true } ] }
+  ]
+}
+```
+- `globals.sidebar` fehlt = keine Wahl (Automatik). `loop` fehlt = kein Loop.
+- Lesen ist feldweise tolerant: falscher Typ oder fehlendes Feld → Standard. Nur ungültiges JSON, ein fehlendes oder zu neues `schema` gelten als kaputt bzw. zu neu.
+
+### Module
+- **`library` (rein):** `SongKey` (SHA-256 hex), `VoiceId { track, channel }`, `SongSettings { voices, speed_pct, loop_span, loop_on, position_s }`, `SongEntry`, `Globals`, `Library` (`open` = Eintrag finden per Hash, sonst per Pfad mit Umschlüsseln, sonst neu; `update`, `recent(n)`, `forget_recent`, `clear_recent`), `restore_mix(voices, saved)` (Vorschlag, dann gespeicherte Stimmen per ID drüber), `to_json`/`from_json` (→ `LoadError::Corrupt | TooNew`), `Debounce`, `ago(now, then)` („vor 3 Tagen“). Keine Datei, keine Uhr: `now` kommt als Argument.
+- **`library::store` (IO):** `Store { dir }`: `load() -> Loaded { library, notice }` (fehlt → leer; kaputt/zu neu → `library.json.bak`, leer, Hinweis), `save(&Library)` (temp + `sync_all` + `rename`). `Store::default_location()` = `$MYPIANO_LIBRARY_DIR` (Prüfläufe), sonst Application Support, `None` in Testbuilds.
+
+### Ablauf
+- **Öffnen** (`State::open_song`, auch beim Start mit `--song` und aus `on_open_files`): Datei einmal lesen, Hash, `Song::from_bytes`. Vor dem Wechsel die Einstellungen des alten Songs (mit Position) in die Bibliothek übernehmen. Dann `Library::open` → Einstellungen anwenden: Mix aus `restore_mix`, Tempo, Loop (nur wenn `LoopSpan::new` gilt und A vor dem Songende liegt), Position (< Dauer, sonst 0). Neuer Song: Vorschlag, Tempo bleibt. Danach Liste und Menü neu.
+- **Merken:** `poll` ruft `State::persist(t, tx)`. Weicht der aktuelle Stand vom zuletzt gemerkten ab (Mix, Tempo, Loop, Position nur bei Pause, Notennamen, Seitenleiste), wird er in die Bibliothek übernommen und der Debounce auf `t + 1 s` gesetzt (`tx.wake_after`). Ist er fällig, schreibt `Store::save`. Vergleich ohne Allokation, also auch jeden Frame während der Wiedergabe billig.
+- **Beenden:** `App::on_quit` → `State::save_now`: aktueller Stand inkl. Position (auch während der Wiedergabe), synchron schreiben.
+- **Fehler beim Schreiben:** Hinweis über der Roll („Einstellungen nicht gespeichert: …“), weiter wie bisher; der nächste Debounce versucht es erneut.
+- **Headless und Tests:** kein `Store` (nur im Speicher), außer ein Test gibt einen mit temp-Verzeichnis vor.
+
+### Startbildschirm
+- Ohne Datei gestartet (Fenster, kein `--song`, nichts per Finder): `State::start_screen`, leerer Song. Der Roll-Bereich zeigt stattdessen die Liste, Akkordzeile und Klaviatur bleiben (C4–H5). Öffnen per Liste, Button, Drag-and-drop oder Menü beendet ihn.
+- `State::recent: Vec<RecentItem { key, title, path, detail, missing }>` wird beim Start und nach jeder Änderung der Liste gebaut (einmal `is_file` pro Eintrag, „vor …“ zum Zeitpunkt des Aufbaus). Die View liest nur.
+- Eintrag: Titel (13 pt, mittel) über „4:06 · zuletzt geübt vor 3 Tagen“ (11 pt, text-3), ganze Zeile klickbar. Fehlend: Titel text-3, „nicht gefunden“, Entfernen-Button (×), nicht klickbar.
+- Leer: „Noch keine Songs geöffnet“. Darunter immer „Öffnen…“ und „oder eine MIDI-Datei ins Fenster ziehen“.
+
+### Menü
+- Ablage (`"File"`, per `rune::set_labels` übersetzt) → „Öffnen…“ ⌘O, „Zuletzt geöffnet“ ▸ (Einträge wie auf dem Startbildschirm, fehlende deaktiviert; leer: „Keine Einträge“ deaktiviert), Trenner, „Liste leeren“.
+- `menu::items(&recent)` baut die Einträge (rein, testbar mit `MenuItem::children`/`invoke`). `State::menu: Option<AppHandle<State>>` (nur im Fenster) ruft `set_menu` nach jeder Änderung der Liste.
+- **Start:** `main` registriert `menu::items(&[])` per `App::menu_item`, `setup` ersetzt sie mit der geladenen Liste. Ohne Einträge beim Bauen erscheint das Menü nie, und `set_menu` aus `init` scheitert mit `NotRunning` (siehe [[rune-notes]]).
+
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
@@ -193,14 +235,17 @@ Begründung und Alternativen: [[0008-loop-und-fortschrittsleiste]].
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain/set_loop`, `loop_span`, `is_looping`, alles `&self`), `LoopSpan` (`fold`, `engages_at`), `ClockAnchor` (mit aktivem Loop, `engage`), `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo + lineare Position, `apply(Command)`, `render(frames)` mit Blockgrenze an B); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
 | `display_clock` | `Timeline` (nur sichtbare Stimmen, `note_span` = tiefste/höchste Note für den Zoom, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show` (inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live` |
-| `ui` | `view` mit `Metrics` (alle Maße aus Fenstergröße), `toolbar` (Gruppen Datei, Wiedergabe, Ansicht; Icon-Buttons, „Aa“, Seitenleisten-Toggle), `progress_row`/`progress_bar` (Taktstriche, Loop-Bereich, gespielter Teil, Positionsmarke, „Loop T. a–b“, `on_drag`), `voice_panel` (Zähler, Presets als Segment-Control, scrollende Liste mit Farbpunkt, gekürztem Namen + Tooltip, Icon-Schaltern Sehen/Hören), `voice_rail` (eingeklappt: Farbpunkte), `note_roll` (Führungslinien, Balken, Streifen ab Stimme 17 via `stripe_bands`, Notennamen ab 22 × 24 pt, Hinweise), `chord_bar`, `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit`, `style`, `icons` |
+| `library` | `Library`, `SongEntry`, `SongSettings`, `SongKey` (SHA-256), `VoiceId`, `Globals`, `restore_mix`, `fitting_loop`/`fitting_position`, `to_json`/`from_json`, `Debounce`, `ago`; `library::store`: `Store` (`load` mit Sicherung, `save` atomar), in Tests `TempDir` | `rune-sha`, `rune-json`, `song`, `playback` |
+| `menu` | Menü Ablage (`items`: „Öffnen…“, „Zuletzt geöffnet“, „Liste leeren“), `set_german_labels` | `rune` |
+| `ui` | `view` mit `Metrics` (alle Maße aus Fenstergröße), `toolbar` (Gruppen Datei, Wiedergabe, Ansicht; Icon-Buttons, „Aa“, Seitenleisten-Toggle), `progress_row`/`progress_bar` (Taktstriche, Loop-Bereich, gespielter Teil, Positionsmarke, „Loop T. a–b“, `on_drag`), `voice_panel` (Zähler, Presets als Segment-Control, scrollende Liste mit Farbpunkt, gekürztem Namen + Tooltip, Icon-Schaltern Sehen/Hören), `voice_rail` (eingeklappt: Farbpunkte), `note_roll` (Führungslinien, Balken, Streifen ab Stimme 17 via `stripe_bands`, Notennamen ab 22 × 24 pt, Hinweise), `start_screen`/`recent_row` (statt der Roll ohne Song), `chord_bar`, `keyboard`, Drop-Ziel fürs ganze Fenster; nur Aufbau, keine Logik | `rune`, `rune-kit`, `style`, `icons` |
 | `style` | Design-Tokens: Farben (`u32`), Radien, Schriftstile, Maße, `VOICE_PALETTE` (16), `voice_rgb`, `is_striped`, `bar_rgb`, `note_label_rgb`, `note_name_fits`, `is_narrow`, WCAG-Kontrast | `rune` (nur `Color`, `TextStyle`) |
 | `icons` | SVG-Icons (16-pt-Raster): Ordner, Zum Anfang, Play, Pause, Loop, Auge (durchgestrichen), Lautsprecher (durchgestrichen), Seitenleiste | `rune` |
 
 ## Headless & Tests
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
 - `Clock` als Trait: `AudioClock` (mit Ton), `WallClock` (ohne Ton) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle. Die `AudioClock` wird mit Fake-Uhr und Fake-Synth getestet (`audio::tests`), ohne Soundkarte.
-- Scenes: `review` (1:41, Loop um die Position an; für Bohemian Rhapsody, siehe [[ui-redesign]]), `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`. Fenstergröße: `--size 1440x900`. Die Test-Runtime läuft mit 1440×900 (breit, Seitenleiste offen); Resize im Test mit `rt.set_viewport`.
+- Bibliothek in Tests: immer `TempDir` (`library::store`), `Store::default_location()` ist im Testbuild `None`. Die Test-Runtime ruft `poll` nach `rt.update` erst im nächsten Frame (im Fenster im selben Frame), deshalb folgt in den Tests jeder Änderung ein `rt.frame(0.0)` (`change`).
+- Scenes: `start` (Startbildschirm mit Beispielen), `review` (1:41, Loop um die Position an; für Bohemian Rhapsody, siehe [[ui-redesign]]), `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`. Fenstergröße: `--size 1440x900`. Die Test-Runtime läuft mit 1440×900 (breit, Seitenleiste offen); Resize im Test mit `rt.set_viewport`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
 - **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße und Latenz. Klick und Aufleuchten der Taste müssen zusammenfallen.
 - **Loop am echten Gerät (hörbar):** `MYPIANO_SOUNDFONT=… cargo test --release -- --ignored --nocapture real_device_loop` spielt die Klick-Spur mit Loop 2–4 s, 10 Durchläufe bei 100 %, 3 bei 25 %, und tastet die `AudioClock` mit ~500 Hz ab: nie hinter B, rückwärts nur beim Umbruch, größte Abweichung vom gleichmäßigen Lauf gemessen 0,02 ms (MacBook-Lautsprecher, 512 Frames, 14 ms Latenz).
