@@ -32,11 +32,18 @@
 - [x] **12. Architektur-Refactoring:** Cargo-Workspace mit `mypiano-core` (Domäne, Wiedergabe-Engine, Ports; ohne Rune/cpal/midir) und `mypiano-app` (Rune-UI, `State`, Adapter), `main.rs` und `playback.rs` in Module zerlegt, Grenzverletzungen bereinigt, Verhalten unverändert. Analyse und Plan: [[architecture-refactoring]], Entscheidung [[0015-ports-und-adapters]]. Umgesetzt 2026-12-19 (Phase A und B); die App blieb als Wurzelpaket, `song.rs` in Import, Tempo-Map, Paarung, Schlagraster und Stimmen geteilt. Dazu: CoreMIDI-Start wird bei Fehlschlag wiederholt
 - [x] **13. Hände trennen:** Hände als eigene Stimmen (gleiche Spur/Kanal + Hand): Spuren mit Hand-Namen übernommen, eine Klavierstimme automatisch geteilt (Gedächtnis, Spannweite, Akkorde zusammen, Vorausschau um eine Gruppe), manueller Trennpunkt pro Song als Korrektur; Übemodus Rechte/Linke Hand/Beide in der Seitenleiste (andere Hand blass und hörbar, Warte-Modus nur für die geübte), Hände in zwei Abstufungen der Stimmfarbe mit „R“/„L“; alte Bibliothekseinträge gelten für beide Hände ([[0016-haende-trennen]], Bericht [[haende-trennen-bericht]]). Mit echtem Keyboard und der installierten App getestet (2026-12-19): Rechte Hand + Warte-Modus funktioniert gut, automatische Trennung beim Piano-Solo passt, Bibliothek nach dem Update intakt (zuletzt geöffnet, Song-Einstellungen inkl. MB PRO.DX/15 ms)
 - [x] **14. UX-Pass 2: Erklären & Orientierung** ([[ux-pass-2]]): ein Hinweis-Stil für Tooltips und Info-Boxen (selbst gezeichnet, auch an ausgegrauten Elementen), Keyboard-Chip mit Zuständen (kein Eingang, „Taste drücken“, verbunden, Klangquelle lädt, Ausgang getrennt + „Erneut verbinden“ über der Roll), Audit aller ausgegrauten Bedienelemente (Liste in [[ux-pass-2]], Test fährt alle ab), Kontext-Satz zum Übemodus, „i“ bei Üben und Trennpunkt, Infozeilen zu Klangquelle und Latenz im Menü, Etiketten „DU“/„APP“ in der Stimmenliste, Erster Start bei leerer Bibliothek (drei Karten + Ablagefläche), Menü Hilfe → „Erste Schritte“ / „Tastenkürzel…“, Übersicht mit „?“ aus derselben Tabelle wie die Tastenbelegung ([[0017-tooltips-und-tastenkuerzel]]). Umgesetzt 2026-12-19; Chip-Zustände mit echtem Gerät noch prüfen
-- [ ] **15. Feinschliff:** Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon), Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne), Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
+- [ ] **15. Übe-Hilfen:**
+  - Vorzähler vor A: ein Takt Klick vor jedem Loop-Durchlauf (oder nur vor dem ersten)
+  - „Langsam steigern“: Tempo pro Loop-Durchlauf um 5 % erhöhen, bis ein Zieltempo erreicht ist
+- [ ] **16. Feinschliff:**
+  - Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon)
+  - Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne)
+  - Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)
+  - App-Icon (statt des Platzhalters aus Schritt 8)
+  - Kleinkram
 
 ## Danach (Backlog)
-- [ ] Vorzähler vor A: ein Takt Klick vor jedem Loop-Durchlauf (oder nur vor dem ersten)
-- [ ] „Langsam steigern“: Tempo pro Loop-Durchlauf um 5 % erhöhen, bis ein Zieltempo erreicht ist
+- [ ] Beim SoundFont-/Klangquellen-Wechsel gerade gehaltene Töne im neuen Klang neu anschlagen (wie bei Loop-Anfang A).
 - [ ] Trennpunkt pro Abschnitt: Hände-Korrektur für einen Bereich (z. B. Takte) statt nur global, für Stellen wie den Rock-Teil in Bohemian Rhapsody, wo ein globaler Trennpunkt den Rest des Songs verschlechtert ([[haende-trennen-bericht]])
 - [x] Hand-Kennzeichnung auch bei schmalen Balken sichtbar machen (z. B. auf der Klaviatur oder als Legende R/L in der Seitenleiste): „R“/„L“ erscheint erst ab 22 pt Balkenbreite, bei normaler Fensterbreite also kaum. Erledigt mit Schritt 14: Etiketten „DU“/„APP“ in der Stimmenliste
 - [ ] (vielleicht) Audio → Noten per Transkription
