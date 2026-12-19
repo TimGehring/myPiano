@@ -1371,15 +1371,32 @@ impl State {
 
     /// Latenz-Ausgleich des gewählten Ausgangs (ms). Wirkt sofort auf die Anzeige.
     pub fn set_latency(&mut self, ms: f64) {
-        let Some(port) = self.fonts.wanted_output().map(str::to_owned) else {
-            return;
-        };
-        self.fonts.set_latency(&port, ms);
-        if self.output.as_deref() == Some(port.as_str()) {
+        if let Some(port) = self.fonts.wanted_output().map(str::to_owned) {
+            self.set_latency_of(&port, ms);
+        }
+    }
+
+    fn set_latency_of(&mut self, port: &str, ms: f64) {
+        self.fonts.set_latency(port, ms);
+        if self.output.as_deref() == Some(port) {
             self.clock
-                .set_display_delay(self.fonts.latency(&port) / 1000.0);
+                .set_display_delay(self.fonts.latency(port) / 1000.0);
             self.clock_changed();
         }
+    }
+
+    /// Sync-Test, ↑/↓: Latenz-Ausgleich der spielenden Klangquelle um `delta_ms` ändern,
+    /// gespeichert wie über das Menü. Nur ein MIDI-Ausgang hat einen.
+    pub fn nudge_latency(&mut self, delta_ms: f64) {
+        if let Some(port) = self.output.clone() {
+            let ms = self.fonts.latency(&port) + delta_ms;
+            self.set_latency_of(&port, ms);
+        }
+    }
+
+    /// Latenz-Ausgleich der spielenden Klangquelle (ms), `None` ohne MIDI-Ausgang.
+    pub fn playing_latency(&self) -> Option<f64> {
+        self.output.as_deref().map(|p| self.fonts.latency(p))
     }
 
     /// Der spielende MIDI-Ausgang ist weg: anhalten, auf die SoundFont zurück, Hinweis.
@@ -1969,6 +1986,22 @@ fn on_quit(s: &mut State, _: &mut Tx) {
 /// (gedrückt gehaltene Leertaste soll nicht flackern).
 fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
+    // Sync-Test: ↑/↓ verstellen den Latenz-Ausgleich um 1 ms (Shift: 10 ms), auch gehalten.
+    // Hier statt in `on_key`, sonst nähme der fokussierte Tempo-Regler die Pfeile.
+    if s.sync_test && plain && !tx.text_focused() {
+        let step = if ev.mods.shift { 10.0 } else { 1.0 };
+        match ev.key {
+            Key::Up => {
+                s.nudge_latency(step);
+                return true;
+            }
+            Key::Down => {
+                s.nudge_latency(-step);
+                return true;
+            }
+            _ => {}
+        }
+    }
     let space = matches!(&ev.key, Key::Text(t) if t == " ");
     if !(plain && space) || tx.text_focused() {
         return false;
@@ -2037,6 +2070,12 @@ fn main() {
             // MIDI-Keyboard (Fake) angesteckt, Warte-Modus an: hält am nächsten Haltepunkt nach
             // 2 s, dessen Töne und ein falscher gedrückt.
             ("keyboard", |s| s.show_sample_keyboard()),
+            // Sync-Test mit (vorgetäuschtem) MIDI-Ausgang und 23 ms Latenz-Ausgleich.
+            ("sync", |s| {
+                s.sync_test = true;
+                s.output = Some("MB PRO.DX".into());
+                s.fonts.set_latency("MB PRO.DX", 23.0);
+            }),
         ],
         setup: Some(setup),
         poll: Some(poll),
@@ -4288,6 +4327,90 @@ mod tests {
         assert_eq!(rt.state.output, None);
         assert_eq!(loaded_font(&rt).as_deref(), Some("choose-gm.sf2"));
         assert_eq!(rt.state.fonts.wanted_output(), None);
+    }
+
+    /// Sync-Test: ↑/↓ verstellen den Latenz-Ausgleich des spielenden Ausgangs um 1 ms,
+    /// mit Shift um 10 ms, auch wenn der Tempo-Regler den Fokus hat. Der Wert steht groß in
+    /// der Roll und wird gespeichert wie über das Menü. Außerhalb des Sync-Tests passiert nichts.
+    #[test]
+    fn arrow_keys_tune_the_latency_compensation_in_the_sync_test() {
+        let dir = TempDir::new("midi-sync-keys");
+        font_dir(&dir, &[("sync-gm.sf2", PIANO_GM)]);
+        fake_port("Modul S");
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        rt.hooks.on_key_capture = Some(on_key_capture);
+        rt.on_key = Some(on_key);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        publish_devices(&mut rt, &[], false, &["Modul S"]);
+        // Fokus auf dem Tempo-Regler: Der nähme ↑/↓ sonst selbst.
+        click(&mut rt, "knob");
+
+        // Ohne MIDI-Ausgang: Hinweis statt Zahl, Pfeile ändern nichts.
+        rt.update(|s, _| s.sync_test = true);
+        rt.frame(0.0);
+        assert_eq!(
+            element(&rt, "sync-latency-value").text.as_deref(),
+            Some("–")
+        );
+        key(&mut rt, Key::Up);
+        assert_eq!(rt.state.playing_latency(), None);
+
+        rt.update(|s, tx| ui::pick_device_menu(s, "out:0", tx));
+        wait_loaded(&mut rt);
+        let midi = fake_midi_clock("Modul S");
+        assert_eq!(
+            element(&rt, "sync-latency-value").text.as_deref(),
+            Some("0 ms")
+        );
+
+        let shift = |rt: &mut Runtime<State>, k: Key| {
+            rt.key(KeyEvent {
+                key: k,
+                mods: rune::Mods {
+                    shift: true,
+                    ..Default::default()
+                },
+            });
+            rt.frame(0.0);
+        };
+        key(&mut rt, Key::Up);
+        key(&mut rt, Key::Up);
+        shift(&mut rt, Key::Up);
+        shift(&mut rt, Key::Up);
+        key(&mut rt, Key::Down);
+        assert_eq!(rt.state.playing_latency(), Some(21.0));
+        assert!((midi.display_delay() - 0.021).abs() < 1e-12);
+        assert_eq!(
+            element(&rt, "sync-latency-value").text.as_deref(),
+            Some("21 ms")
+        );
+        // Nicht unter 0.
+        shift(&mut rt, Key::Down);
+        shift(&mut rt, Key::Down);
+        shift(&mut rt, Key::Down);
+        assert_eq!(rt.state.playing_latency(), Some(0.0));
+        key(&mut rt, Key::Up);
+        key(&mut rt, Key::Up);
+        key(&mut rt, Key::Up);
+        rt.state.save_now();
+        assert!(
+            saved_text(&dir).contains("\"Modul S\": 3"),
+            "{}",
+            saved_text(&dir)
+        );
+
+        // Außerhalb des Sync-Tests: keine Anzeige, Pfeile lassen den Ausgleich in Ruhe.
+        rt.update(|s, _| s.sync_test = false);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("sync-latency"))
+        );
+        key(&mut rt, Key::Up);
+        assert_eq!(rt.state.playing_latency(), Some(3.0));
     }
 
     /// Gerät weg: anhalten, zurück auf die zuletzt gewählte SoundFont, Hinweis (bis Play).

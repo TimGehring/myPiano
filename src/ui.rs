@@ -1153,7 +1153,49 @@ fn note_roll(s: &State, m: &Metrics) -> El {
         }
         layer = layer.child(bar);
     }
-    roll.child(layer).child(notices(s))
+    let roll = roll.child(layer).child(notices(s));
+    if s.sync_test {
+        roll.child(sync_latency(s, keys.width(), roll_h))
+    } else {
+        roll
+    }
+}
+
+/// Sync-Test: Latenz-Ausgleich groß über der Roll, mit Tastenhinweis.
+fn sync_latency(s: &State, width: f32, roll_h: f32) -> El {
+    let (value, hint) = match s.playing_latency() {
+        Some(ms) => (format!("{ms:.0} ms"), "↑ / ↓  ±1 ms   ·   Shift  ±10 ms"),
+        None => (
+            "–".to_owned(),
+            "nur mit MIDI-Ausgang als Klangquelle (Menü am Gerät)",
+        ),
+    };
+    let panel = col()
+        .key("sync-latency")
+        .items_center()
+        .gap(2.0)
+        .px(24.0)
+        .py(14.0)
+        .radius(st::RADIUS_SEGMENT)
+        .fill(rgba(st::BLACK, 0.55))
+        .child(
+            text("Latenz-Ausgleich")
+                .font(st::BODY_MEDIUM)
+                .color(rgb(st::TEXT_2)),
+        )
+        .child(
+            text(value)
+                .key("sync-latency-value")
+                .font(st::CHORD)
+                .color(rgb(st::TEXT)),
+        )
+        .child(text(hint).font(st::SMALL).color(rgb(st::TEXT_3)));
+    row()
+        .size(width, roll_h * 0.4)
+        .absolute(0.0, roll_h * 0.15)
+        .justify_center()
+        .items_center()
+        .child(panel)
 }
 
 /// Hinweise oben links über Roll bzw. Startbildschirm (gedämpftes Bernstein).

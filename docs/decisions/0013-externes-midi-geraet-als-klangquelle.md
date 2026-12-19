@@ -42,7 +42,7 @@ Bisher klang myPiano nur über eine SoundFont (`rustysynth` im Audio-Thread), un
 
 ## Folgen
 - `Synth` bekommt `begin_buffer` (Zeitpunkt des Puffers), `MidiEvent` die Ereignisse `Chase` und `AllNotesOff` (der interne Synth ignoriert beide), `Clock` den Latenz-Ausgleich (`set_display_delay`).
-- Der Latenz-Ausgleich ist gemessen nicht bekannt; er wird nach Gehör im Sync-Test eingestellt (`--sync-test`, Klangquelle im Menü).
+- Der Latenz-Ausgleich ist gemessen nicht bekannt; er wird nach Gehör im Sync-Test eingestellt (`--sync-test`, Klangquelle im Menü, dort ↑/↓ ±1 ms, Shift ±10 ms).
 - Ein neu angeschlossenes Keyboard muss einmal eine Taste spielen, bevor es als Keyboard gilt (dieser erste Ton zählt noch nicht).
 
 ## Prüfung
