@@ -192,7 +192,7 @@ pub fn bar_labels(
     if note.look.faded || !st::note_name_fits(width, height) {
         return (None, None);
     }
-    let name = names.then(|| note_name(note.midi));
+    let name = names.then_some(note.name);
     let hand = note.look.hand.map(|h| h.letter());
     match (name, hand) {
         (Some(name), Some(hand)) if st::note_name_fits(width, height / 2.0) => {
@@ -346,6 +346,7 @@ mod tests {
     fn hand_letters_follow_the_label_rule() {
         let note = |hand, faded| RollNote {
             midi: 60,
+            name: "C",
             start: 0.0,
             duration: 1.0,
             voice: 0,

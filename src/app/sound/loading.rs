@@ -283,22 +283,25 @@ impl State {
     }
 
     /// Ton da: auf die Audio-Uhr umschalten (an der aktuellen Position, Play/Pause und Tempo
-    /// bleiben) und die Gains der stummen Stimmen hinterherschicken. Kein Ton: stumm weiter mit
+    /// bleiben), die Gains der Stimmen ≠ 100 % vorher an die neue Uhr. Kein Ton: stumm weiter mit
     /// der Wanduhr, Grund als Hinweis.
     pub(crate) fn install_clock(&mut self, clock: Result<Arc<dyn Clock>, String>) {
         match clock {
             Ok(clock) => {
+                // Gains zuerst an die neue Uhr: `switch_to` schlägt gehaltene Töne dort neu an,
+                // und eine stumme Stimme soll dabei nicht kurz aufklingen.
+                for (voice, m) in self.mix.iter().enumerate() {
+                    if m.gain() != 1.0 {
+                        clock.set_voice_gain(voice, m.gain());
+                    }
+                }
                 if let Driver::Threaded { switch, .. } = &self.driver {
                     // Die alte Uhr hält an (Noten los), klingt aber noch aus, bevor ihr Stream
-                    // endet: nicht sofort fallen lassen.
+                    // endet: nicht sofort fallen lassen. Die neue schlägt an derselben Stelle an,
+                    // was gerade gehalten wird.
                     retire_clock(switch.switch_to(clock));
                 }
                 self.audio_live = true;
-                for (voice, m) in self.mix.iter().enumerate() {
-                    if m.gain() != 1.0 {
-                        self.clock.set_voice_gain(voice, m.gain());
-                    }
-                }
                 self.audio_notice = None;
             }
             Err(reason) => {

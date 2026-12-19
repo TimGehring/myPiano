@@ -6,7 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::pitch_class_name;
+use super::key::{KeyMap, Spelling};
 
 /// Eine Tonklasse gilt als vorhanden, wenn sie mindestens diesen Anteil des Fensters klingt.
 pub const PRESENT: f64 = 0.2;
@@ -129,19 +129,29 @@ impl Chord {
         self.kind.intervals().contains(&interval)
     }
 
-    /// Anzeigename, z. B. `Am7`, `C/E`, `Fsus4`.
+    /// Anzeigename, z. B. `Am7`, `C/E`, `Fsus4` (Schreibweise ohne Tonart).
     pub fn name(&self) -> String {
         self.to_string()
+    }
+
+    /// Anzeigename in der Schreibweise einer Tonart, z. B. `Desmaj7` in As-Dur, `D#m` in E-Dur.
+    pub fn name_in(&self, spelling: Spelling) -> String {
+        let mut name = format!(
+            "{}{}",
+            spelling.pitch_class_name(self.root),
+            self.kind.suffix()
+        );
+        if let Some(bass) = self.bass {
+            name.push('/');
+            name.push_str(spelling.pitch_class_name(bass));
+        }
+        name
     }
 }
 
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", pitch_class_name(self.root), self.kind.suffix())?;
-        if let Some(bass) = self.bass {
-            write!(f, "/{}", pitch_class_name(bass))?;
-        }
-        Ok(())
+        f.write_str(&self.name_in(Spelling::Neutral))
     }
 }
 
@@ -480,6 +490,14 @@ impl ChordTimeline {
         }
     }
 
+    /// Namen in der Schreibweise der Tonart, die am Beginn jeder Spanne gilt.
+    pub fn spelled(mut self, keys: &KeyMap) -> ChordTimeline {
+        for span in &mut self.spans {
+            span.name = span.chord.name_in(keys.spelling_at(span.start)).into();
+        }
+        self
+    }
+
     /// Markierungen für die Roll: eine an jedem Wechsel, also am Beginn jeder Spanne (gleiche
     /// Nachbarn sind schon zusammengelegt; nach einer Lücke beginnt der Akkord neu). Lücken
     /// bekommen keine. Ein Etikett nur, wenn es mindestens `label_gap_s` nach dem letzten
@@ -517,6 +535,8 @@ impl ChordTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theory::key::Key;
+    use crate::theory::pitch_class_name;
     use ChordKind::*;
 
     /// Noten, die das ganze Fenster 0..1 klingen.
@@ -578,6 +598,78 @@ mod tests {
         assert_eq!(Chord::new(8, Maj7).name(), "Asmaj7");
         assert_eq!(Chord::new(0, Major).over(4).name(), "C/E");
         assert_eq!(Chord::new(0, Major).over(0).name(), "C");
+    }
+
+    /// Kreuz- und b-Tonarten: Grundton und Bass in der Schreibweise der Tonart.
+    #[test]
+    fn names_in_sharp_and_flat_keys() {
+        use Spelling::*;
+        assert_eq!(Chord::new(3, Minor).name_in(Sharp), "D#m");
+        assert_eq!(Chord::new(8, Dom7).name_in(Sharp), "G#7");
+        assert_eq!(Chord::new(11, Major).over(3).name_in(Sharp), "H/D#");
+        assert_eq!(Chord::new(10, Minor).name_in(Sharp), "A#m");
+        assert_eq!(Chord::new(1, Maj7).name_in(Flat), "Desmaj7");
+        assert_eq!(Chord::new(6, Major).name_in(Flat), "Ges");
+        assert_eq!(Chord::new(8, Major).over(3).name_in(Flat), "As/Es");
+        assert_eq!(Chord::new(10, Major).name_in(Flat), "B");
+        assert_eq!(Chord::new(11, Dim).name_in(Flat), "Hdim", "H bleibt H");
+        assert_eq!(Chord::new(1, Major).name_in(Neutral), "C#");
+    }
+
+    /// Ein Tonartwechsel im Song: jede Spanne in der Schreibweise an ihrem Beginn.
+    #[test]
+    fn timeline_names_follow_key_changes() {
+        // Des-Dur (pc 1) an Schlag 0–4, dann wieder an 4–8.
+        let notes: Vec<Sounding> = [0.0, 4.0]
+            .iter()
+            .flat_map(|&t| {
+                [49u8, 53, 56].map(|midi| Sounding {
+                    midi,
+                    start: t,
+                    end: t + 4.0,
+                })
+            })
+            .chain([Sounding {
+                midi: 60,
+                start: 3.9,
+                end: 4.1,
+            }]) // trennt nichts
+            .collect();
+        let beats: Vec<BeatMark> = (0..=8)
+            .map(|i| BeatMark {
+                time: f64::from(i),
+                beat: (i % 4) as u32 + 1,
+                per_bar: 4,
+            })
+            .collect();
+        let keys = KeyMap::from_signatures(vec![
+            (0.0, Key::from_signature(-4, false)), // As-Dur
+            (4.0, Key::from_signature(4, false)),  // E-Dur
+        ]);
+        let plain = ChordTimeline::build(&notes, &beats);
+        assert_eq!(
+            plain.spans.len(),
+            1,
+            "eine Spanne über den Wechsel: {:?}",
+            plain.spans
+        );
+        // Über den Wechsel hinweg gilt die Tonart am Beginn der Spanne.
+        assert_eq!(&*plain.clone().spelled(&keys).spans[0].name, "Des");
+        let split = ChordTimeline {
+            spans: vec![
+                ChordSpan {
+                    end: 4.0,
+                    ..plain.spans[0].clone()
+                },
+                ChordSpan {
+                    start: 4.0,
+                    ..plain.spans[0].clone()
+                },
+            ],
+        }
+        .spelled(&keys);
+        let names: Vec<&str> = split.spans.iter().map(|s| &*s.name).collect();
+        assert_eq!(names, ["Des", "C#"]);
     }
 
     #[test]

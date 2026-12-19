@@ -133,8 +133,14 @@ fn seek_while_paused_is_silent() {
     assert!(!t.is_playing());
     assert_eq!(t.position(), 1.3);
     let events: Vec<_> = synth.log.iter().map(|l| l.1).collect();
-    // Zustand hergestellt, angeschlagene Noten gleich wieder losgelassen.
-    assert_eq!(events.last(), Some(&off(1, 64)));
+    // Zustand hergestellt, nichts angeschlagen (auch nicht kurz).
+    assert_eq!(events.first(), Some(&MidiEvent::Reset));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, MidiEvent::NoteOn { .. } | MidiEvent::NoteOff { .. })),
+        "{events:?}"
+    );
     assert!(!t.sequencer().sounding.iter().any(|&s| s));
 }
 

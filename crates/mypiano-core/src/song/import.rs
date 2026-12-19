@@ -1,6 +1,7 @@
 //! MIDI-Import: `Song::from_smf` (Spuren, Kanäle → Stimmen, Controller, Namen).
 
 use super::*;
+use crate::theory::key::{Key, KeySource};
 
 impl Song {
     /// Format 0 und 1 werden gleich behandelt (alle Spuren laufen parallel).
@@ -165,6 +166,10 @@ impl Song {
             .iter()
             .map(|(name, in_track)| name.as_deref().filter(|_| *in_track == 1))
             .collect();
+        let signatures = key_signatures(smf)
+            .into_iter()
+            .map(|(tick, key)| (tempo.seconds(tick), key))
+            .collect();
         let mut song = Song {
             voices,
             notes,
@@ -172,11 +177,32 @@ impl Song {
             beats,
             duration_s,
             info: SongInfo { meter, bpm },
+            keys: KeyMap::from_signatures(signatures),
             hands: None,
         };
+        if song.keys.source == KeySource::Unknown {
+            song.keys = KeyMap::estimated(&song.pitch_class_weights());
+        }
         crate::hands::separate(&mut song, &track_names);
         song
     }
+}
+
+/// Alle Key-Signature-Metas aller Spuren als `(Tick, Tonart)`.
+fn key_signatures(smf: &Smf) -> Vec<(u64, Key)> {
+    let mut out = Vec::new();
+    for events in &smf.tracks {
+        let mut tick = 0u64;
+        for event in events {
+            tick += u64::from(event.delta.as_int());
+            if let TrackEventKind::Meta(MetaMessage::KeySignature(sf, minor)) = event.kind {
+                out.push((tick, Key::from_signature(sf, minor)));
+            }
+        }
+    }
+    // Stabil: am selben Tick gilt die letzte (Spur-Reihenfolge), wie bei der Taktart.
+    out.sort_by_key(|&(tick, _)| tick);
+    out
 }
 
 /// MIDI-Texte sind meist ASCII, manchmal Latin-1. Leere Namen zählen als „kein Name“.
@@ -395,5 +421,130 @@ mod tests {
                 (1.0, ControlKind::PitchBend(9000)),
             ]
         );
+    }
+}
+
+/// Tonart: Key-Signature-Meta (mit Wechsel) und Schätzung bei den echten Dateien.
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use crate::song::tests::{TEST_MID, close};
+    use crate::theory::key::Spelling;
+    use midly::num::{u4, u7, u24, u28};
+    use midly::{Format, Header, TrackEvent};
+
+    const BOHEMIAN: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/midi/Queen - Bohemian Rhapsody.mid"
+    );
+    const BOHEMIAN_SOLO: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/midi/bohemian rhapsody piano solo.mid"
+    );
+
+    fn meta(delta: u32, m: MetaMessage<'static>) -> TrackEvent<'static> {
+        TrackEvent {
+            delta: u28::new(delta),
+            kind: TrackEventKind::Meta(m),
+        }
+    }
+
+    fn note(delta: u32, key: u8, on: bool) -> TrackEvent<'static> {
+        let (key, vel) = (u7::new(key), u7::new(if on { 90 } else { 0 }));
+        TrackEvent {
+            delta: u28::new(delta),
+            kind: TrackEventKind::Midi {
+                channel: u4::new(0),
+                message: MidiMessage::NoteOn { key, vel },
+            },
+        }
+    }
+
+    /// Es-Dur ab Tick 0, Wechsel nach E-Dur bei Takt 2 (Tick 1920 = 2 s bei 120 BPM), in einer
+    /// zweiten Spur; dazu Es4 und D#4 (dieselbe Taste) vor und nach dem Wechsel.
+    fn two_keys() -> Smf<'static> {
+        let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(480.into())));
+        smf.tracks.push(vec![
+            meta(0, MetaMessage::Tempo(u24::new(500_000))),
+            meta(0, MetaMessage::KeySignature(-3, false)),
+        ]);
+        smf.tracks.push(vec![
+            meta(1920, MetaMessage::KeySignature(4, false)),
+            meta(0, MetaMessage::EndOfTrack),
+        ]);
+        smf.tracks.push(vec![
+            note(0, 63, true),
+            note(480, 63, false),
+            note(1440, 63, true),
+            note(480, 63, false),
+        ]);
+        smf
+    }
+
+    #[test]
+    fn key_signatures_are_read_with_changes() {
+        let song = Song::from_smf(&two_keys());
+        assert_eq!(song.keys.source, KeySource::File);
+        let keys: Vec<(f64, String)> = song
+            .keys
+            .changes
+            .iter()
+            .map(|&(t, k)| (t, k.name()))
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert!(close(keys[0].0, 0.0) && keys[0].1 == "Es-Dur");
+        assert!(close(keys[1].0, 2.0) && keys[1].1 == "E-Dur");
+        assert!(!song.keys.is_estimated());
+        // Dieselbe Taste vor und nach dem Wechsel: Es, dann D#.
+        let names: Vec<&str> = song.notes.iter().map(|n| song.note_name(n)).collect();
+        assert_eq!(names, ["Es", "D#"]);
+        assert_eq!(song.keys.spelling_at(1.9), Spelling::Flat);
+        assert_eq!(song.keys.spelling_at(2.0), Spelling::Sharp);
+    }
+
+    /// Eine Angabe nach dem Songanfang gilt auch davor (meist steht sie nur verspätet).
+    #[test]
+    fn a_late_first_signature_counts_from_the_start() {
+        let mut smf = two_keys();
+        smf.tracks[0].pop(); // Es-Dur weg: nur E-Dur bei 2 s
+        let song = Song::from_smf(&smf);
+        assert_eq!(song.keys.changes.len(), 1);
+        let names: Vec<&str> = song.notes.iter().map(|n| song.note_name(n)).collect();
+        assert_eq!(names, ["D#", "D#"]);
+    }
+
+    /// Ohne Angabe geschätzt (Ergebnis im Bericht zu Schritt 16 Teil 2).
+    #[test]
+    fn keys_are_estimated_without_a_signature() {
+        for (path, expected) in [
+            (TEST_MID, "C-Dur"),
+            (BOHEMIAN, "B-Dur"),
+            (BOHEMIAN_SOLO, "B-Dur"),
+        ] {
+            let song = Song::load(path).expect("lesbar");
+            assert!(song.keys.is_estimated(), "{path}");
+            assert_eq!(
+                song.keys.first().map(|k| k.name()).as_deref(),
+                Some(expected),
+                "{path}"
+            );
+        }
+        // Ohne Noten keine Tonart.
+        let mut smf = two_keys();
+        smf.tracks.truncate(1);
+        smf.tracks[0].pop();
+        assert_eq!(Song::from_smf(&smf).keys.source, KeySource::Unknown);
+    }
+
+    /// B-Dur geschätzt: b-Schreibweise auf den Balken und in den Akkorden der Queen-Datei.
+    #[test]
+    fn bohemian_is_spelled_with_flats() {
+        let song = Song::load(BOHEMIAN).expect("lesbar");
+        let names: std::collections::BTreeSet<&str> =
+            song.notes.iter().map(|n| song.note_name(n)).collect();
+        assert!(names.contains("Es") && names.contains("As") && names.contains("B"));
+        assert!(!names.iter().any(|n| n.contains('#')), "{names:?}");
+        let chords = song.chords();
+        assert!(chords.spans.iter().all(|s| !s.name.contains('#')));
     }
 }

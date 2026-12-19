@@ -51,6 +51,7 @@ pub(crate) fn song() -> Song {
     }];
     Song {
         info: SongInfo::default(),
+        keys: Default::default(),
         hands: None,
         voices: vec![Voice::for_test(0, 0, 1)],
         duration_s: 2.0,
@@ -712,4 +713,95 @@ fn audio_clock_counts_in_and_reports_loop_passes() {
         t += 0.010;
     }
     assert_eq!(clock.loop_passes(), 2, "0,25 s mit Loop 0–0,1 s");
+}
+
+/// Klangquellen-Wechsel während der Wiedergabe (Backlog „gehaltene Töne neu anschlagen“): Die
+/// neue Uhr (eigener Synth) schlägt an der übernommenen Position genau einmal an, was dort
+/// gehalten wird, wie am Loop-Anfang A; die alte lässt ihre Noten los und klingt aus. Gains, die
+/// die App der neuen Uhr **vor** dem Wechsel gibt, gelten schon für den Neuanschlag.
+#[test]
+fn switching_the_sound_source_restrikes_held_notes_in_the_new_synth() {
+    use crate::playback::SwitchClock;
+    let note_on =
+        |key| move |e: &&MidiEvent| matches!(e, MidiEvent::NoteOn { key: k, .. } if *k == key);
+    for muted in [false, true] {
+        let (mut old_engine, old_clock, old_now) = setup(2);
+        let (mut new_engine, new_clock, new_now) = setup(2);
+        let switch = SwitchClock::new(Arc::new(old_clock));
+        let mut data = vec![0.0; 480 * 2];
+        switch.play();
+        // Die alte Quelle spielt 0,5 s; C4 (0–2 s) klingt.
+        for i in 0..50 {
+            let t = f64::from(i) * 0.010;
+            set_now(&old_now, t);
+            old_engine.process(&mut data, t, 0.0);
+        }
+        set_now(&old_now, 0.5);
+        set_now(&new_now, 0.5);
+        if muted {
+            new_clock.set_voice_gain(0, 0.0);
+        }
+        let old = switch.switch_to(Arc::new(new_clock));
+        old_engine.process(&mut data, 0.5, 0.0);
+        new_engine.process(&mut data, 0.5, 0.0);
+
+        assert!(!old.is_playing());
+        let released = old_engine.synth.events.iter().rposition(|e| {
+            *e == MidiEvent::NoteOff {
+                channel: 0,
+                key: 60,
+            }
+        });
+        let struck = old_engine
+            .synth
+            .events
+            .iter()
+            .rposition(|e| note_on(60)(&e));
+        assert!(
+            released > struck,
+            "alte Quelle lässt los: {:?}",
+            old_engine.synth.events
+        );
+
+        let events = &new_engine.synth.events;
+        let ons = events.iter().filter(note_on(60)).count();
+        let offs = events
+            .iter()
+            .filter(|e| matches!(e, MidiEvent::NoteOff { .. }))
+            .count();
+        assert_eq!(
+            ons,
+            usize::from(!muted),
+            "neu angeschlagen (stumm: {muted}): {events:?}"
+        );
+        assert_eq!(offs, 0, "kein Anschlagen und Loslassen: {events:?}");
+        assert!(new_engine.transport.is_playing());
+        assert!((new_engine.transport.position() - 0.5).abs() < 0.02);
+    }
+}
+
+/// Ein Sprung im Stand schlägt nichts an (vorher: an und sofort wieder los, ein kurzer Ton am
+/// MIDI-Gerät); Play danach schlägt die gehaltene Note an.
+#[test]
+fn seeking_while_paused_strikes_nothing_until_play() {
+    let (mut engine, clock, _) = setup(2);
+    let mut data = vec![0.0; 64 * 2];
+    clock.seek(1.0);
+    engine.process(&mut data, 0.0, 0.0);
+    assert!(
+        !engine
+            .synth
+            .events
+            .iter()
+            .any(|e| matches!(e, MidiEvent::NoteOn { .. } | MidiEvent::NoteOff { .. })),
+        "{:?}",
+        engine.synth.events
+    );
+    clock.play();
+    engine.process(&mut data, 0.01, 0.0);
+    assert!(engine.synth.events.contains(&MidiEvent::NoteOn {
+        channel: 0,
+        key: 60,
+        velocity: 100
+    }));
 }

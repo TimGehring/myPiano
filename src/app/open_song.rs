@@ -15,11 +15,12 @@ pub(crate) fn song_chords(song: &song::Song) -> ChordTimeline {
 /// Lesbare Liste der Akkorde mit Takt und Schlag ihres Beginns, Beginn und Ende in Sekunden
 /// (Lücken = keine Anzeige).
 pub(crate) fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String {
-    let mut out = format!(
+    let mut out = format!("Tonart: {}\n", key_listing(&song.keys));
+    out.push_str(&format!(
         "{} Akkordwechsel (ungeglättet {})\n",
         chords.spans.len(),
         song.chords_per_beat().spans.len()
-    );
+    ));
     for span in &chords.spans {
         let i = song.beats.partition_point(|b| b.time_s < span.start - 1e-9);
         let at = song
@@ -32,6 +33,26 @@ pub(crate) fn chord_listing(song: &song::Song, chords: &ChordTimeline) -> String
         ));
     }
     out
+}
+
+/// „Es-Dur, ab 12.0 s E-Dur (Datei)“ bzw. „B-Dur (geschätzt)“.
+fn key_listing(keys: &crate::theory::key::KeyMap) -> String {
+    use crate::theory::key::KeySource;
+    let changes: Vec<String> = keys
+        .changes
+        .iter()
+        .enumerate()
+        .map(|(i, (t, k))| match i {
+            0 => k.name(),
+            _ => format!("ab {t:.1} s {}", k.name()),
+        })
+        .collect();
+    let source = match keys.source {
+        KeySource::File => "Datei",
+        KeySource::Estimated => "geschätzt",
+        KeySource::Unknown => return "unbekannt".into(),
+    };
+    format!("{} ({source})", changes.join(", "))
 }
 
 pub(crate) fn title_of(path: &Path) -> String {

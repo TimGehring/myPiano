@@ -68,6 +68,8 @@ pub const DROP_EXTENSIONS: [&str; 3] = ["mid", "midi", soundfonts::EXTENSION];
 /// A note as the roll draws it (song seconds as `f32`).
 pub struct RollNote {
     pub midi: u8,
+    /// Notenname in der Schreibweise der Tonart an ihrem Beginn (`Song::note_name`).
+    pub name: &'static str,
     pub start: f32,
     pub duration: f32,
     pub voice: usize,
@@ -243,6 +245,7 @@ fn build_view_data(
         .filter(|n| range.contains(n.midi))
         .map(|n| RollNote {
             midi: n.midi,
+            name: song.note_name(n),
             start: n.start_s as f32,
             duration: n.duration_s as f32,
             voice: n.voice,

@@ -27,6 +27,7 @@ use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
 use crate::hands::{Hand, Hands};
 use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
+use crate::theory::key::KeyMap;
 
 /// MIDI-Standard, wenn eine Datei kein Tempo setzt: 120 BPM.
 const DEFAULT_US_PER_BEAT: u32 = 500_000;
@@ -85,6 +86,9 @@ pub struct Song {
     pub duration_s: f64,
     /// Taktart und Tempo am Songanfang, für die Infozeile unter dem Titel.
     pub info: SongInfo,
+    /// Tonart über die Zeit: aus dem Key-Signature-Meta, sonst aus den Noten geschätzt
+    /// (siehe [`crate::theory::key`]). Bestimmt die Schreibweise der Noten- und Akkordnamen.
+    pub keys: KeyMap,
     /// Die beiden Hand-Stimmen, falls erkannt bzw. gebildet (siehe [`crate::hands`]).
     pub hands: Option<Hands>,
 }
@@ -140,13 +144,28 @@ impl Song {
 
     /// Akkord-Zeitleiste aus allen Stimmen außer Schlagzeug, unabhängig von der Sichtbarkeit,
     /// ein Fenster pro Schlag, geglättet.
+    /// Namen in der Schreibweise der Tonart.
     pub fn chords(&self) -> ChordTimeline {
-        ChordTimeline::build(&self.sounding(), &self.beat_marks())
+        ChordTimeline::build(&self.sounding(), &self.beat_marks()).spelled(&self.keys)
     }
 
     /// Wie [`Self::chords`], aber ungeglättet (rohes Ergebnis pro Schlag).
     pub fn chords_per_beat(&self) -> ChordTimeline {
-        ChordTimeline::per_beat(&self.sounding(), &self.beat_marks())
+        ChordTimeline::per_beat(&self.sounding(), &self.beat_marks()).spelled(&self.keys)
+    }
+
+    /// Klingdauer pro Tonklasse (ohne Schlagzeug), für die Schätzung der Tonart.
+    pub fn pitch_class_weights(&self) -> [f64; 12] {
+        let mut w = [0.0; 12];
+        for n in self.notes.iter().filter(|n| n.channel != DRUM_CHANNEL) {
+            w[usize::from(n.midi % 12)] += n.duration_s.max(0.0);
+        }
+        w
+    }
+
+    /// Name einer Note in der Schreibweise der Tonart an ihrem Beginn.
+    pub fn note_name(&self, note: &Note) -> &'static str {
+        self.keys.spelling_at(note.start_s).note_name(note.midi)
     }
 
     fn beat_marks(&self) -> Vec<BeatMark> {
@@ -177,6 +196,7 @@ impl Song {
     pub fn empty() -> Song {
         Song {
             info: SongInfo::default(),
+            keys: KeyMap::default(),
             voices: Vec::new(),
             notes: Vec::new(),
             controls: Vec::new(),
@@ -204,6 +224,7 @@ impl Song {
         let duration_s = notes.iter().map(Note::end_s).fold(0.0, f64::max);
         Song {
             info: SongInfo::default(),
+            keys: KeyMap::default(),
             voices: vec![Voice {
                 track: 0,
                 channel: 0,

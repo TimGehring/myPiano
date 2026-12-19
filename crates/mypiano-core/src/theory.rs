@@ -2,8 +2,10 @@
 //!
 //! Eine einzige Namenstabelle für Tasten, Notenbalken und Akkorde (siehe
 //! [[0007-akkorderkennung]]): deutsch (H statt B, B = Bb), Kreuz bei C# und F#, sonst b.
+//! Mit bekannter Tonart gilt deren Schreibweise ([`key::Spelling`], [[0020-tonart-und-schreibweise]]).
 
 pub mod chords;
+pub mod key;
 
 /// Name pro Tonklasse (0 = C): die übliche Schreibweise ohne Tonart.
 pub const PITCH_CLASS_NAMES: [&str; 12] = [

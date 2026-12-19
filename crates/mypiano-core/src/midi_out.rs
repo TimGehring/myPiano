@@ -550,6 +550,7 @@ mod tests {
     fn song(voices: &[(usize, u8)], controls: Vec<ControlEvent>) -> Song {
         Song {
             info: SongInfo::default(),
+            keys: Default::default(),
             hands: None,
             voices: voices.iter().map(|&(t, c)| voice(t, c)).collect(),
             notes: voices

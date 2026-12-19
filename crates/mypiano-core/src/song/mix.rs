@@ -357,6 +357,7 @@ mod tests {
         };
         let song = Song {
             info: SongInfo::default(),
+            keys: Default::default(),
             hands: None,
             voices: voices(&[(0, None, 70.0, 2), (1, None, 36.0, 1)]),
             notes: vec![note(62, 0), note(79, 0), note(30, 1)],

@@ -188,10 +188,12 @@ impl Transport {
             }
             Command::Play | Command::PlayCounted(_) | Command::Pause(_) => {}
             Command::Seek(pos) => {
-                self.seq.seek(pos, out);
-                if !self.playing {
+                if self.playing {
+                    self.seq.seek(pos, out);
+                } else {
                     // Pausiert soll nichts klingen; der Zustand (Instrumente) ist aber gesetzt.
-                    self.seq.release_all(out);
+                    // Play schlägt später an, was an der Position gehalten wird.
+                    self.seq.seek_silent(pos, out);
                 }
                 self.holding = false;
                 self.waiter.seek(self.seq.position());

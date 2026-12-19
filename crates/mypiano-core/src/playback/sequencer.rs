@@ -605,16 +605,29 @@ impl Sequencer {
     /// dann neu angeschlagen, was an `pos` klingt (Start vor `pos`, Ende danach). Was genau
     /// bei `pos` beginnt, kommt mit dem nächsten `advance`.
     pub fn seek(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
-        self.seek_armed(pos.max(0.0), None, out);
+        self.seek_armed(pos.max(0.0), None, true, out);
+    }
+
+    /// Wie [`Self::seek`], aber ohne anzuschlagen: für einen Sprung im Stand. Instrumente und
+    /// Regler stehen danach wie an `pos`, es klingt nichts (anschlagen und gleich wieder
+    /// loslassen gäbe im Synth und am MIDI-Gerät einen kurzen Ton).
+    pub fn seek_silent(&mut self, pos: f64, out: &mut impl FnMut(MidiEvent)) {
+        self.seek_armed(pos.max(0.0), None, false, out);
     }
 
     /// Wie [`Self::seek`], aber an den Beginn des Vorzählers (darf negativ sein), scharf: bis
     /// zu seinem Ende stumm mit Klicks.
     pub fn seek_counted(&mut self, count_in: CountIn, out: &mut impl FnMut(MidiEvent)) {
-        self.seek_armed(count_in.start, Some(count_in), out);
+        self.seek_armed(count_in.start, Some(count_in), true, out);
     }
 
-    fn seek_armed(&mut self, pos: f64, count_in: Option<CountIn>, out: &mut impl FnMut(MidiEvent)) {
+    fn seek_armed(
+        &mut self,
+        pos: f64,
+        count_in: Option<CountIn>,
+        strike: bool,
+        out: &mut impl FnMut(MidiEvent),
+    ) {
         self.release_click(out);
         self.arm(count_in, pos);
         out(MidiEvent::Reset);
@@ -631,7 +644,9 @@ impl Sequencer {
             self.control(channel, kind, out);
         }
         self.send_channel_volumes(out);
-        self.strike_held(pos, out);
+        if strike {
+            self.strike_held(pos, out);
+        }
         self.cursor = self.events.partition_point(|e| e.time < pos);
         self.pos = pos;
         self.engaged = LoopSpan::engages_at(self.loop_span, pos).is_some();

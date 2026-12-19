@@ -254,3 +254,83 @@ fn chord_marks_do_not_rebuild_the_view_during_playback() {
         "view ran during playback"
     );
 }
+
+// ─────────── Teil 2: Tonart und Schreibweise ───────────
+
+/// test.mid hat keine Tonart: geschätzt C-Dur, mit „?“ und Tooltip; neutrale Schreibweise.
+#[test]
+fn an_estimated_key_shows_with_a_question_mark_and_a_tooltip() {
+    let mut rt = runtime();
+    assert_eq!(element(&rt, "song-key").text.as_deref(), Some(" · C-Dur?"));
+    let r = rect(&rt, "song-key");
+    rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    rt.frame(0.0);
+    rt.frame(style::HINT_DELAY_S + 0.05);
+    rt.frame(0.0);
+    assert!(
+        rt.find("hint-song-key").is_some(),
+        "Tooltip „Aus den Noten geschätzt“"
+    );
+
+    // Das Piano-Solo: B-Dur geschätzt, b-Schreibweise auf den Balken und in den Akkorden.
+    let rt = piano_runtime();
+    assert_eq!(element(&rt, "song-key").text.as_deref(), Some(" · B-Dur?"));
+    let names: std::collections::BTreeSet<&str> = rt.state.notes.iter().map(|n| n.name).collect();
+    assert!(
+        names.contains("Es") && names.contains("As") && names.contains("Des"),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.contains('#')), "{names:?}");
+    assert!(rt.state.chords.spans.iter().all(|s| !s.name.contains('#')));
+}
+
+/// Eine Datei mit Tonart (E-Dur): ohne „?“, ohne Tooltip, Kreuz-Schreibweise auf den Balken.
+#[test]
+fn a_key_from_the_file_spells_with_sharps() {
+    use midly::num::{u4, u7, u28};
+    use midly::{
+        Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind,
+    };
+    let ev = |delta: u32, kind| TrackEvent {
+        delta: u28::new(delta),
+        kind,
+    };
+    let note = |key: u8, vel: u8| TrackEventKind::Midi {
+        channel: u4::new(0),
+        message: MidiMessage::NoteOn {
+            key: u7::new(key),
+            vel: u7::new(vel),
+        },
+    };
+    let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(480.into())));
+    let mut track = vec![ev(
+        0,
+        TrackEventKind::Meta(MetaMessage::KeySignature(4, false)),
+    )];
+    for key in [64u8, 66, 68, 69, 71, 73, 75, 76] {
+        track.push(ev(0, note(key, 90)));
+        track.push(ev(480, note(key, 0)));
+    }
+    smf.tracks.push(track);
+    let dir = TempDir::new("key-file");
+    let path = dir.0.join("E-Dur.mid");
+    let mut bytes = Vec::new();
+    smf.write_std(&mut bytes).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+
+    let mut rt = runtime();
+    rt.update(|s, _| s.open_song(&path));
+    rt.frame(0.0);
+    assert_eq!(element(&rt, "song-key").text.as_deref(), Some(" · E-Dur"));
+    let names: Vec<&str> = rt.state.notes.iter().map(|n| n.name).collect();
+    assert_eq!(names, ["E", "F#", "G#", "A", "H", "C#", "D#", "E"]);
+    let r = rect(&rt, "song-key");
+    rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+    rt.frame(0.0);
+    rt.frame(style::HINT_DELAY_S + 0.05);
+    rt.frame(0.0);
+    assert!(
+        rt.find("hint-song-key").is_none(),
+        "aus der Datei: kein Tooltip"
+    );
+}

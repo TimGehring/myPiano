@@ -215,6 +215,7 @@ pub mod tests {
             .collect();
         Song {
             info: SongInfo::default(),
+            keys: Default::default(),
             hands: None,
             voices: vec![Voice::for_test(0, 0, notes.len())],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),

@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 19.12.2026, Schritt 1 bis 15 und 16 Teil 1 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl, externes MIDI-Gerät als Klangquelle, Architektur-Refactoring, Hände trennen, Erklären & Orientierung, Übe-Hilfen, Lautstärke pro Stimme & Akkord-Markierungen). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0013-externes-midi-geraet-als-klangquelle]], [[0014-soundfont-auswahl]], [[0015-ports-und-adapters]], [[0016-haende-trennen]], [[0017-tooltips-und-tastenkuerzel]], [[0018-vorzaehler-und-tempo-steigern]], [[0019-lautstaerke-und-akkord-markierungen]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 15 und 16 Teil 1 und 2 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl, externes MIDI-Gerät als Klangquelle, Architektur-Refactoring, Hände trennen, Erklären & Orientierung, Übe-Hilfen, Lautstärke pro Stimme & Akkord-Markierungen, Tonart & Schreibweise, App-Icon). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0013-externes-midi-geraet-als-klangquelle]], [[0014-soundfont-auswahl]], [[0015-ports-und-adapters]], [[0016-haende-trennen]], [[0017-tooltips-und-tastenkuerzel]], [[0018-vorzaehler-und-tempo-steigern]], [[0019-lautstaerke-und-akkord-markierungen]], [[0020-tonart-und-schreibweise]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -49,6 +49,7 @@ Das Tempo wirkt nur auf `song_dt` im Sequencer. rustysynth spielt die Noten in n
 - Reihenfolge bei gleicher Zeit: Controls → NoteOff → NoteOn (Instrument vor Note, Neuanschlag derselben Taste).
 - `seek(pos)`: `Reset` (alle Stimmen aus, Kanäle auf Grundzustand), alle Controls vor `pos` nachspielen, Noten mit `start < pos < end` **neu anschlagen**. NoteOff nur für Noten, die wirklich klingen.
 - Pause lässt klingende Noten los und übernimmt die Position der UI, Play schlägt die gehaltenen wieder an (intern ein Seek an die aktuelle Position, der auch Instrumente und Regler wiederherstellt).
+- Seek im Stand (`Sequencer::seek_silent`): Zustand wie an der Position, aber nichts anschlagen (vorher: an und sofort wieder los, ein kurzer Ton am MIDI-Gerät).
 - Gains pro Stimme skalieren die Velocity neuer Noten; Gain 0 lässt die klingenden Noten der Stimme sofort los.
 
 ## Stimmen & Spurwahl
@@ -177,8 +178,27 @@ Begründung und Alternativen: [[0019-lautstaerke-und-akkord-markierungen]].
 - **Kollision mit Noten:** Das Etikett liegt über den Balken, Fläche surface-2 mit 85 % Deckkraft: Der Name bleibt auf jeder Balkenfarbe lesbar (Test `chord_mark_labels_stay_readable_over_anything`, ≥ 4,5 : 1), die Noten darunter schimmern durch. Es verdeckt höchstens ~60 × 20 pt am tiefen Rand.
 - Schalter `State::show_chord_marks`, global in `Globals::chord_marks` (Standard an).
 
-### Menü „Aa“
+### Menü „Aa“ (Teil 1)
 - „Aa“ öffnet ein natives Popup-Menü (`ui::menus::view_menu`, Ids `note-names`, `chord-marks`, beide mit Haken; `pick_view_menu`). Hervorgehoben, solange eine der beiden an ist. Tooltip **Beschriftung** / Notennamen und Akkorde in der Roll ein- oder ausblenden.
+
+## Feinschliff Teil 2: Tonart, Neuanschlag beim Klangwechsel, App-Icon
+Begründung und Alternativen: [[0020-tonart-und-schreibweise]].
+
+### Tonart (`theory::key`, rein)
+- `Spelling { Neutral, Sharp, Flat }`: Neutral = bisherige Tabelle (C-Dur/a-Moll, unbekannt), Sharp = C#, D#, F#, G#, A#, Flat = Des, Es, Ges, As, B; H bleibt H. `pitch_class_name`, `note_name`.
+- `Key { fifths, minor }` wie im Key-Signature-Meta (−7…+7), `from_signature`, `from_tonic` (wenigste Vorzeichen), `tonic`, `spelling`, `name` in deutscher Tradition („Es-Dur“, „cis-Moll“, „Fis-Dur“, „b-Moll“, „Ces-Dur“; nur der Tonartname, Noten und Akkorde bleiben bei C#/F#).
+- `KeyMap { changes: Vec<(s, Key)>, source: File | Estimated | Unknown }`: `from_signatures` (sortiert, gleiche Zeit → letzte, gleiche Nachbarn eins), `estimated(weights)`, `at(t)` (vor dem ersten Wechsel der erste), `first`, `spelling_at`.
+- `estimate(weights)`: Krumhansl-Schmuckler (Krumhansl-Kessler-Profile, Pearson gegen 24 Tonarten), Gleichstand Dur vor Moll, dann tieferer Grundton; ohne Noten oder gleichverteilt `None`.
+- **Import:** `Song::keys` aus allen `KeySignature`-Metas aller Spuren (Tick → Sekunden über die Tempo-Map). Ohne Meta: `KeyMap::estimated(Song::pitch_class_weights())` (Klingdauer pro Tonklasse ohne Schlagzeug), eine Tonart für den ganzen Song.
+- **Namen:** `Song::note_name(note)` = Schreibweise an `start_s`; die Roll legt ihn beim Bau in `RollNote::name` ab. `Chord::name_in(spelling)`, `ChordTimeline::spelled(&KeyMap)` (Tonart am Beginn jeder Spanne); `Song::chords` liefert schon die richtige Schreibweise. Tasten tragen nur „C“, der Trennpunkt bleibt neutral.
+- **Infozeile:** hinter „15 Stimmen · 4/4 · 120 BPM“ ein eigenes Textelement `song-key` mit „ · Es-Dur“ (Tonart am Songanfang), geschätzt „ · Es-Dur?“ mit Tooltip „Aus den Noten geschätzt“ (`hinted`). `--chords` druckt „Tonart: B-Dur (geschätzt)“ bzw. die Wechsel.
+
+### Gehaltene Töne beim Klangquellen-Wechsel
+- `switch_to` übergibt Position und Play an die neue Uhr (`seek`, dann `play`). Die neue Engine schlägt dabei genau einmal an, was an der Position gehalten wird (wie am Loop-Anfang A); die alte lässt los und klingt 300 ms aus.
+- Vorher schlug schon der `seek` im Stand an und ließ sofort wieder los (`NoteOn, NoteOff, Reset, NoteOn` im selben Block), und die Gains kamen erst nach dem Anschlag, sodass eine stumme Stimme kurz aufklang. Jetzt: Seek im Stand still (`seek_silent`), Gains vor `switch_to` (Test `switching_the_sound_source_restrikes_held_notes_in_the_new_synth`, mit Fake-Synth, auch mit stummer Stimme).
+
+### App-Icon
+- `assets/icon/myPiano.svg` aus dem Entwurf `docs/design/icon-b.svg`: 1024 × 1024, Form 824 × 824 ab (100, 100) (macOS-Raster), Eckradius wie im Entwurf, Schatten = Rechteck in Schwarz 50 % mit `feGaussianBlur` (σ 10), 12 px nach unten (AppKit rendert den Filter). `scripts/make-icon.sh` erzeugt daraus `myPiano.icns`.
 
 ## Rendering
 ### Notenrolle
@@ -207,7 +227,7 @@ Spezifikation: [[ui-redesign]], Struktur: [[0009-ui-tokens-und-responsive]].
 Begründung und Alternativen: [[0007-akkorderkennung]].
 
 ### Namen (`theory`)
-- **Eine** Tabelle für Tasten, Notenbalken und Akkorde: `C, C#, D, Es, E, F, F#, G, As, A, B, H` (B = Bb). `theory::pitch_class_name(pc)`, `theory::note_label(midi)` (mit Oktave, `C4` = MIDI 60).
+- **Eine** Tabelle für Tasten, Notenbalken und Akkorde: `C, C#, D, Es, E, F, F#, G, As, A, B, H` (B = Bb). Mit bekannter Tonart gilt ihre Schreibweise (Kreuz/b), siehe *Feinschliff Teil 2*. `theory::pitch_class_name(pc)`, `theory::note_label(midi)` (mit Oktave, `C4` = MIDI 60).
 - Tasten: nur C mit Oktave (bei 88 Tasten ist nur dort Platz). Balken: Name ohne Oktave, wenn der Balken groß genug ist.
 
 ### Schlagraster (`song`)
@@ -386,7 +406,7 @@ Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: 
 - **Laden:** `start_audio_loading` bestimmt die `FontSource`: `Import { src, dir }` (Hinzufügen), sonst `--soundfont`, sonst `wanted_file`. Ist sie schon geladen, `Reuse`.
   - Im Hintergrund (`load_audio`) laden bzw. lesen + kopieren, dann `starter(song, font)`. Im Fenster ist das `cpal_output::start`, in Tests eine Fake-Uhr, nie ein Audiogerät.
   - Ergebnis `AudioReady { clock, font, missing, … }`. `LoadKind` sagt, wie mit Fehlern umgehen: `Start` → „Ohne Ton“; `Switch`/`Import` bei laufendem Ton → alte spielt weiter, Wahl zurück, Hinweis.
-- **Umschalten:** `install_clock` → `SwitchClock::switch_to` (gibt die alte Uhr zurück, angehalten) → `retire_clock` (Thread, 300 ms ausklingen, dann fällt der alte Stream).
+- **Umschalten:** `install_clock` gibt der neuen Uhr zuerst die Gains (≠ 100 %), dann `SwitchClock::switch_to` (gibt die alte Uhr zurück, angehalten) → `retire_clock` (Thread, 300 ms ausklingen, dann fällt der alte Stream). Die neue Uhr schlägt an der übernommenen Position an, was gerade gehalten wird (siehe *Feinschliff Teil 2*).
 - **Hinweis** `fonts.notice` (fehlende Instrumente, Fehler) verschwindet nach `FONT_NOTICE_S` = 6 s (in `poll`).
 - **UI:** Menü am Gerät (`ui::device_menu`, Ids `font:N`, `font-add`, `font-folder`, `font-song`, `font-cli`), Dialog `add_soundfont_dialog`, Drop-Ziel nimmt `DROP_EXTENSIONS` (MIDI + `sf2`).
 - **Anzeigename** einer SoundFont: `INAM` aus dem `INFO`-Block (`soundfonts::sf2_name`, liest höchstens 64 KB), sonst der Dateiname ohne Endung.
@@ -412,8 +432,8 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { voices, notes, controls, beats, duration_s, info }`, `SongInfo { meter, bpm }` (Taktart und Tempo am Songanfang, für die Infozeile), `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
-| `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `BeatMark`, `ChordTimeline` (`build` geglättet, `per_beat`) | – |
+| `song` | `Song { voices, notes, controls, beats, duration_s, info, keys }`, `SongInfo { meter, bpm }` (Taktart und Tempo am Songanfang, für die Infozeile), `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
+| `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::key`: `Spelling`, `Key`, `KeyMap`, `estimate` (Krumhansl-Schmuckler); `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `BeatMark`, `ChordTimeline` (`build` geglättet, `per_beat`) | – |
 | `bars` | `Bars` (Taktgrenzen aus `Song::beats` + Rasterende): `nearest`, `floor`, `ceil`, `next`, `prev`, `span_around` (Loop nach außen gerundet), `bar_at`, `back_target` (Ziel von ←) | `song`, `playback` |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyRange::spanning` (kleinster Bereich mit weißen Rändern), `KeyLayout` (Tastenbreite aus Fensterbreite; `fit_zoomed`: mindestens 18 pt pro weißer Taste, sonst Zoom auf die Noten) | – |
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain/set_loop`, `loop_span`, `is_looping`, alles `&self`), `LoopSpan` (`fold`, `engages_at`), `ClockAnchor` (mit aktivem Loop, `engage`), `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `count_in` (`CountIn`, `Click`, `CountInSettings`, `pause_target`; Vorzähler, `play_counted`, `loop_passes`), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo + lineare Position, `apply(Command)`, `render(frames)` mit Blockgrenze an B); alles rein und ohne Soundkarte testbar | – |
@@ -453,6 +473,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 ## Offene Punkte
 - Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Eigener Thread umgesetzt; Rendering-Messung siehe [[rune-notes]] (kein `memo` nötig).
 - ~~SoundFont: Auswahl und Lizenz~~ → [[0005-soundfont]]. Im App-Bundle weiter aus Application Support, nicht mitgeliefert ([[0010-app-bundle]]). Offen: beim ersten Start laden, falls die App einmal weitergegeben wird.
+- „Lädt Klänge…“ stand mit Rune `16f6bb7` bis ~1 s zu lange (verspäteter Wake beim Start); mit `4434ae9` nachgemessen 0–50 ms (einmal 116 ms) zwischen „Laden fertig“ und `poll`, also erledigt (siehe [[rune-notes]]).
 - Die SoundFont lädt im Hintergrund, der Song in `init` bzw. beim Öffnen synchron im UI-Thread (bisher schnell, Bohemian Rhapsody 51 KB). ~~Song wechseln per Command an den Audio-Thread~~ → neuer Stream mit gecachter SoundFont, siehe *Stimmen & Spurwahl*.
 - Gerätewechsel (Kopfhörer ab/an): cpal folgt beim Standardgerät selbst, die Latenz wird pro Callback neu gemeldet. Fällt der Stream ganz aus (Fehler-Callback), bleibt die Uhr stehen; dann auf `WallClock` umschalten und Hinweis zeigen (noch nicht umgesetzt).
 - ~~Tasten-Glow einfarbig~~ → Farbe der Stimme (`live_fill`).

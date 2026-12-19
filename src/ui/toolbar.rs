@@ -78,13 +78,24 @@ pub(super) fn file_group(s: &State, m: &Metrics) -> El {
     }
     let mut names = col().shrink().min_w(0.0).gap(1.0).child(title);
     if m.window_w >= st::HIDE_INFO_W && !s.start_screen {
-        names = names.child(
+        let mut info = row().min_w(0.0).child(
             text(song_info(s))
                 .key("song-info")
                 .font(st::SMALL)
                 .color(rgb(st::TEXT_3))
                 .truncate(),
         );
+        if let Some(key) = key_info(s) {
+            let mut label = text(key)
+                .key("song-key")
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3));
+            if s.song.keys.is_estimated() {
+                label = hinted(label, s, "song-key", key_hint());
+            }
+            info = info.child(label);
+        }
+        names = names.child(info);
     }
     // Der Ampel-Freiraum sitzt in einer inneren Zeile: Als Padding der wachsenden Gruppe
     // zählte er zu ihrer Grundgröße (flex-basis 0 + Padding), und die Mitte rückte um die Hälfte
@@ -112,6 +123,18 @@ pub(super) fn song_info(s: &State) -> String {
         Some(bpm) => format!("{voices} · {num}/{den} · {bpm:.0} BPM"),
         None => format!("{voices} · {num}/{den}"),
     }
+}
+
+/// „ · Es-Dur“ (Tonart am Songanfang), geschätzt mit Fragezeichen: „ · Es-Dur?“.
+pub(super) fn key_info(s: &State) -> Option<String> {
+    let key = s.song.keys.first()?;
+    let mark = if s.song.keys.is_estimated() { "?" } else { "" };
+    Some(format!(" · {}{mark}", key.name()))
+}
+
+/// Tooltip an einer geschätzten Tonart.
+pub(super) fn key_hint() -> Hint {
+    Hint::short("Aus den Noten geschätzt")
 }
 
 pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
