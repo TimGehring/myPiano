@@ -23,6 +23,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -230,6 +231,8 @@ impl<S: Synth> Engine<S> {
     /// Ein cpal-Callback: Befehle anwenden, `data` (interleaved) füllen, Anker veröffentlichen.
     /// `playback_s`: Stream-Zeit, zu der das erste Frame von `data` zu hören ist.
     pub fn process(&mut self, data: &mut [f32], playback_s: f64, latency_s: f64) {
+        self.synth.begin_buffer(playback_s, self.sample_rate);
+        self.live.begin_buffer(playback_s, self.sample_rate);
         self.take_plans();
         while let Ok((seq, command)) = self.links.commands.pop() {
             self.play_live(command);
@@ -305,6 +308,9 @@ impl Synth for RustySynth {
                 s.process_midi_message(channel.into(), command, d1, d2);
             }
             MidiEvent::Reset => s.reset(),
+            // Nur fürs externe Gerät: Der Sequencer hat schon alles losgelassen bzw. stellt
+            // die Instrumente selbst wieder her.
+            MidiEvent::Chase | MidiEvent::AllNotesOff => {}
         }
     }
 
@@ -358,15 +364,36 @@ impl ClockSide {
 /// [`Clock`] mit dem Audio-Thread als Quelle: Befehle gehen über `rtrb` an den
 /// [`Engine`], die Position kommt aus dem zuletzt veröffentlichten Anker.
 pub struct AudioClock {
-    /// Jetzt, in Sekunden auf der Uhr des Streams. Hält auch den Stream am Leben.
-    now: Box<dyn Fn() -> f64 + Send + Sync>,
+    /// Jetzt, in Sekunden auf der Uhr des Streams. Hält auch den Stream am Leben (geteilt mit
+    /// dem MIDI-Sende-Thread, der auf derselben Uhr sendet).
+    stream_now: StreamNow,
+    /// Latenz-Ausgleich (Sekunden, als Bits): Um so viel läuft die Anzeige hinter dem Stream
+    /// her. Mit einem externen Gerät klingt eine Note erst um dessen Latenz nach ihrem
+    /// Zeitstempel ([[0013-externes-midi-geraet-als-klangquelle]]).
+    delay: AtomicU64,
     side: Mutex<ClockSide>,
+    /// Fällt mit der Uhr: der MIDI-Sende-Thread (schickt dabei All Notes Off).
+    _keep: Option<Box<dyn Send + Sync>>,
 }
 
+/// Uhr des Streams (Sekunden).
+pub type StreamNow = Arc<dyn Fn() -> f64 + Send + Sync>;
+
 impl AudioClock {
-    pub fn new(links: ClockLinks, now: Box<dyn Fn() -> f64 + Send + Sync>) -> AudioClock {
+    pub fn new(links: ClockLinks, now: StreamNow) -> AudioClock {
+        AudioClock::keeping(links, now, None)
+    }
+
+    /// Wie [`AudioClock::new`], hält dazu `keep` am Leben (den MIDI-Sende-Thread).
+    pub fn keeping(
+        links: ClockLinks,
+        now: StreamNow,
+        keep: Option<Box<dyn Send + Sync>>,
+    ) -> AudioClock {
         AudioClock {
-            now,
+            stream_now: now,
+            delay: AtomicU64::new(0f64.to_bits()),
+            _keep: keep,
             side: Mutex::new(ClockSide {
                 commands: links.commands,
                 plans: links.plans,
@@ -378,6 +405,11 @@ impl AudioClock {
                 loop_span: None,
             }),
         }
+    }
+
+    /// „Jetzt“ der Anzeige: Stream-Zeit minus Latenz-Ausgleich.
+    fn now(&self) -> f64 {
+        (self.stream_now)() - f64::from_bits(self.delay.load(Ordering::Relaxed))
     }
 
     /// Die UI-Seite, gesperrt. Gibt dabei alte Warte-Pläne frei, die der Audio-Thread
@@ -396,7 +428,7 @@ impl AudioClock {
     /// (Zeit `now`, schon gefaltet) und liefert Befehl und vorhergesagten Anker; so springt
     /// nichts. Ob der Loop danach greift, entscheidet [`ClockAnchor::engage`].
     fn send(&self, make: impl FnOnce(&ClockAnchor, f64) -> (Command, ClockAnchor)) {
-        let now = (self.now)();
+        let now = self.now();
         let mut side = self.side();
         // Ohne Grenze: Die veröffentlichte gilt in den linearen Koordinaten des Audio-Threads,
         // nicht an der gefalteten Position, und die Vorhersage gilt nur bis zum nächsten Puffer.
@@ -431,7 +463,7 @@ impl AudioClock {
 
 impl Clock for AudioClock {
     fn position(&self) -> f64 {
-        let now = (self.now)();
+        let now = self.now();
         self.side().position(now)
     }
     fn is_playing(&self) -> bool {
@@ -492,6 +524,19 @@ impl Clock for AudioClock {
     }
     fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
         self.side().plan.clone()
+    }
+    /// Ein Sprung der Anzeige um die Änderung (bei laufender Wiedergabe ein paar ms), danach
+    /// gilt der neue Ausgleich überall gleich (Anzeige, Pause, Vorhersage).
+    fn set_display_delay(&self, delay_s: f64) {
+        let d = if delay_s.is_finite() {
+            delay_s.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.delay.store(d.to_bits(), Ordering::Relaxed);
+    }
+    fn display_delay(&self) -> f64 {
+        f64::from_bits(self.delay.load(Ordering::Relaxed))
     }
 }
 
@@ -562,6 +607,79 @@ pub fn load_soundfont(path: &Path) -> Result<LoadedFont, String> {
 /// Stream endet, wenn seine `AudioClock` fällt, und das passiert nie im Callback. Jeder Fehler
 /// kommt als lesbarer Text zurück, nie als Panic.
 pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
+    let stream = open_stream(|sample_rate| {
+        let settings = SynthesizerSettings::new(sample_rate as i32);
+        let synth =
+            Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
+        // Zweiter Synth für das Keyboard: dieselbe SoundFont (geteilt), Kanal 0 = Klavier.
+        let live =
+            Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
+        Ok((Sequencer::new(song), RustySynth(synth), RustySynth(live)))
+    })?;
+    let description = format!("{}, {}", stream.description, font.name);
+    let missing = crate::soundfonts::missing_instruments(&song.voices, &font.presets());
+    Ok(AudioOutput {
+        clock: Arc::new(AudioClock::new(stream.links, stream.now)),
+        description,
+        font,
+        missing,
+    })
+}
+
+/// Laufende Ausgabe an ein externes MIDI-Gerät.
+pub struct MidiOutput {
+    pub clock: Arc<AudioClock>,
+    pub description: String,
+}
+
+/// Wie [`start`], aber die Klangquelle ist der MIDI-Ausgang `port`: Der Audio-Stream läuft
+/// still weiter und bleibt die Uhr, die Ereignisse gehen mit Zeitstempel an den Sende-Thread
+/// ([`crate::midi_out`]). `open` öffnet den Ausgang (im Fenster midir, in Tests ein Fake).
+pub fn start_midi(
+    song: &Song,
+    port: &str,
+    open: impl FnOnce(&str) -> Result<Box<dyn crate::midi_out::Port>, String>,
+) -> Result<MidiOutput, String> {
+    use crate::midi_out::{self, OutSink};
+    let device_port = open(port)?;
+    let (device, used) = midi_out::device_song(song);
+    let live_channel = midi_out::live_channel(used);
+    let ((song_ring, live_ring), consumers) = midi_out::rings();
+    let stream = open_stream(move |_| {
+        Ok((
+            Sequencer::with_channel_volume(&device),
+            OutSink::song(song_ring, used),
+            OutSink::live(live_ring, live_channel),
+        ))
+    })?;
+    let sender = midi_out::spawn_sender(
+        device_port,
+        consumers,
+        stream.now.clone(),
+        used | (1 << live_channel),
+    )?;
+    Ok(MidiOutput {
+        clock: Arc::new(AudioClock::keeping(
+            stream.links,
+            stream.now,
+            Some(Box::new(sender)),
+        )),
+        description: format!("{} (still, Uhr), MIDI-Ausgang {port}", stream.description),
+    })
+}
+
+/// Ein laufender Stream: UI-Seite der Ringe, Uhr, Beschreibung des Geräts.
+struct OpenStream {
+    links: ClockLinks,
+    now: StreamNow,
+    description: String,
+}
+
+/// Öffnet das Standard-Ausgabegerät und startet den Stream. `make` bekommt die Sample-Rate und
+/// liefert Sequencer, Song-Synth und Live-Synth.
+fn open_stream<S: Synth + Send + 'static>(
+    make: impl FnOnce(u32) -> Result<(Sequencer, S, S), String>,
+) -> Result<OpenStream, String> {
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -578,19 +696,13 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
     let config: cpal::StreamConfig = supported.into();
     let sample_rate = config.sample_rate;
     let channels = usize::from(config.channels);
-
-    let settings = SynthesizerSettings::new(sample_rate as i32);
-    let synth =
-        Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
-    // Zweiter Synth für das Keyboard: dieselbe SoundFont (geteilt), Kanal 0 = Klavier.
-    let live =
-        Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
+    let (seq, synth, live) = make(sample_rate)?;
 
     let (engine_links, clock_links) = links();
     let mut engine = Engine::new(
-        Transport::new(Sequencer::new(song)),
-        RustySynth(synth),
-        RustySynth(live),
+        Transport::new(seq),
+        synth,
+        live,
         engine_links,
         sample_rate,
         channels,
@@ -614,21 +726,16 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         .description()
         .map(|d| d.name().to_owned())
         .unwrap_or_else(|_| "?".into());
-    let description = format!(
-        "{device_name}, {sample_rate} Hz, {channels} Kanäle, {}",
-        font.name
-    );
+    let description = format!("{device_name}, {sample_rate} Hz, {channels} Kanäle");
     let stream = Mutex::new(stream);
-    let now = Box::new(move || {
+    let now: StreamNow = Arc::new(move || {
         let stream = stream.lock().unwrap_or_else(|e| e.into_inner());
         stream_seconds(stream.now())
     });
-    let missing = crate::soundfonts::missing_instruments(&song.voices, &font.presets());
-    Ok(AudioOutput {
-        clock: Arc::new(AudioClock::new(clock_links, now)),
+    Ok(OpenStream {
+        links: clock_links,
+        now,
         description,
-        font,
-        missing,
     })
 }
 
@@ -636,7 +743,6 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
 mod tests {
     use super::*;
     use crate::song::{Note, SongInfo, Voice};
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[derive(Default)]
     struct FakeSynth {
@@ -702,7 +808,7 @@ mod tests {
         let source = nanos.clone();
         let clock = AudioClock::new(
             clock_links,
-            Box::new(move || source.load(Ordering::SeqCst) as f64 / 1e9),
+            Arc::new(move || source.load(Ordering::SeqCst) as f64 / 1e9),
         );
         (engine, clock, nanos)
     }
@@ -1097,6 +1203,161 @@ mod tests {
         let max_latency = latencies.iter().cloned().fold(0.0, f64::max);
         assert!(lag >= -0.002 && lag < max_latency + 0.05, "lag {lag}");
         assert!(frames.iter().all(|&f| f > 0));
+    }
+
+    // ─────────── Externes MIDI-Gerät ───────────
+
+    /// Ende zu Ende mit Fake-Ausgang: Der stille Stream bleibt die Uhr, die Note geht genau zu
+    /// der Stream-Zeit hinaus, an der die Anzeige sie erreicht, und mit Latenz-Ausgleich läuft
+    /// die Anzeige um ihn hinterher. Pause schickt All Notes Off, eigene Töne gehen sofort auf
+    /// ihren Kanal, das Beenden schickt All Notes Off auf alle Kanäle.
+    #[test]
+    fn an_external_device_gets_timestamped_events_and_the_display_waits_for_it() {
+        use crate::midi_out::{self, FakePort, OutSink};
+        let song = Song {
+            notes: vec![Note {
+                midi: 60,
+                start_s: 0.1,
+                duration_s: 0.1,
+                velocity: 100,
+                voice: 0,
+                channel: 0,
+            }],
+            ..song()
+        };
+        let (device, used) = midi_out::device_song(&song);
+        let live_channel = midi_out::live_channel(used);
+        let ((song_ring, live_ring), consumers) = midi_out::rings();
+        let (engine_links, clock_links) = links();
+        let mut engine = Engine::new(
+            Transport::new(Sequencer::with_channel_volume(&device)),
+            OutSink::song(song_ring, used),
+            OutSink::live(live_ring, live_channel),
+            engine_links,
+            SR,
+            2,
+        );
+        let nanos = Arc::new(AtomicU64::new(0));
+        let source = nanos.clone();
+        let now: StreamNow = Arc::new(move || source.load(Ordering::SeqCst) as f64 / 1e9);
+        let (port, log) = FakePort::new(now.clone());
+        let sender = midi_out::spawn_sender(
+            Box::new(port),
+            consumers,
+            now.clone(),
+            used | (1 << live_channel),
+        )
+        .unwrap();
+        let clock = AudioClock::keeping(clock_links, now, Some(Box::new(sender)));
+        let delay = 0.012;
+        clock.set_display_delay(delay);
+        assert_eq!(clock.display_delay(), delay);
+
+        let latency = 0.020;
+        let mut data = vec![9.0; 480 * 2]; // 10 ms
+        clock.play();
+        let mut t = 1.0;
+        let mut note_at = None;
+        for _ in 0..30 {
+            set_now(&nanos, t);
+            engine.process(&mut data, t + latency, latency);
+            assert!(data.iter().all(|&x| x == 0.0), "still");
+            // Der Sende-Thread holt ab, was fällig ist (er schaut mindestens jede ms).
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            let sent = log.lock().unwrap().clone();
+            if let Some((at, _)) = sent.iter().find(|(_, b)| b[0] == 0x90) {
+                note_at.get_or_insert(*at);
+            }
+            assert!(sent.iter().all(|(at, _)| *at <= t), "nichts zu früh");
+            t += 0.010;
+        }
+        // Note bei Song 0,1 s: Sample bei 1,0 + 0,02 + 0,1 = 1,12 s Stream-Zeit. Gesendet beim
+        // ersten Callback ab dann (die Fake-Uhr springt in 10-ms-Schritten).
+        let note_at = note_at.expect("Note gesendet");
+        assert!((1.12..1.13).contains(&note_at), "{note_at}");
+        // Die Anzeige erreicht 0,1 erst um den Ausgleich später: bei 1,12 + 0,012.
+        set_now(&nanos, 1.12 + delay);
+        assert!(
+            (clock.position() - 0.1).abs() < 1e-9,
+            "{}",
+            clock.position()
+        );
+
+        clock.note_input(64, 50, true);
+        clock.pause();
+        set_now(&nanos, t);
+        engine.process(&mut data, t + latency, latency);
+        set_now(&nanos, t + latency + 0.001);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(clock);
+        let sent: Vec<Vec<u8>> = log.lock().unwrap().iter().map(|e| e.1.clone()).collect();
+        let live = 0x90 | live_channel;
+        assert!(sent.contains(&vec![live, 64, 50]), "eigener Ton: {sent:?}");
+        let n = sent.len();
+        let off_live = vec![0xb0 | live_channel, 123, 0];
+        assert_eq!(
+            sent[n - 2..],
+            [vec![0xb0, 123, 0], off_live.clone()],
+            "Beenden: All Notes Off auf Song- und eigenem Kanal: {sent:?}"
+        );
+        assert!(
+            sent[..n - 2].contains(&vec![0xb0, 123, 0]),
+            "Pause: All Notes Off: {sent:?}"
+        );
+    }
+
+    /// Echtes MIDI-Gerät, **hörbar**: vier Klicks (Woodblock) über den stillen Stream an
+    /// `MYPIANO_MIDI_OUT`, nur mit Sicherheitsfilter (`MYPIANO_MIDI_SAFE=1`). Hört dabei am
+    /// gleichnamigen Eingang mit, ob das Gerät gesendete Noten zurückschickt (Echo).
+    /// `MYPIANO_MIDI_SAFE=1 MYPIANO_MIDI_OUT="MB PRO.DX" cargo test -- --ignored --nocapture real_midi`
+    #[test]
+    #[ignore = "braucht Audiogerät und MIDI-Gerät (MYPIANO_MIDI_OUT, MYPIANO_MIDI_SAFE=1)"]
+    fn real_midi_output_plays_clicks() {
+        assert_eq!(
+            std::env::var("MYPIANO_MIDI_SAFE").as_deref(),
+            Ok("1"),
+            "nur mit Sicherheitsfilter"
+        );
+        let port = std::env::var("MYPIANO_MIDI_OUT").expect("MYPIANO_MIDI_OUT setzen");
+        let echoes = Arc::new(AtomicU64::new(0));
+        let counter = echoes.clone();
+        let input = midir::MidiInput::new("myPiano Echo-Test").unwrap();
+        let listen = input
+            .ports()
+            .into_iter()
+            .find(|p| input.port_name(p).is_ok_and(|n| n == port))
+            .map(|p| {
+                input
+                    .connect(
+                        &p,
+                        "echo",
+                        move |_, bytes, _| {
+                            crate::input::parse(bytes, |m| {
+                                if m.velocity > 0 {
+                                    counter.fetch_add(1, Ordering::Relaxed);
+                                }
+                            })
+                        },
+                        (),
+                    )
+                    .unwrap()
+            });
+        let out = start_midi(&Song::click_track(4), &port, crate::midi_out::open_port)
+            .expect("MIDI starten");
+        eprintln!("Gerät: {}", out.description);
+        let clock = out.clock;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        clock.play();
+        std::thread::sleep(std::time::Duration::from_millis(3600));
+        clock.pause();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(clock);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(listen);
+        eprintln!(
+            "Echo am Eingang „{port}“: {} Note-On",
+            echoes.load(Ordering::Relaxed)
+        );
     }
 
     // ─────────── Warte-Modus und Keyboard ───────────

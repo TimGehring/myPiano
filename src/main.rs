@@ -1,4 +1,5 @@
-//! myPiano – Schritt 11a: SoundFont-Auswahl (`soundfonts`), davor MIDI-Keyboard und Warte-Modus.
+//! myPiano – Schritt 11b: externes MIDI-Gerät als Klangquelle (`midi_out`), davor SoundFont-Auswahl
+//! (`soundfonts`), MIDI-Keyboard und Warte-Modus.
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -22,7 +23,10 @@
 //!   ziehen fügt sie hinzu. Geladen wird im Hintergrund („Lädt Klänge…“), bis dahin und ohne
 //!   SoundFont läuft die App stumm mit der Wanduhr; ein Wechsel spielt bis zum Umschalten mit
 //!   der alten weiter
-//! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
+//! - Klangquelle MIDI-Ausgang: im selben Menü neben den SoundFonts (global oder pro Song), mit
+//!   Latenz-Ausgleich pro Gerät; der Audio-Stream läuft still weiter und bleibt die Uhr
+//! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer, Latenz und
+//!   Latenz-Ausgleich (Klangquelle aus der Bibliothek, auch ein MIDI-Ausgang)
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
 //!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody), `start` =
@@ -40,6 +44,7 @@ mod input;
 mod keys;
 mod library;
 mod menu;
+mod midi_out;
 mod playback;
 mod practice;
 mod song;
@@ -122,6 +127,8 @@ pub struct InputState {
     pub notice: Option<String>,
     /// Display-Clock-Thread, sobald er läuft: der Feed weckt ihn nach jedem Anschlag.
     display_thread: Arc<OnceLock<Thread>>,
+    /// Gewähltes Keyboard (gespeichert), auch wenn es gerade fehlt.
+    pub chosen: Option<String>,
 }
 
 impl InputState {
@@ -144,6 +151,7 @@ impl InputState {
             sound,
             notice: None,
             display_thread,
+            chosen: None,
         }
     }
 
@@ -170,7 +178,10 @@ type AudioResult = Result<AudioReady, String>;
 /// Laufender Ton für `install_audio`: Uhr, geladene SoundFont, fehlende Instrumente.
 pub struct AudioReady {
     clock: Arc<dyn Clock>,
-    font: audio::LoadedFont,
+    /// Die SoundFont, mit der es klingt (`None`: ein MIDI-Ausgang).
+    font: Option<audio::LoadedFont>,
+    /// Der MIDI-Ausgang, an den es geht (`None`: eine SoundFont).
+    output: Option<String>,
     missing: Vec<String>,
     description: String,
     /// Die echte Audio-Uhr (für `--sync-test`), in Tests keine.
@@ -185,12 +196,37 @@ fn start_audio_output(song: &song::Song, font: audio::LoadedFont) -> AudioResult
     let out = audio::start(song, font)?;
     Ok(AudioReady {
         clock: out.clock.clone(),
-        font: out.font,
+        font: Some(out.font),
+        output: None,
         missing: out.missing,
         description: out.description,
         sync: Some(out.clock),
     })
 }
+
+/// Startet den Ton für einen Song an einem MIDI-Ausgang (Portname). Im Fenster
+/// [`start_midi_output`], in Tests eine Fake-Uhr (nie ein echtes Gerät).
+type MidiStarter = fn(&song::Song, &str) -> AudioResult;
+
+fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
+    let out = audio::start_midi(song, port, midi_out::open_port)?;
+    Ok(AudioReady {
+        clock: out.clock.clone(),
+        font: None,
+        output: Some(port.to_owned()),
+        missing: Vec::new(),
+        description: out.description,
+        sync: Some(out.clock),
+    })
+}
+
+/// Hinweis, wenn der MIDI-Ausgang verschwindet (bleibt bis zum nächsten Play oder einer Wahl).
+fn output_lost_notice(port: &str) -> String {
+    format!("MIDI-Ausgang „{port}“ getrennt – Wiedergabe angehalten, zurück auf die SoundFont")
+}
+
+/// Stufen im Untermenü „Latenz-Ausgleich“ (ms), dazu ±1 ms.
+pub const LATENCY_STEPS_MS: [u32; 14] = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200];
 
 /// Wie lange der Hinweis zur Klangquelle stehen bleibt (Sekunden).
 const FONT_NOTICE_S: f64 = 6.0;
@@ -205,6 +241,8 @@ enum FontSource {
         src: PathBuf,
         dir: PathBuf,
     },
+    /// Externes Gerät: dieser MIDI-Ausgang (Portname).
+    Midi(String),
     /// Keine da: der Grund.
     Missing(String),
 }
@@ -243,6 +281,20 @@ pub struct FontState {
     notice_until: Option<f64>,
     /// „Ordner im Finder zeigen“ (in Tests ersetzt, nie ein echter Finder).
     reveal: fn(&Path) -> Result<(), String>,
+    // ─────────── MIDI-Ausgang als Klangquelle (Schritt 11b) ───────────
+    /// Globale Wahl eines MIDI-Ausgangs (Portname), gilt vor `global`.
+    pub global_out: Option<String>,
+    /// Eigene Wahl des Songs: MIDI-Ausgang (gilt vor `song`).
+    pub song_out: Option<String>,
+    /// Latenz-Ausgleich pro Ausgang (Portname, ms).
+    pub latency_ms: Vec<(String, f64)>,
+}
+
+/// Was spielen soll bzw. gerade spielt.
+#[derive(Debug, Clone, PartialEq)]
+enum Sound {
+    Font(PathBuf),
+    Midi(String),
 }
 
 impl FontState {
@@ -259,7 +311,72 @@ impl FontState {
             notice: None,
             notice_until: None,
             reveal: soundfonts::reveal,
+            global_out: None,
+            song_out: None,
+            latency_ms: Vec::new(),
         }
+    }
+
+    /// „Nur für diesen Song“ ist an.
+    pub fn own(&self) -> bool {
+        self.song.is_some() || self.song_out.is_some()
+    }
+
+    /// Der gewählte MIDI-Ausgang (des Songs bzw. global), wenn einer gewählt ist.
+    pub fn wanted_output(&self) -> Option<&str> {
+        if self.own() {
+            self.song_out.as_deref()
+        } else {
+            self.global_out.as_deref()
+        }
+    }
+
+    /// Einen MIDI-Ausgang wählen (für den Song, wenn er eine eigene Wahl hat, sonst global). Die
+    /// SoundFont bleibt als Rückfall gemerkt.
+    fn choose_output(&mut self, port: String) {
+        if self.own() {
+            if self.song.is_none() {
+                self.song = self.wanted_file().map(|f| f.name.clone());
+            }
+            self.song_out = Some(port);
+        } else {
+            self.global_out = Some(port);
+        }
+    }
+
+    /// Zurück auf die SoundFont (Gerät weg oder nicht zu öffnen).
+    fn drop_output(&mut self) {
+        if self.song_out.take().is_none() {
+            self.global_out = None;
+        }
+    }
+
+    /// Latenz-Ausgleich eines Ausgangs (ms), 0 ohne Eintrag.
+    pub fn latency(&self, port: &str) -> f64 {
+        self.latency_ms
+            .iter()
+            .find(|(n, _)| n == port)
+            .map_or(0.0, |(_, ms)| *ms)
+    }
+
+    fn set_latency(&mut self, port: &str, ms: f64) {
+        let ms = ms.clamp(0.0, library::MAX_LATENCY_MS).round();
+        match self.latency_ms.iter_mut().find(|(n, _)| n == port) {
+            Some(e) => e.1 = ms,
+            None => self.latency_ms.push((port.to_owned(), ms)),
+        }
+    }
+
+    /// Was spielen soll: ein gewählter Ausgang, sonst `--soundfont`, sonst die gewählte (bzw.
+    /// erste) SoundFont.
+    fn wanted_sound(&self) -> Option<Sound> {
+        if let Some(port) = self.wanted_output() {
+            return Some(Sound::Midi(port.to_owned()));
+        }
+        self.cli
+            .clone()
+            .or_else(|| self.wanted_file().map(|f| f.path.clone()))
+            .map(Sound::Font)
     }
 
     /// Gewählter Name: die des Songs, sonst die globale.
@@ -285,13 +402,16 @@ impl FontState {
         self.notice_until = None;
     }
 
-    /// Wahl setzen: für den Song, wenn er eine eigene hat, sonst global.
+    /// SoundFont wählen: für den Song, wenn er eine eigene Wahl hat, sonst global. Ein
+    /// gewählter MIDI-Ausgang gilt dann nicht mehr.
     fn choose(&mut self, name: String) {
         self.cli = None;
-        if self.song.is_some() {
+        if self.own() {
             self.song = Some(name);
+            self.song_out = None;
         } else {
             self.global = Some(name);
+            self.global_out = None;
         }
     }
 }
@@ -326,6 +446,13 @@ pub struct State {
     pub fonts: FontState,
     /// Startet den Ton (in Tests ersetzt).
     starter: AudioStarter,
+    /// Startet den Ton an einem MIDI-Ausgang (in Tests ersetzt).
+    midi_starter: MidiStarter,
+    /// Der MIDI-Ausgang, der gerade spielt (`None`: SoundFont oder still).
+    pub output: Option<String>,
+    /// Hinweis zum MIDI-Ausgang (getrennt, nicht zu öffnen). Verschwindet mit Play oder einer
+    /// neuen Wahl.
+    pub output_notice: Option<String>,
     /// Spielt gerade eine Audio-Uhr (sonst Wand- oder virtuelle Uhr, still)?
     audio_live: bool,
     /// Läuft gerade: SoundFont laden und Stream starten (`rune::task::spawn_reply`).
@@ -397,6 +524,10 @@ struct Persisted {
     play_own: bool,
     font_global: Option<String>,
     font_song: Option<String>,
+    out_global: Option<String>,
+    out_song: Option<String>,
+    latency_ms: Vec<(String, f64)>,
+    keyboard: Option<String>,
 }
 
 impl Persisted {
@@ -412,6 +543,10 @@ impl Persisted {
             && self.play_own == s.input.play_own
             && self.font_global == s.fonts.global
             && self.font_song == s.fonts.song
+            && self.out_global == s.fonts.global_out
+            && self.out_song == s.fonts.song_out
+            && self.latency_ms == s.fonts.latency_ms
+            && self.keyboard == s.input.chosen
             && (s.clock.is_playing() || self.position_s == s.clock.position())
     }
 
@@ -426,6 +561,10 @@ impl Persisted {
         self.play_own = s.input.play_own;
         self.font_global.clone_from(&s.fonts.global);
         self.font_song.clone_from(&s.fonts.song);
+        self.out_global.clone_from(&s.fonts.global_out);
+        self.out_song.clone_from(&s.fonts.song_out);
+        self.latency_ms.clone_from(&s.fonts.latency_ms);
+        self.keyboard.clone_from(&s.input.chosen);
         if !s.clock.is_playing() {
             self.position_s = s.clock.position();
         }
@@ -587,6 +726,9 @@ impl State {
             font: None,
             fonts: FontState::new(),
             starter: start_audio_output,
+            midi_starter: start_midi_output,
+            output: None,
+            output_notice: None,
             audio_live: false,
             audio_load: None,
             wake: None,
@@ -664,6 +806,10 @@ impl State {
         self.sidebar_choice.set(library.globals.sidebar);
         self.set_play_own(library.globals.play_own_notes);
         self.fonts.global = library.globals.soundfont.clone();
+        self.fonts.global_out = library.globals.midi_out.clone();
+        self.fonts.latency_ms = library.globals.midi_latency_ms.clone();
+        self.input.chosen = library.globals.keyboard.clone();
+        self.input.slot.choose(library.globals.keyboard.clone());
         if let Some(store) = &store
             && self.fonts.dir.is_none()
         {
@@ -688,6 +834,7 @@ impl State {
             loop_on: self.loop_on,
             position_s,
             soundfont: self.fonts.song.clone(),
+            midi_out: self.fonts.song_out.clone(),
         }
     }
 
@@ -702,6 +849,9 @@ impl State {
             sidebar: self.sidebar_choice.get(),
             play_own_notes: self.input.play_own,
             soundfont: self.fonts.global.clone(),
+            midi_out: self.fonts.global_out.clone(),
+            midi_latency_ms: self.fonts.latency_ms.clone(),
+            keyboard: self.input.chosen.clone(),
         };
     }
 
@@ -812,6 +962,7 @@ impl State {
     /// mit Vorschlag), Tempo, Loop und Position, soweit sie in den Song passen.
     fn apply_settings(&mut self, saved: &SongSettings) {
         self.fonts.song = saved.soundfont.clone();
+        self.fonts.song_out = saved.midi_out.clone();
         self.mix = library::restore_mix(&self.song.voices, &saved.voices);
         self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
@@ -986,6 +1137,7 @@ impl State {
             return;
         }
         self.input.notice = None;
+        self.output_notice = None;
         if !self.clock.is_playing() && self.clock.position() >= self.timeline.duration_s {
             self.clock.seek(0.0); // am Ende: von vorn
         }
@@ -1141,7 +1293,15 @@ impl State {
             return false;
         };
         let was_waiting = self.wait_active();
+        self.input.chosen.clone_from(&status.chosen);
+        let lost = self
+            .output
+            .clone()
+            .filter(|port| !status.outputs.contains(port));
         self.input.status = status;
+        if let Some(port) = lost {
+            self.output_lost(&port);
+        }
         if self.input.device().is_some() {
             self.input.notice = None;
         } else if was_waiting {
@@ -1160,6 +1320,8 @@ impl State {
         let status = DeviceStatus {
             names: vec!["Digital Piano".into(), "USB MIDI".into()],
             connected: Some("Digital Piano".into()),
+            chosen: Some("Digital Piano".into()),
+            outputs: vec!["USB MIDI".into()],
         };
         self.input.slot.publish(status.clone());
         self.input.status = status;
@@ -1195,7 +1357,54 @@ impl State {
     /// dann übernimmt die neue an derselben Stelle.
     pub fn choose_font(&mut self, name: &str) {
         self.fonts.choose(name.to_owned());
+        self.output_notice = None;
         self.reload_font_if_needed();
+    }
+
+    /// MIDI-Ausgang aus dem Menü als Klangquelle. Wie bei einer SoundFont spielt die alte
+    /// Quelle, bis der neue Stream läuft.
+    pub fn choose_output(&mut self, port: &str) {
+        self.fonts.choose_output(port.to_owned());
+        self.output_notice = None;
+        self.reload_font_if_needed();
+    }
+
+    /// Latenz-Ausgleich des gewählten Ausgangs (ms). Wirkt sofort auf die Anzeige.
+    pub fn set_latency(&mut self, ms: f64) {
+        let Some(port) = self.fonts.wanted_output().map(str::to_owned) else {
+            return;
+        };
+        self.fonts.set_latency(&port, ms);
+        if self.output.as_deref() == Some(port.as_str()) {
+            self.clock
+                .set_display_delay(self.fonts.latency(&port) / 1000.0);
+            self.clock_changed();
+        }
+    }
+
+    /// Der spielende MIDI-Ausgang ist weg: anhalten, auf die SoundFont zurück, Hinweis.
+    fn output_lost(&mut self, port: &str) {
+        eprintln!("MIDI-Ausgang {port}: getrennt, zurück auf die SoundFont");
+        if self.clock.is_playing() {
+            self.clock.pause();
+        }
+        self.output_notice = Some(output_lost_notice(port));
+        if self.fonts.wanted_output() == Some(port) {
+            self.fonts.drop_output();
+        }
+        self.reload_font_if_needed();
+        self.clock_changed();
+    }
+
+    /// Beenden: Ein externes Gerät bekommt sofort All Notes Off (der Sende-Thread endet mit
+    /// der Uhr), bevor der Prozess geht.
+    pub fn silence_output(&mut self) {
+        if self.output.take().is_some()
+            && let Driver::Threaded { switch, .. } = &self.driver
+        {
+            drop(switch.switch_to(Arc::new(WallClock::new())));
+            self.audio_live = false;
+        }
     }
 
     /// „Nur für diesen Song“: an = die gerade gewählte gilt für diesen Song; aus = wieder die
@@ -1204,20 +1413,25 @@ impl State {
         if self.start_screen {
             return;
         }
-        if self.fonts.song.take().is_none() {
+        if self.fonts.own() {
+            self.fonts.song = None;
+            self.fonts.song_out = None;
+        } else {
+            let out = self.fonts.wanted_output().map(str::to_owned);
             self.fonts.song = self.fonts.wanted_file().map(|f| f.name.clone());
+            self.fonts.song_out = out;
         }
         self.reload_font_if_needed();
     }
 
-    /// Lädt neu, wenn die gewünschte SoundFont nicht die geladene ist.
+    /// Lädt neu, wenn die gewünschte Klangquelle (SoundFont oder MIDI-Ausgang) nicht die
+    /// spielende ist.
     fn reload_font_if_needed(&mut self) {
-        let wanted = self
-            .fonts
-            .cli
-            .clone()
-            .or_else(|| self.fonts.wanted_file().map(|f| f.path.clone()));
-        let loaded = self.font.as_ref().map(|f| f.path.clone());
+        let wanted = self.fonts.wanted_sound();
+        let loaded = match &self.output {
+            Some(port) => Some(Sound::Midi(port.clone())),
+            None => self.font.as_ref().map(|f| Sound::Font(f.path.clone())),
+        };
         if wanted.is_some() && wanted != loaded {
             self.fonts.load_kind = if self.audio_live {
                 LoadKind::Switch
@@ -1329,6 +1543,7 @@ impl State {
         self.scrub.set(None);
         self.clock.set_loop(None);
         self.fonts.song = None;
+        self.fonts.song_out = None;
         if let Some(saved) = saved {
             self.apply_settings(saved);
         }
@@ -1364,12 +1579,13 @@ impl State {
         }
         self.fonts.loading = match &source {
             FontSource::Reuse(_) | FontSource::Missing(_) => None,
+            FontSource::Midi(port) => Some(port.clone()),
             FontSource::Path(p) | FontSource::Import { src: p, .. } => {
                 p.file_name().map(|n| n.to_string_lossy().into_owned())
             }
         };
-        let starter = self.starter;
-        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starter)) {
+        let starters = (self.starter, self.midi_starter);
+        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starters)) {
             Ok(reply) => self.audio_load = Some(reply),
             Err(e) => self.install_audio(Err(format!("Laden nicht gestartet: {e}"))),
         }
@@ -1384,6 +1600,9 @@ impl State {
                 Some(dir) => FontSource::Import { src, dir },
                 None => FontSource::Missing("kein SoundFont-Ordner".into()),
             };
+        }
+        if let Some(port) = self.fonts.wanted_output() {
+            return FontSource::Midi(port.to_owned());
         }
         let path = self
             .fonts
@@ -1416,30 +1635,67 @@ impl State {
     fn install_audio(&mut self, result: AudioResult) {
         let kind = self.fonts.load_kind;
         self.fonts.load_kind = LoadKind::Start;
-        self.fonts.loading = None;
+        let loading = self.fonts.loading.take();
         match result {
+            Ok(output) if output.output.is_some() => {
+                let port = output.output.clone().unwrap_or_default();
+                eprintln!("Audio: {}", output.description);
+                if self.sync_test
+                    && let Some(clock) = &output.sync
+                {
+                    spawn_sync_report(clock);
+                }
+                self.fonts.set_notice(None);
+                self.input.slot.exclude(Some(port.clone()));
+                let delay = self.fonts.latency(&port) / 1000.0;
+                self.output = Some(port);
+                self.install_clock(Ok(output.clock));
+                self.clock.set_display_delay(delay);
+                self.clock_changed();
+            }
+            // MIDI-Ausgang nicht zu öffnen: zurück auf die SoundFont (spielt sie noch, bleibt
+            // sie, sonst wird sie geladen).
+            Err(reason)
+                if loading.is_some()
+                    && loading.as_deref() == self.fonts.wanted_output()
+                    && kind != LoadKind::Import =>
+            {
+                eprintln!("MIDI-Ausgang: {reason}");
+                self.fonts.drop_output();
+                self.output_notice =
+                    Some(format!("{reason} – Klangquelle zurück auf die SoundFont"));
+                if !self.audio_live || self.output.is_some() {
+                    self.fonts.load_kind = LoadKind::Start;
+                    self.reload_font_if_needed();
+                }
+            }
             Ok(output) => {
+                let Some(font) = output.font else {
+                    return;
+                };
                 eprintln!("Audio: {}", output.description);
                 if !output.missing.is_empty() {
                     eprintln!(
                         "SoundFont {}: es fehlen {} (Ersatz: das Preset mit der kleinsten Nummer, \
                          in GM-SoundFonts Programm 0)",
-                        output.font.name,
+                        font.name,
                         output.missing.join(", ")
                     );
                 }
                 if self.sync_test
                     && let Some(clock) = &output.sync
                 {
-                    spawn_sync_report(clock.clone());
+                    spawn_sync_report(clock);
                 }
                 if kind == LoadKind::Import {
                     self.fonts.refresh();
-                    self.fonts.choose(output.font.name.clone());
+                    self.fonts.choose(font.name.clone());
                 }
                 self.fonts
                     .set_notice(soundfonts::missing_notice(&output.missing));
-                self.font = Some(output.font);
+                self.font = Some(font);
+                self.output = None;
+                self.input.slot.exclude(None);
                 self.install_clock(Ok(output.clock));
             }
             // Wechsel oder Hinzufügen gescheitert, während die alte SoundFont spielt: Sie
@@ -1521,8 +1777,13 @@ fn first_midi(files: &[PathBuf]) -> Option<&Path> {
 
 /// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), Stream
 /// starten. Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
-fn load_audio(song: &song::Song, source: FontSource, starter: AudioStarter) -> AudioResult {
+fn load_audio(
+    song: &song::Song,
+    source: FontSource,
+    (starter, midi_starter): (AudioStarter, MidiStarter),
+) -> AudioResult {
     let font = match source {
+        FontSource::Midi(port) => return midi_starter(song, &port),
         FontSource::Reuse(font) => font,
         FontSource::Path(path) => audio::load_soundfont(&path)?,
         FontSource::Import { src, dir } => {
@@ -1555,12 +1816,18 @@ fn retire_clock(old: Arc<dyn Clock>) {
 
 /// `--sync-test`: druckt jede Sekunde Puffergröße und Latenz, damit sie sich neben dem Hören
 /// (Klick vs. Aufleuchten der Taste) ablesen lassen.
-fn spawn_sync_report(clock: Arc<audio::AudioClock>) {
+fn spawn_sync_report(clock: &Arc<audio::AudioClock>) {
+    // Schwach: Die Uhr (und mit ihr Stream und MIDI-Sende-Thread) soll beim Quellenwechsel
+    // fallen können, der Bericht endet dann.
+    let weak = Arc::downgrade(clock);
     let spawned = std::thread::Builder::new()
         .name("sync-report".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                let Some(clock) = weak.upgrade() else {
+                    return;
+                };
                 let p = clock.stats();
                 if p.callbacks == 0 {
                     eprintln!("Sync-Test: Stream liefert noch keine Callbacks");
@@ -1568,9 +1835,10 @@ fn spawn_sync_report(clock: Arc<audio::AudioClock>) {
                 }
                 eprintln!(
                     "Sync-Test: Puffer {} Frames, Latenz (playback − callback) {:.1} ms, \
-                     Position {:.3} s, {} Callbacks",
+                     Latenz-Ausgleich {:.0} ms, Position {:.3} s, {} Callbacks",
                     p.buffer_frames,
                     p.latency_s * 1000.0,
+                    clock.display_delay() * 1000.0,
                     clock.position(),
                     p.callbacks,
                 );
@@ -1601,12 +1869,16 @@ fn load_song(path: &str) -> song::Song {
 /// (Snapshots, Traces): nie Audio und nie die echte Bibliothek, ohne `--song` `test.mid`.
 fn initial_state(menu: Option<AppHandle<State>>) -> State {
     let headless = rune::is_headless();
-    if has_flag("--sync-test") {
+    let sync_test = has_flag("--sync-test");
+    let mut s = if sync_test {
         let mut s = State::new(song::Song::click_track(600), "Sync-Test".into(), headless);
         s.sync_test = true;
-        return s;
-    }
-    let mut s = State::start_screen_state(headless);
+        s
+    } else {
+        State::start_screen_state(headless)
+    };
+    // Auch im Sync-Test die Bibliothek: Klangquelle (auch ein MIDI-Ausgang) und Latenz-Ausgleich
+    // kommen von dort, und der eingestellte Ausgleich wird gemerkt.
     if !headless {
         s.menu = menu;
         let store = Store::default_location();
@@ -1617,6 +1889,9 @@ fn initial_state(menu: Option<AppHandle<State>>) -> State {
             (l.library, l.notice, l.writable)
         });
         s.attach_library(library, store.filter(|_| writable), notice);
+    }
+    if sync_test {
+        return s;
     }
     let song = arg_value("--song").or_else(|| headless.then(|| DEFAULT_SONG.to_string()));
     if let Some(path) = song {
@@ -1685,6 +1960,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 /// `App::on_quit` (⌘Q, Dock, letztes Fenster zu, Abmelden): Einstellungen sofort schreiben.
 fn on_quit(s: &mut State, _: &mut Tx) {
     s.save_now();
+    s.silence_output();
 }
 
 /// Fensterweite Tastenbelegung. Läuft als `on_key_capture` VOR dem fokussierten Element:
@@ -2318,6 +2594,8 @@ mod tests {
         gains: std::sync::Mutex<Vec<(usize, f32)>>,
         /// Töne vom Keyboard: (Taste, Velocity, über die App spielen).
         notes: std::sync::Mutex<Vec<(u8, u8, bool)>>,
+        /// Latenz-Ausgleich (Sekunden).
+        delay: std::sync::Mutex<f64>,
     }
 
     impl Clock for GainClock {
@@ -2364,6 +2642,12 @@ mod tests {
             self.notes.lock().unwrap().push((key, velocity, sound));
             self.inner.note_input(key, velocity, sound)
         }
+        fn set_display_delay(&self, delay_s: f64) {
+            *self.delay.lock().unwrap() = delay_s;
+        }
+        fn display_delay(&self) -> f64 {
+            *self.delay.lock().unwrap()
+        }
     }
 
     fn gain_clock() -> Arc<GainClock> {
@@ -2371,6 +2655,7 @@ mod tests {
             inner: VirtualClock::new(),
             gains: Default::default(),
             notes: Default::default(),
+            delay: Default::default(),
         })
     }
 
@@ -3128,6 +3413,8 @@ mod tests {
         rt.state.input.slot.publish(DeviceStatus {
             names: names.iter().map(|n| n.to_string()).collect(),
             connected: names.first().map(|n| n.to_string()),
+            chosen: names.first().map(|n| n.to_string()),
+            outputs: Vec::new(),
         });
         rt.frame(0.0);
         keyboard
@@ -3500,9 +3787,47 @@ mod tests {
             clock,
             missing: soundfonts::missing_instruments(&song.voices, &font.presets()),
             description: format!("Test, {}", font.name),
-            font,
+            font: Some(font),
+            output: None,
             sync: None,
         })
+    }
+
+    /// Fake-MIDI-Ausgänge, die sich öffnen lassen (sonst „nicht gefunden“), und die Uhren der
+    /// geöffneten.
+    static FAKE_PORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static FAKE_MIDI: std::sync::Mutex<Vec<(String, Arc<GainClock>)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Wie `start_midi_output`, aber ohne Gerät: eine mitschreibende Uhr.
+    fn fake_midi_start(_: &song::Song, port: &str) -> AudioResult {
+        if !FAKE_PORTS.lock().unwrap().iter().any(|p| p == port) {
+            return Err(format!("MIDI-Ausgang „{port}“ nicht gefunden"));
+        }
+        let clock = gain_clock();
+        FAKE_MIDI
+            .lock()
+            .unwrap()
+            .push((port.to_owned(), clock.clone()));
+        Ok(AudioReady {
+            clock,
+            font: None,
+            output: Some(port.to_owned()),
+            missing: Vec::new(),
+            description: format!("Test, MIDI {port}"),
+            sync: None,
+        })
+    }
+
+    fn fake_midi_clock(port: &str) -> Arc<GainClock> {
+        FAKE_MIDI
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(n, _)| n == port)
+            .map(|(_, c)| c.clone())
+            .unwrap_or_else(|| panic!("keine MIDI-Uhr für {port}"))
     }
 
     fn fake_clock(name: &str) -> Arc<VirtualClock> {
@@ -3531,6 +3856,7 @@ mod tests {
         let mut s = State::start_screen_state(false);
         s.wake = Some(Arc::new(|| {}));
         s.starter = fake_start;
+        s.midi_starter = fake_midi_start;
         let loaded = dir.store().load();
         s.attach_library(loaded.library, Some(dir.store()), loaded.notice);
         let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
@@ -3787,6 +4113,326 @@ mod tests {
     }
 
     static REVEALED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    // ─────────── Externes MIDI-Gerät als Klangquelle (Schritt 11b) ───────────
+
+    /// Wie der Watcher: Eingänge (das erste verbunden, wenn `keyboard`) und Ausgänge.
+    fn publish_devices(rt: &mut Runtime<State>, inputs: &[&str], keyboard: bool, outputs: &[&str]) {
+        let names: Vec<String> = inputs.iter().map(|n| n.to_string()).collect();
+        rt.state.input.slot.publish(DeviceStatus {
+            connected: keyboard.then(|| names[0].clone()),
+            chosen: keyboard.then(|| names[0].clone()),
+            names,
+            outputs: outputs.iter().map(|n| n.to_string()).collect(),
+        });
+        rt.frame(0.0);
+    }
+
+    fn fake_port(name: &str) {
+        let mut ports = FAKE_PORTS.lock().unwrap();
+        if !ports.iter().any(|p| p == name) {
+            ports.push(name.to_owned());
+        }
+    }
+
+    /// Zwei Abschnitte: Eingabe (Keyboard) und Klangquelle. Ein Modul, das keine Noten schickt,
+    /// ist nicht angehakt; seine MIDI-Ausgänge stehen unter den Klangquellen.
+    #[test]
+    fn the_menu_has_an_input_and_a_sound_section_with_midi_outputs() {
+        let dir = TempDir::new("midi-menu");
+        font_dir(&dir, &[("menu-gm.sf2", PIANO_GM)]);
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        publish_devices(
+            &mut rt,
+            &["MB PRO.DX"],
+            false,
+            &["MB PRO.DX", "MB PRO.DX (1)"],
+        );
+        let menu = ui::device_menu(&rt.state);
+        let ids: Vec<String> = menu
+            .entries()
+            .iter()
+            .map(|e| match e {
+                rune::PopupEntry::Item(i) => i.id().to_owned(),
+                rune::PopupEntry::Separator => "—".into(),
+                _ => "submenu".into(),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "input-header",
+                "device:0",
+                "—",
+                "play-own",
+                "—",
+                "font-header",
+                "font:0",
+                "out:0",
+                "out:1",
+                "font-add",
+                "font-folder",
+                "font-song"
+            ]
+        );
+        assert_eq!(
+            menu.find("input-header").unwrap().title(),
+            "Eingabe (Keyboard)"
+        );
+        assert!(
+            !menu.find("device:0").unwrap().is_checked(),
+            "sendet nie Noten"
+        );
+        assert_eq!(
+            menu.find("out:0").unwrap().title(),
+            "MB PRO.DX (MIDI-Ausgang)"
+        );
+        assert!(menu.find("font:0").unwrap().is_checked());
+        assert!(!menu.find("out:0").unwrap().is_checked());
+        assert_eq!(rt.state.input.device(), None);
+    }
+
+    /// Ausgang wählen: Die SoundFont spielt weiter, bis der Ausgang offen ist, dann übernimmt
+    /// er an derselben Stelle, mit dem gespeicherten Latenz-Ausgleich. Das Menü zeigt den Haken
+    /// und das Untermenü; der Ausgleich wirkt sofort und wird pro Gerät gespeichert.
+    #[test]
+    fn choosing_a_midi_output_switches_and_sets_the_latency_compensation() {
+        let dir = TempDir::new("midi-choose");
+        font_dir(&dir, &[("choose-gm.sf2", PIANO_GM)]);
+        fake_port("Modul A");
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        publish_devices(&mut rt, &[], false, &["Modul A"]);
+        let font_clock = fake_clock("choose-gm.sf2");
+        rt.state.seek(2.0);
+        rt.state.toggle_play();
+        rt.update(|s, tx| ui::pick_device_menu(s, "out:0", tx));
+        assert_eq!(rt.state.fonts.loading.as_deref(), Some("Modul A"));
+        assert!(
+            font_clock.is_playing(),
+            "SoundFont spielt bis zum Umschalten"
+        );
+        wait_loaded(&mut rt);
+        let midi = fake_midi_clock("Modul A");
+        assert_eq!(rt.state.output.as_deref(), Some("Modul A"));
+        assert!(midi.is_playing());
+        assert!(!font_clock.is_playing());
+        assert!((midi.position() - 2.0).abs() < 1e-6);
+        assert_eq!(midi.display_delay(), 0.0);
+        assert_eq!(
+            rt.state.input.slot.take_exclude_for_test(),
+            Some(Some("Modul A".into()))
+        );
+
+        let menu = ui::device_menu(&rt.state);
+        assert!(menu.find("out:0").unwrap().is_checked());
+        assert!(!menu.find("font:0").unwrap().is_checked());
+        let sub = menu
+            .entries()
+            .iter()
+            .find_map(|e| match e {
+                rune::PopupEntry::Submenu { title, menu, .. } => {
+                    Some((title.clone(), menu.clone()))
+                }
+                _ => None,
+            })
+            .expect("Untermenü Latenz-Ausgleich");
+        assert_eq!(sub.0, "Latenz-Ausgleich: 0 ms");
+        assert!(sub.1.find("latency:0").unwrap().is_checked());
+        pick(&mut rt, "latency:15");
+        assert!((midi.display_delay() - 0.015).abs() < 1e-12);
+        pick(&mut rt, "latency-plus");
+        pick(&mut rt, "latency-plus");
+        assert!((midi.display_delay() - 0.017).abs() < 1e-12);
+        let menu = ui::device_menu(&rt.state);
+        let sub = menu
+            .entries()
+            .iter()
+            .find_map(|e| match e {
+                rune::PopupEntry::Submenu { title, menu, .. } => {
+                    Some((title.clone(), menu.clone()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sub.0, "Latenz-Ausgleich: 17 ms");
+        assert!(sub.1.find("latency-current").unwrap().is_checked());
+
+        rt.state.save_now();
+        let saved = saved_text(&dir);
+        assert!(saved.contains("\"midi_out\": \"Modul A\""), "{saved}");
+        assert!(saved.contains("\"Modul A\": 17"), "{saved}");
+        assert!(
+            saved.contains("\"soundfont\": \"choose-gm.sf2\"")
+                || saved.contains("\"soundfont\": null"),
+            "{saved}"
+        );
+
+        // Neustart: Ausgang und Ausgleich kommen zurück.
+        rt.state.save_now();
+        drop(rt);
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output.as_deref(), Some("Modul A"));
+        assert!((fake_midi_clock("Modul A").display_delay() - 0.017).abs() < 1e-12);
+
+        // Zurück auf die SoundFont: Ausgang nicht mehr gewählt.
+        pick(&mut rt, "font:0");
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output, None);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("choose-gm.sf2"));
+        assert_eq!(rt.state.fonts.wanted_output(), None);
+    }
+
+    /// Gerät weg: anhalten, zurück auf die zuletzt gewählte SoundFont, Hinweis (bis Play).
+    #[test]
+    fn losing_the_midi_output_pauses_and_falls_back_to_the_soundfont() {
+        let dir = TempDir::new("midi-lost");
+        font_dir(&dir, &[("lost-a.sf2", PIANO_GM), ("lost-b.sf2", PIANO_GM)]);
+        fake_port("Modul B");
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        pick(&mut rt, "font:1");
+        wait_loaded(&mut rt);
+        publish_devices(&mut rt, &[], false, &["Modul B"]);
+        pick(&mut rt, "out:0");
+        wait_loaded(&mut rt);
+        let midi = fake_midi_clock("Modul B");
+        rt.state.toggle_play();
+        assert!(midi.is_playing());
+        publish_devices(&mut rt, &[], false, &[]);
+        assert!(!midi.is_playing(), "angehalten");
+        assert_eq!(
+            rt.state.output_notice.as_deref(),
+            Some(output_lost_notice("Modul B").as_str())
+        );
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output, None);
+        assert_eq!(
+            loaded_font(&rt).as_deref(),
+            Some("lost-b.sf2"),
+            "die zuletzt gewählte"
+        );
+        assert!(!rt.state.clock.is_playing());
+        rt.frame(0.0);
+        assert!(rt.find("output-notice").is_some());
+        rt.update(|s, _| s.toggle_play());
+        rt.frame(0.0);
+        assert!(rt.find("output-notice").is_none());
+    }
+
+    /// Lässt sich der gespeicherte Ausgang beim Start nicht öffnen, klingt die SoundFont,
+    /// mit Hinweis.
+    #[test]
+    fn a_missing_output_at_start_plays_the_soundfont_with_a_notice() {
+        let dir = TempDir::new("midi-missing");
+        font_dir(&dir, &[("missing-gm.sf2", PIANO_GM)]);
+        std::fs::write(
+            dir.0.join("library.json"),
+            r#"{"schema": 1, "globals": {"midi_out": "Nicht da"}}"#,
+        )
+        .unwrap();
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        assert_eq!(rt.state.fonts.wanted_output(), Some("Nicht da"));
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        wait_loaded(&mut rt);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("missing-gm.sf2"));
+        assert_eq!(rt.state.output, None);
+        assert!(
+            rt.state
+                .output_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Nicht da")),
+            "{:?}",
+            rt.state.output_notice
+        );
+        assert!(rt.state.audio_notice.is_none(), "es klingt");
+    }
+
+    /// „Nur für diesen Song“ mit Ausgang: Der Song merkt den Ausgang, ein anderer Song spielt
+    /// die globale SoundFont.
+    #[test]
+    fn a_midi_output_can_be_chosen_for_one_song() {
+        let dir = TempDir::new("midi-song");
+        font_dir(&dir, &[("song-gm.sf2", PIANO_GM)]);
+        fake_port("Modul C");
+        let a = copy_song(&dir, DEFAULT_SONG, "a.mid");
+        let b = copy_song(&dir, FORMAT0_SONG, "b.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &a);
+        wait_loaded(&mut rt);
+        publish_devices(&mut rt, &[], false, &["Modul C"]);
+        pick(&mut rt, "font-song");
+        pick(&mut rt, "out:0");
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output.as_deref(), Some("Modul C"));
+        assert_eq!(rt.state.fonts.global_out, None);
+        open(&mut rt, &b);
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output, None);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("song-gm.sf2"));
+        open(&mut rt, &a);
+        wait_loaded(&mut rt);
+        assert_eq!(rt.state.output.as_deref(), Some("Modul C"));
+        assert!(
+            ui::device_menu(&rt.state)
+                .find("font-song")
+                .unwrap()
+                .is_checked()
+        );
+    }
+
+    /// Eigene Töne gehen an die gewählte Klangquelle, also auch an den Ausgang.
+    #[test]
+    fn own_notes_go_to_the_midi_output() {
+        let dir = TempDir::new("midi-own");
+        font_dir(&dir, &[("own-gm.sf2", PIANO_GM)]);
+        fake_port("Modul D");
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        publish_devices(&mut rt, &["Digital Piano"], true, &["Modul D"]);
+        pick(&mut rt, "out:0");
+        wait_loaded(&mut rt);
+        rt.update(|s, _| s.set_play_own(true));
+        let mut keys = input::FakeKeyboard::plug(&rt.state.input.feed);
+        keys.down(64);
+        // Wie der Display-Clock-Thread (läuft im Test nicht): Töne abholen, an die Uhr.
+        let st = &mut rt.state;
+        if let Some(side) = st.input.side.as_mut() {
+            side.drain(st.clock.as_ref(), &st.timeline, &st.live);
+        }
+        let midi = fake_midi_clock("Modul D");
+        assert!(midi.notes.lock().unwrap().contains(&(64, 100, true)));
+    }
+
+    /// Das Keyboard, das Noten geschickt hat (oder gewählt wurde), wird gespeichert und beim
+    /// Start dem Watcher als Wahl gegeben.
+    #[test]
+    fn the_chosen_keyboard_is_remembered() {
+        let dir = TempDir::new("keyboard-chosen");
+        let mut rt = runtime_with(&dir);
+        publish_devices(&mut rt, &["Digital Piano", "MB PRO.DX"], true, &[]);
+        rt.state.save_now();
+        assert!(saved_text(&dir).contains("\"keyboard\": \"Digital Piano\""));
+        let rt = restart(rt, &dir);
+        assert_eq!(rt.state.input.chosen.as_deref(), Some("Digital Piano"));
+        assert_eq!(
+            rt.state.input.slot.take_choice_for_test(),
+            Some(Some("Digital Piano".into()))
+        );
+    }
 
     fn record_reveal(dir: &Path) -> Result<(), String> {
         REVEALED.lock().unwrap().push(dir.to_path_buf());

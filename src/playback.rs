@@ -51,6 +51,12 @@ pub trait Clock: Send + Sync {
     /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). `sound`: über die App spielen
     /// (nur mit Ton wirksam). Zählt für den Warte-Modus.
     fn note_input(&self, key: u8, velocity: u8, sound: bool);
+    /// Latenz-Ausgleich für ein externes Gerät: Die Anzeige läuft um so viele Sekunden hinter
+    /// der Uhr her. Nur die Audio-Uhr kennt ihn.
+    fn set_display_delay(&self, _delay_s: f64) {}
+    fn display_delay(&self) -> f64 {
+        0.0
+    }
 
     fn toggle(&self) {
         if self.is_playing() {
@@ -512,6 +518,12 @@ impl Clock for SwitchClock {
     fn note_input(&self, key: u8, velocity: u8, sound: bool) {
         self.current().note_input(key, velocity, sound)
     }
+    fn set_display_delay(&self, delay_s: f64) {
+        self.current().set_display_delay(delay_s)
+    }
+    fn display_delay(&self) -> f64 {
+        self.current().display_delay()
+    }
 }
 
 // ───────────────────────────── Sequencer ─────────────────────────────
@@ -535,6 +547,13 @@ pub enum MidiEvent {
     /// Alle Stimmen sofort aus, alle Kanäle auf Grundzustand (Instrument 0, Regler Standard).
     /// Kommt bei jedem Seek, danach stellt der Sequencer den Zustand an der neuen Position her.
     Reset,
+    /// Loop-Umbruch: Instrumente (Bank Select + Program Change) aller benutzten Kanäle neu
+    /// senden. Nur für ein externes Gerät (`midi_out`), der interne Synth ignoriert es.
+    Chase,
+    /// Pause oder Haltepunkt: All Notes Off auf allen benutzten Kanälen. Die Noten hat der
+    /// Sequencer schon einzeln losgelassen; das ist die Sicherung für ein externes Gerät
+    /// (`midi_out`), der interne Synth ignoriert es.
+    AllNotesOff,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -603,6 +622,11 @@ fn control_default(slot: usize) -> Option<ControlKind> {
     }
 }
 
+/// CC7-Wert × Gain, gerundet (0–127).
+fn scaled_volume(value: u8, gain: f32) -> u8 {
+    (f32::from(value.min(127)) * gain.clamp(0.0, 1.0)).round() as u8
+}
+
 /// Spielt einen Song als MIDI-Events ab, in Song-Sekunden (das Tempo kennt er nicht).
 ///
 /// Echtzeitsicher: Alles wird in [`Sequencer::new`] vorab angelegt, `advance`, `seek` und
@@ -635,7 +659,25 @@ pub struct Sequencer {
     /// geändert.
     slot_before: Vec<Option<ControlKind>>,
     slot_touched: Vec<bool>,
+    /// Externes Gerät: Lautstärke pro Kanal über CC7 statt über die Velocity (siehe
+    /// [`Sequencer::with_channel_volume`]).
+    volume: Option<ChannelVolume>,
 }
+
+/// Lautstärke einer Stimme als CC7 ihres Kanals (externes Gerät, [[0013-externes-midi-geraet-als-klangquelle]]).
+/// Die Velocity bleibt, wie sie im Song steht; gesendet wird `CC7 des Songs × Gain`.
+#[derive(Debug, Clone)]
+struct ChannelVolume {
+    /// Kanal jeder Stimme (Index = Stimme).
+    voice_channel: Vec<u8>,
+    /// Letzter CC7 des Songs pro Kanal (Grundwert 100 wie nach `Reset`).
+    song_cc7: [u8; 16],
+    /// Kanäle, die seit dem letzten Seek einen CC7 bekommen haben (Bit = Kanal).
+    sent: u16,
+}
+
+/// CC7 nach `Reset` (General MIDI).
+const DEFAULT_VOLUME: u8 = 100;
 
 impl Sequencer {
     pub fn new(song: &Song) -> Sequencer {
@@ -702,6 +744,93 @@ impl Sequencer {
             restore: Vec::with_capacity(CONTROL_SLOTS),
             slot_before: vec![None; CONTROL_SLOTS],
             slot_touched: vec![false; CONTROL_SLOTS],
+            volume: None,
+        }
+    }
+
+    /// Für ein externes Gerät: Gains pro Stimme wirken über CC7 ihres Kanals (`round(CC7 des
+    /// Songs × Gain)`), nicht über die Velocity. Stumm (Gain 0) heißt: Noten der Stimme werden
+    /// nicht gesendet. `song` sollte schon auf eigene Kanäle pro Stimme verteilt sein
+    /// (`midi_out::device_song`); teilen sich Stimmen einen Kanal, gilt der größte Gain.
+    pub fn with_channel_volume(song: &Song) -> Sequencer {
+        let mut seq = Sequencer::new(song);
+        let mut voice_channel = vec![0u8; seq.gains.len()];
+        for n in &song.notes {
+            if let Some(c) = voice_channel.get_mut(n.voice) {
+                *c = n.channel & 0x0f;
+            }
+        }
+        seq.volume = Some(ChannelVolume {
+            voice_channel,
+            song_cc7: [DEFAULT_VOLUME; 16],
+            sent: 0,
+        });
+        seq
+    }
+
+    /// Gain eines Kanals im CC7-Modus: der größte seiner Stimmen (1, wenn keine darauf liegt).
+    fn channel_gain(&self, channel: u8) -> f32 {
+        let Some(v) = &self.volume else {
+            return 1.0;
+        };
+        v.voice_channel
+            .iter()
+            .zip(&self.gains)
+            .filter(|(c, _)| **c == channel)
+            .map(|(_, g)| *g)
+            .reduce(f32::max)
+            .unwrap_or(1.0)
+    }
+
+    /// Ein Regler an den Synth. Im CC7-Modus wird die Lautstärke mit dem Gain des Kanals
+    /// skaliert (und der Wert des Songs gemerkt).
+    fn control(&mut self, channel: u8, kind: ControlKind, out: &mut impl FnMut(MidiEvent)) {
+        let kind = match (kind, self.volume.is_some()) {
+            (
+                ControlKind::Controller {
+                    controller: 7,
+                    value,
+                },
+                true,
+            ) => {
+                if let Some(v) = self.volume.as_mut() {
+                    v.song_cc7[usize::from(channel & 0x0f)] = value;
+                    v.sent |= 1 << (channel & 0x0f);
+                }
+                ControlKind::Controller {
+                    controller: 7,
+                    value: scaled_volume(value, self.channel_gain(channel)),
+                }
+            }
+            _ => kind,
+        };
+        out(MidiEvent::Control { channel, kind });
+    }
+
+    /// CC7-Modus: Kanäle, deren Gain nicht 1 ist, bekommen ihre skalierte Lautstärke (nach
+    /// `Reset` steht das Gerät auf dem ungeskalierten Grundwert).
+    fn send_channel_volumes(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        let Some(v) = &self.volume else {
+            return;
+        };
+        let mut channels: Vec<u8> = Vec::new();
+        for &c in &v.voice_channel {
+            if !channels.contains(&c) {
+                channels.push(c);
+            }
+        }
+        let (song_cc7, sent) = (v.song_cc7, v.sent);
+        for c in channels {
+            let gain = self.channel_gain(c);
+            if gain < 1.0 && sent & (1 << c) == 0 {
+                out(MidiEvent::Control {
+                    channel: c,
+                    kind: ControlKind::Controller {
+                        controller: 7,
+                        value: scaled_volume(song_cc7[usize::from(c)], gain),
+                    },
+                });
+            }
         }
     }
 
@@ -805,8 +934,12 @@ impl Sequencer {
     /// auf A beginnt, kommt regulär über den Cursor.
     fn wrap(&mut self, l: LoopSpan, out: &mut impl FnMut(MidiEvent)) {
         self.release_all(out);
-        for &(channel, kind) in &self.restore {
-            out(MidiEvent::Control { channel, kind });
+        // Erst die Instrumente der Stelle B (= bei A, außer sie ändern sich in [A, B)), dann
+        // die Wiederherstellung der in [A, B) geänderten.
+        out(MidiEvent::Chase);
+        for i in 0..self.restore.len() {
+            let (channel, kind) = self.restore[i];
+            self.control(channel, kind, out);
         }
         self.strike_held(l.start, out);
         self.cursor = self.events.partition_point(|e| e.time < l.start);
@@ -882,12 +1015,18 @@ impl Sequencer {
         let pos = pos.max(0.0);
         out(MidiEvent::Reset);
         self.sounding.fill(false);
-        for &(time, channel, kind) in &self.controls {
+        if let Some(v) = self.volume.as_mut() {
+            v.song_cc7 = [DEFAULT_VOLUME; 16];
+            v.sent = 0;
+        }
+        for i in 0..self.controls.len() {
+            let (time, channel, kind) = self.controls[i];
             if time >= pos {
                 break;
             }
-            out(MidiEvent::Control { channel, kind });
+            self.control(channel, kind, out);
         }
+        self.send_channel_volumes(out);
         self.strike_held(pos, out);
         self.cursor = self.events.partition_point(|e| e.time < pos);
         self.pos = pos;
@@ -933,6 +1072,18 @@ impl Sequencer {
                 }
             }
         }
+        if let Some(v) = &self.volume
+            && let Some(&channel) = v.voice_channel.get(voice)
+        {
+            let value = scaled_volume(v.song_cc7[usize::from(channel)], self.channel_gain(channel));
+            out(MidiEvent::Control {
+                channel,
+                kind: ControlKind::Controller {
+                    controller: 7,
+                    value,
+                },
+            });
+        }
     }
 
     #[cfg(test)]
@@ -944,7 +1095,7 @@ impl Sequencer {
         match kind {
             EventKind::Control(i) => {
                 let (_, channel, kind) = self.controls[i];
-                out(MidiEvent::Control { channel, kind });
+                self.control(channel, kind, out);
             }
             EventKind::On(i) => self.note_on(i, out),
             EventKind::Off(i) => self.note_off(i, out),
@@ -957,7 +1108,9 @@ impl Sequencer {
         if gain <= 0.0 {
             return;
         }
-        let velocity = ((f32::from(n.velocity) * gain).round() as u8).clamp(1, 127);
+        // Im CC7-Modus regelt der Kanal die Lautstärke, die Velocity bleibt die des Songs.
+        let scale = if self.volume.is_some() { 1.0 } else { gain };
+        let velocity = ((f32::from(n.velocity) * scale).round() as u8).clamp(1, 127);
         self.sounding[i] = true;
         out(MidiEvent::NoteOn {
             channel: n.channel,
@@ -1015,6 +1168,10 @@ pub enum Command {
 
 /// Ein Klangerzeuger: nimmt MIDI-Events und rendert Stereo-Samples.
 pub trait Synth {
+    /// Ein neuer Audio-Puffer beginnt; sein erstes Sample ist zur Stream-Zeit `at_s` zu hören.
+    /// Für ein externes Gerät (Zeitstempel der Ereignisse, `midi_out::OutSink`), der interne
+    /// Synth braucht es nicht.
+    fn begin_buffer(&mut self, _at_s: f64, _sample_rate: f64) {}
     fn midi(&mut self, event: MidiEvent);
     /// Füllt `left` und `right` (gleich lang) mit den nächsten Samples.
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
@@ -1133,6 +1290,7 @@ impl Transport {
             }
             Command::Pause(pos) if self.playing => {
                 self.seq.release_all(out);
+                out(MidiEvent::AllNotesOff);
                 self.seq.set_position(pos);
                 self.playing = false;
                 self.holding = false;
@@ -1228,6 +1386,7 @@ impl Transport {
             if room <= 0.0 {
                 if !self.holding {
                     self.seq.release_all(out);
+                    out(MidiEvent::AllNotesOff);
                     self.holding = true;
                 }
                 // Die Anzeige extrapoliert vom Anker auch rückwärts (die Latenz ist länger als
@@ -1426,9 +1585,16 @@ mod tests {
         }
     }
 
+    /// Was ein interner Synth sieht: `Chase` und `AllNotesOff` sind nur fürs externe Gerät
+    /// (eigene Tests unten).
+    fn internal(e: &MidiEvent) -> bool {
+        !matches!(e, MidiEvent::Chase | MidiEvent::AllNotesOff)
+    }
+
     fn advance(seq: &mut Sequencer, dt: f64) -> Vec<MidiEvent> {
         let mut v = Vec::new();
         seq.advance(dt, &mut |e| v.push(e));
+        v.retain(internal);
         v
     }
     fn seek(seq: &mut Sequencer, pos: f64) -> Vec<MidiEvent> {
@@ -1594,11 +1760,17 @@ mod tests {
     struct FakeSynth {
         rendered: usize,
         log: Vec<(usize, MidiEvent)>,
+        /// `Chase` und `AllNotesOff` (nur fürs externe Gerät).
+        external: Vec<(usize, MidiEvent)>,
     }
 
     impl Synth for FakeSynth {
         fn midi(&mut self, event: MidiEvent) {
-            self.log.push((self.rendered, event));
+            if internal(&event) {
+                self.log.push((self.rendered, event));
+            } else {
+                self.external.push((self.rendered, event));
+            }
         }
         fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
             assert_eq!(left.len(), right.len());
@@ -1828,6 +2000,117 @@ mod tests {
                 (1.6, 0, ControlKind::Program(5)),
             ],
         ))
+    }
+
+    // ─────────── Externes Gerät: Chase, All Notes Off, CC7 ───────────
+
+    fn cc7(channel: u8, value: u8) -> MidiEvent {
+        cc(channel, 7, value)
+    }
+
+    /// Pause und Haltepunkt schicken nach dem Loslassen All Notes Off, der Loop-Umbruch vor der
+    /// Regler-Wiederherstellung ein `Chase` (Instrumente neu senden).
+    #[test]
+    fn pause_hold_and_wrap_signal_the_external_device() {
+        let mut t = Transport::new(demo());
+        let mut synth = FakeSynth::default();
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.5);
+        assert!(synth.external.is_empty());
+        t.apply(Command::Pause(0.5), &mut synth);
+        assert_eq!(
+            synth.external.last().map(|e| e.1),
+            Some(MidiEvent::AllNotesOff)
+        );
+
+        let mut seq = loop_song();
+        let _ = set_loop(&mut seq, span(1.0, 2.0));
+        let mut all = Vec::new();
+        seq.advance(1.5, &mut |e| all.push(e));
+        seq.advance(1.0, &mut |e| all.push(e));
+        let chase = all
+            .iter()
+            .position(|e| *e == MidiEvent::Chase)
+            .expect("Chase");
+        let restore = all
+            .iter()
+            .rposition(|e| *e == program(0, 0))
+            .expect("Program bei A wiederhergestellt");
+        assert!(chase < restore, "{all:?}");
+        let last_off = all
+            .iter()
+            .rposition(|e| matches!(e, MidiEvent::NoteOff { .. }));
+        assert!(
+            last_off.is_some_and(|i| i < chase),
+            "erst loslassen: {all:?}"
+        );
+
+        let mut t = Transport::new(Sequencer::new(&song(&[(60, 0.1, 0.5, 0, 0)], &[])));
+        let mut synth = FakeSynth::default();
+        t.set_wait_plan(plan(&[(0.1, 60)]));
+        t.apply(Command::Play, &mut synth);
+        render_seconds(&mut t, &mut synth, 0.3);
+        assert!(t.is_holding());
+        assert_eq!(
+            synth
+                .external
+                .iter()
+                .filter(|e| e.1 == MidiEvent::AllNotesOff)
+                .count(),
+            1
+        );
+    }
+
+    /// CC7-Modus: Velocity bleibt, stumm = keine Noten, Lautstärke = CC7 des Songs × Gain, auch
+    /// nach Seek (Reset) und beim Umschalten.
+    #[test]
+    fn channel_volume_mode_scales_cc7_instead_of_velocity() {
+        let s = song(
+            &[
+                (60, 0.0, 2.0, 0, 0),
+                (64, 0.0, 2.0, 1, 1),
+                (67, 1.0, 0.5, 0, 0),
+            ],
+            &[(
+                0.0,
+                0,
+                ControlKind::Controller {
+                    controller: 7,
+                    value: 80,
+                },
+            )],
+        );
+        let mut seq = Sequencer::with_channel_volume(&s);
+        let mut v = Vec::new();
+        seq.set_voice_gain(0, 0.5, &mut |e| v.push(e));
+        assert_eq!(v, [cc7(0, 50)], "Grundwert 100 × 0,5");
+        let first = advance(&mut seq, 0.5);
+        assert_eq!(first, [cc7(0, 40), on(0, 60, 100), on(1, 64, 100)]);
+        // Stumm: klingende Note los, neue nicht, CC7 0.
+        let mut v = Vec::new();
+        seq.set_voice_gain(1, 0.0, &mut |e| v.push(e));
+        assert_eq!(v, [off(1, 64), cc7(1, 0)]);
+        // Seek nach Reset: CC7 des Songs skaliert, Kanal 1 bekommt seinen Wert (0) neu.
+        let after = seek(&mut seq, 1.2);
+        assert_eq!(
+            after,
+            [
+                MidiEvent::Reset,
+                cc7(0, 40),
+                cc7(1, 0),
+                on(0, 60, 100),
+                on(0, 67, 100)
+            ]
+        );
+        let mut v = Vec::new();
+        seq.set_voice_gain(1, 1.0, &mut |e| v.push(e));
+        assert_eq!(v, [cc7(1, 100)], "wieder an: Grundwert");
+        // Intern (ohne CC7-Modus) unverändert: Velocity skaliert, CC7 unberührt.
+        let mut seq = Sequencer::new(&s);
+        let mut v = Vec::new();
+        seq.set_voice_gain(0, 0.5, &mut |e| v.push(e));
+        assert!(v.is_empty());
+        assert_eq!(advance(&mut seq, 0.5)[..2], [cc7(0, 80), on(0, 60, 50)]);
     }
 
     #[test]

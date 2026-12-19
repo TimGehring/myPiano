@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 19.12.2026, Schritt 1 bis 11a umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0014-soundfont-auswahl]]; Entwurf [[0013-externes-midi-geraet-als-klangquelle]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 11b umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl, externes MIDI-Gerät als Klangquelle). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0013-externes-midi-geraet-als-klangquelle]], [[0014-soundfont-auswahl]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -192,16 +192,18 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 {
   "schema": 1,
   "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false }, "play_own_notes": false,
-               "soundfont": "GeneralUser-GS.sf2" },
+               "soundfont": "GeneralUser-GS.sf2", "midi_out": "MB PRO.DX",
+               "midi_latency_ms": { "MB PRO.DX": 12 }, "keyboard": "Digital Piano" },
   "songs": [
     { "key": "<sha256 hex>", "path": "/…/x.mid", "title": "x", "duration_s": 246.1,
       "last_opened": 1797600000, "recent": true,
       "speed_pct": 75, "loop": { "start": 96.0, "end": 104.0, "on": true }, "position_s": 101.2,
-      "soundfont": "Flügel.sf2",
+      "soundfont": "Flügel.sf2", "midi_out": "MB PRO.DX",
       "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true } ] }
   ]
 }
 ```
+- `midi_out` (global bzw. pro Song) = Klangquelle MIDI-Ausgang (Portname), gilt vor `soundfont`, die dann der Rückfall ist. `midi_latency_ms`: Latenz-Ausgleich pro Ausgang (0–500 ms). `keyboard`: gewähltes MIDI-Keyboard (Eingang).
 - `globals.sidebar` fehlt = keine Wahl (Automatik). `loop` fehlt = kein Loop. `globals.soundfont` `null`/fehlt = die erste im Ordner; `songs[].soundfont` nur bei „Nur für diesen Song“ (Dateiname, ohne Pfad).
 - Lesen ist feldweise tolerant: falscher Typ oder fehlendes Feld → Standard. Nur ungültiges JSON, ein fehlendes oder zu neues `schema` gelten als kaputt bzw. zu neu.
 
@@ -239,7 +241,7 @@ Display-Clock-Thread (Fenster) bzw. poll (headless) ◀────────�
                                                                         │ Command::NoteInput (Command-Ring)
 Audio-Thread: Engine ── live-Synth (wenn sound) ── Transport::note_input → Waiter ◀┘
 ```
-- **`input` (IO + rein):** `parse(bytes) -> NoteMsg { key, velocity }` (Note On mit Velocity 0 = Off, Note Off, alle Kanäle; mehrere Nachrichten und Running Status in einem Paket, SysEx und Realtime übersprungen). `Devices` (rein): Portliste, gewähltes und verbundenes Gerät, `step(ports) -> Action` (verbinden, trennen, nichts). `spawn_watcher` (Thread „midi-watcher“, alle 500 ms oder sofort nach einer Wahl; den CoreMIDI-Scanner legt der Main-Thread an): Ports abfragen, `Devices::step` anwenden, `MidiInput::connect` mit neuem Ring (`InputFeed::open`), Ergebnis als `DeviceStatus { names, connected }` in den geteilten `StatusSlot` (`publish`, in `poll` per `take_change` gelesen), Waker (View neu: Gerätename). Wahl aus der UI per `StatusSlot::choose(name)`. Tests: `FakeKeyboard::plug(&feed)` schreibt wie der midir-Callback, `slot.publish(…)` spielt den Watcher.
+- **`input` (IO + rein):** `parse(bytes) -> NoteMsg { key, velocity }` (Note On mit Velocity 0 = Off, Note Off, alle Kanäle; mehrere Nachrichten und Running Status in einem Paket, SysEx und Realtime übersprungen). `Devices` (rein): Portliste, gewähltes und verbundenes Gerät, `step(ports) -> Action` (verbinden, trennen, nichts). **Keyboard ist nur ein gewählter Eingang** (von Hand oder per `heard(name)`, weil er Noten geschickt hat, solange kein gewähltes da ist); nie automatisch der Eingang mit dem Namen des spielenden MIDI-Ausgangs (`set_exclude`, Schutz vor Echo/Rückkopplung). Der Watcher hört dazu an allen anderen Eingängen mit (`Probes`: eine Verbindung pro Eingang, die nur ein Flag setzt und den Watcher weckt). Er listet außerdem die MIDI-Ausgänge (`DeviceStatus::outputs`). `DeviceStatus::chosen` geht in die Bibliothek (`globals.keyboard`) und beim Start per `StatusSlot::choose` zurück. `spawn_watcher` (Thread „midi-watcher“, alle 500 ms oder sofort nach einer Wahl; den CoreMIDI-Scanner legt der Main-Thread an): Ports abfragen, `Devices::step` anwenden, `MidiInput::connect` mit neuem Ring (`InputFeed::open`), Ergebnis als `DeviceStatus { names, connected }` in den geteilten `StatusSlot` (`publish`, in `poll` per `take_change` gelesen), Waker (View neu: Gerätename). Wahl aus der UI per `StatusSlot::choose(name)`. Tests: `FakeKeyboard::plug(&feed)` schreibt wie der midir-Callback, `slot.publish(…)` spielt den Watcher.
 - **`InputFeed`:** geteilter Slot mit dem `Consumer` der aktuellen Verbindung und einer Generation. Der Display-Clock-Thread leert ihn bei jedem Tick und nach jedem `unpark`. Wechselt die Generation (Gerät weg oder neu), lässt `InputSide` alle gedrückten Tasten los (NoteOff an die Uhr), damit nichts hängt.
 - **Fake-Eingabe (Tests):** `InputFeed::fake()` liefert einen Producer, der wie der Callback schreibt. App-Tests setzen den `DeviceStatus` direkt.
 
@@ -265,13 +267,13 @@ Audio-Thread: Engine ── live-Synth (wenn sound) ── Transport::note_input
 
 ### State und UI
 - `State::input: InputState { status, slot, feed, wait_on, play_own, notice, … }` (`device()` = verbundenes Gerät). Wirksam ist der Warte-Modus, wenn `wait_on` und ein Gerät verbunden ist. Dann bekommt die Uhr den Plan der sichtbaren Stimmen, sonst `None`. Neu gebaut wird er bei Sichtbarkeit, neuem Song oder Umschalten.
-- **W:** Warte-Modus an/aus, nur mit Gerät. **Bedienleiste:** Warte-Schalter (Icon) in der Wiedergabe-Gruppe neben Loop, ohne Gerät ausgegraut (`.disabled(true)`) mit Tooltip. Rechts vor dem Trenner das Gerät (Keyboard-Icon + Name, 11 pt, text-2, ohne Gerät gedämpft „Kein MIDI-Keyboard“, gekürzt auf 140 pt; schmal nur Icon, Name im Tooltip). Unter 820 pt (`HIDE_TOTAL_W`, Gesamtdauer weg) ist der Tempo-Regler 52 pt kurz und der Trenner fällt weg; `the_toolbar_fits_with_a_keyboard_at_every_width` prüft jede Breite ab 720 pt. Ein Klick öffnet ein natives Popup-Menü: Geräte (verbundenes mit Haken), Trenner, „Meine Töne über die App spielen“ (Haken).
+- **W:** Warte-Modus an/aus, nur mit Gerät. **Bedienleiste:** Warte-Schalter (Icon) in der Wiedergabe-Gruppe neben Loop, ohne Gerät ausgegraut (`.disabled(true)`) mit Tooltip. Rechts vor dem Trenner das Gerät (Keyboard-Icon + Name, 11 pt, text-2, ohne Gerät gedämpft „Kein MIDI-Keyboard“, gekürzt auf 140 pt; schmal nur Icon, Name im Tooltip). Unter 820 pt (`HIDE_TOTAL_W`, Gesamtdauer weg) ist der Tempo-Regler 52 pt kurz und der Trenner fällt weg; `the_toolbar_fits_with_a_keyboard_at_every_width` prüft jede Breite ab 720 pt. Ein Klick öffnet ein natives Popup-Menü: Abschnitt „Eingabe (Keyboard)“ mit den Eingängen (verbundenes mit Haken), Trenner, „Meine Töne über die App spielen“ (Haken), dann der Abschnitt „Klangquelle“ (siehe unten).
 - **Gerät weg:** Läuft die Wiedergabe mit wirksamem Warte-Modus, hält sie an, Hinweis „MIDI-Keyboard getrennt – Wiedergabe angehalten“. Er verschwindet, sobald ein Gerät verbunden ist oder Play gedrückt wird.
 - **Klaviatur:** Pro Taste über dem Glow: Feedback-Fläche (`live_fill` + `live_opacity` mit `Live::pulse`, Spring) und Kontur (Ring weiß außen, dunkel innen, `live_opacity`). `LiveTargets::{key_pressed, key_feedback, key_feedback_color}` über den Tastenbereich der Timeline. Farben in `style.rs` (`FEEDBACK_OK`, `FEEDBACK_WRONG`, `PRESSED_RING_OUTER/INNER`), Kontrast ≥ 3 : 1 gegen weiße und schwarze Tasten (Test). Die Feedback-Fläche liegt über der C-Beschriftung und bringt eine eigene mit (`live_text_color`, `key_feedback_label`): Weiß oder Dunkel nach `style::label_on`, ≥ 4,5 : 1 (Test; Weiß auf Rot 4,66, Dunkel auf Grün 4,87).
 - **Bibliothek:** `globals.play_own_notes` (fehlt = aus).
 
 ## Klangquelle: SoundFont-Auswahl
-Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: Entwurf [[0013-externes-midi-geraet-als-klangquelle]].
+Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: siehe *Klangquelle: externes MIDI-Gerät*.
 
 - **`soundfonts` (Dateien, sonst rein):** `list(dir)` (`*.sf2`, sortiert), `pick(files, wanted)` (gewählte, sonst erste), `import(src, dir)` (kopieren, nie überschreiben, „Name 2.sf2“), `missing_instruments(voices, presets)` (wie rustysynth ausweicht), `missing_notice`, `reveal(dir)` (`open`). In Tests `write_test_sf2` (gültige Mini-SF2 mit frei wählbaren Presets).
 - **`State::fonts: FontState { dir, files, global, song, cli, loading, notice, … }`**, dazu `State::font` (geladene `LoadedFont { font, name, path }`) und `audio_live`.
@@ -282,6 +284,23 @@ Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: 
 - **Umschalten:** `install_clock` → `SwitchClock::switch_to` (gibt die alte Uhr zurück, angehalten) → `retire_clock` (Thread, 300 ms ausklingen, dann fällt der alte Stream).
 - **Hinweis** `fonts.notice` (fehlende Instrumente, Fehler) verschwindet nach `FONT_NOTICE_S` = 6 s (in `poll`).
 - **UI:** Menü am Gerät (`ui::device_menu`, Ids `font:N`, `font-add`, `font-folder`, `font-song`, `font-cli`), Dialog `add_soundfont_dialog`, Drop-Ziel nimmt `DROP_EXTENSIONS` (MIDI + `sf2`).
+- **Anzeigename** einer SoundFont: `INAM` aus dem `INFO`-Block (`soundfonts::sf2_name`, liest höchstens 64 KB), sonst der Dateiname ohne Endung.
+
+## Klangquelle: externes MIDI-Gerät
+Begründung, Alternativen und Abweichungen vom Entwurf: [[0013-externes-midi-geraet-als-klangquelle]].
+
+```
+Audio-Callback: Engine ── Transport (Sequencer::with_channel_volume) ── OutSink (Stille, Zeitstempel)
+                                                                           │ rtrb Timed { at, bytes }
+MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → midir send ◀── live: OutSink (sofort)
+```
+- **`midi_out`:** `device_song(song) -> (Song, Kanäle)` (Stimme → eigener Kanal, Schlagzeug 10, Regler aufgefächert, Stimmen unverändert), `live_channel` (höchster freier Kanal für die eigenen Töne), `OutSink` (`Synth`: `begin_buffer` merkt Stream-Zeit des Puffers, `midi` stempelt `start + frames / rate`, `render` = Stille; `Reset` → CC121, CC123, Bank 0 (nicht auf 10), Program 0, CC7 100, Pan 64 pro benutztem Kanal; `Chase` → Bank + Program, wie zuletzt gesendet; `AllNotesOff` → CC123; voller Ring → verwerfen und zählen), `spawn_sender` (Thread, `Port`-Trait, beim Ende CC123 auf alle Kanäle; `Sender::drop` wartet), `safe` (Filter für Prüfläufe, `MYPIANO_MIDI_SAFE=1`), `FakePort` (Tests).
+- **`audio::start_midi(song, port, open)`:** derselbe Stream wie `start` (`open_stream`), aber Engine mit `OutSink`s; die `AudioClock` hält den Sende-Thread (`keeping`). Die Uhr des Streams (`StreamNow`) teilen sich `AudioClock` und Sende-Thread.
+- **Latenz-Ausgleich:** `Clock::set_display_delay(s)`; die `AudioClock` rechnet „jetzt“ = Stream-Zeit − Ausgleich, überall (Position, Pause, Vorhersage).
+- **Sequencer:** `MidiEvent::Chase` beim Loop-Umbruch (vor der Wiederherstellung), `MidiEvent::AllNotesOff` bei Pause und Haltepunkt; rustysynth ignoriert beide. `Sequencer::with_channel_volume`: Gains über CC7 (`CC7 des Songs × Gain`, nach `Reset` für Kanäle mit Gain < 1 nachgeschickt), Velocity unverändert, Gain 0 = keine Noten.
+- **State:** `FontState { global_out, song_out, latency_ms }`, `wanted_sound()` = Ausgang, sonst `--soundfont`, sonst SoundFont. `State::output` = spielender Ausgang. Laden über denselben Hintergrund-Weg (`FontSource::Midi`, `midi_starter`, in Tests `fake_midi_start`). Öffnen gescheitert oder Ausgang verschwindet aus `DeviceStatus::outputs` → Pause, `drop_output`, SoundFont laden, `output_notice` (bis Play oder neue Wahl). `on_quit` → `silence_output` (Uhr sofort fallen lassen → All Notes Off).
+- **Menü:** Abschnitt „Eingabe (Keyboard)“ (`input-header`, `device:N`, `play-own`) und „Klangquelle“ (`font-header`, `font:N`, `out:N` „Name (MIDI-Ausgang)“, mit gewähltem Ausgang Untermenü „Latenz-Ausgleich: N ms“ mit `latency-minus`, `latency-plus`, `latency:MS` für 0–200 ms, dann `font-add`, `font-folder`, `font-song`).
+- **Sync-Test:** `--sync-test` lädt jetzt auch die Bibliothek (Klangquelle, Ausgleich); der Bericht druckt den Ausgleich mit.
 
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
@@ -292,7 +311,8 @@ Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: 
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyRange::spanning` (kleinster Bereich mit weißen Rändern), `KeyLayout` (Tastenbreite aus Fensterbreite; `fit_zoomed`: mindestens 18 pt pro weißer Taste, sonst Zoom auf die Noten) | – |
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain/set_loop`, `loop_span`, `is_looping`, alles `&self`), `LoopSpan` (`fold`, `engages_at`), `ClockAnchor` (mit aktivem Loop, `engage`), `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo + lineare Position, `apply(Command)`, `render(frames)` mit Blockgrenze an B); alles rein und ohne Soundkarte testbar | – |
 | `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `load_soundfont` (→ `LoadedFont { font, name, path }`, `presets()`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song, → `AudioOutput { clock, missing, … }`) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
-| `soundfonts` | SoundFont-Ordner: `list`, `pick`, `import`, `missing_instruments`, `missing_notice`, `reveal`; Test-SF2 | `song` |
+| `soundfonts` | SoundFont-Ordner: `list`, `pick`, `import`, `missing_instruments`, `missing_notice`, `reveal`, `sf2_name` (Anzeigename aus `INAM`); Test-SF2 | `song` |
+| `midi_out` | Externes Gerät: `device_song`, `live_channel`, `OutSink` (Synth mit Zeitstempeln), `spawn_sender`/`Sender` (Sende-Thread), `Port`, `open_port` (midir), `safe`, `FakePort` | `midir`, `rtrb`, `song`, `playback` |
 | `display_clock` | `Timeline` (nur sichtbare Stimmen, `note_span` = tiefste/höchste Note für den Zoom, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show` (inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live` |
 | `library` | `Library`, `SongEntry`, `SongSettings`, `SongKey` (SHA-256), `VoiceId`, `Globals`, `restore_mix`, `fitting_loop`/`fitting_position`, `to_json`/`from_json`, `Debounce`, `ago`; `library::store`: `Store` (`load` mit Sicherung, `save` atomar), in Tests `TempDir` | `rune-sha`, `rune-json`, `song`, `playback` |
 | `input` | `parse`, `NoteMsg`, `Devices` (rein: Auswahl, Hot-Plug), `Watcher` (Thread, midir), `InputFeed` (Ring der aktuellen Verbindung, Fake für Tests), `DeviceStatus` | `midir`, `rtrb` |
@@ -308,7 +328,8 @@ Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: 
 - Bibliothek in Tests: immer `TempDir` (`library::store`), `Store::default_location()` ist im Testbuild `None`. Die Test-Runtime ruft `poll` nach `rt.update` erst im nächsten Frame (im Fenster im selben Frame), deshalb folgt in den Tests jeder Änderung ein `rt.frame(0.0)` (`change`).
 - Scenes: `start` (Startbildschirm mit Beispielen), `review` (1:41, Loop um die Position an; für Bohemian Rhapsody, siehe [[ui-redesign]]), `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`. Fenstergröße: `--size 1440x900`. Die Test-Runtime läuft mit 1440×900 (breit, Seitenleiste offen); Resize im Test mit `rt.set_viewport`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
-- **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße und Latenz. Klick und Aufleuchten der Taste müssen zusammenfallen.
+- **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße, Latenz und Latenz-Ausgleich. Klick und Aufleuchten der Taste müssen zusammenfallen. Mit einem MIDI-Ausgang als Klangquelle (Menü) den Latenz-Ausgleich nach Gehör einstellen.
+- **Echtes MIDI-Gerät (hörbar):** `MYPIANO_MIDI_SAFE=1 MYPIANO_MIDI_OUT="MB PRO.DX" cargo test -- --ignored --nocapture real_midi` schickt vier Klicks (nur mit Sicherheitsfilter) und zählt Echos am gleichnamigen Eingang.
 - **Loop am echten Gerät (hörbar):** `MYPIANO_SOUNDFONT=… cargo test --release -- --ignored --nocapture real_device_loop` spielt die Klick-Spur mit Loop 2–4 s, 10 Durchläufe bei 100 %, 3 bei 25 %, und tastet die `AudioClock` mit ~500 Hz ab: nie hinter B, rückwärts nur beim Umbruch, größte Abweichung vom gleichmäßigen Lauf gemessen 0,02 ms (MacBook-Lautsprecher, 512 Frames, 14 ms Latenz).
 - Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein. `toggling_a_voice_while_playing_keeps_the_position` prüft, dass ein Schalter die Uhr nicht anfasst und die neue Roll sofort an der Position steht.
 - Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes, am Ende eine Akkordfolge C – Am – F – G7) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).

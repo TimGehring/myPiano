@@ -18,13 +18,72 @@ pub struct FontFile {
     /// Dateiname (Schlüssel der Wahl), z. B. `GeneralUser-GS.sf2`.
     pub name: String,
     pub path: PathBuf,
+    /// Anzeigename: der Name aus der SoundFont (`INAM`), sonst der Dateiname ohne Endung.
+    pub display: String,
 }
 
 impl FontFile {
-    /// Für Menü und Hinweise: ohne Endung.
-    pub fn title(&self) -> &str {
-        title_of(&self.name)
+    pub fn new(name: String, path: PathBuf) -> FontFile {
+        let display = read_name(&path).unwrap_or_else(|| title_of(&name).to_owned());
+        FontFile {
+            name,
+            path,
+            display,
+        }
     }
+
+    /// Für Menü und Hinweise.
+    pub fn title(&self) -> &str {
+        &self.display
+    }
+}
+
+/// Höchstens so viele Bytes liest [`read_name`] (der `INFO`-Block steht am Anfang und ist klein).
+const INFO_LIMIT: usize = 64 * 1024;
+
+/// Name der SoundFont aus ihren Metadaten: `RIFF … sfbk`, dann `LIST … INFO` mit dem Teil
+/// `INAM` (nullterminierter Text). `None`, wenn es ihn nicht gibt oder er leer ist.
+pub fn sf2_name(bytes: &[u8]) -> Option<String> {
+    let u32_at = |i: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?) as usize)
+    };
+    if bytes.get(0..4)? != b"RIFF" || bytes.get(8..12)? != b"sfbk" {
+        return None;
+    }
+    // Erste Liste nach dem Kopf (in jeder SF2 der INFO-Block).
+    let mut i = 12;
+    while i + 12 <= bytes.len() {
+        let size = u32_at(i + 4)?;
+        if bytes.get(i..i + 4)? == b"LIST" && bytes.get(i + 8..i + 12)? == b"INFO" {
+            let end = (i + 8 + size).min(bytes.len());
+            let mut j = i + 12;
+            while j + 8 <= end {
+                let len = u32_at(j + 4)?;
+                if bytes.get(j..j + 4)? == b"INAM" {
+                    let raw = bytes.get(j + 8..(j + 8 + len).min(end))?;
+                    let raw = raw.split(|&b| b == 0).next().unwrap_or(raw);
+                    let name = String::from_utf8_lossy(raw).trim().to_owned();
+                    return (!name.is_empty()).then_some(name);
+                }
+                j += 8 + len + (len & 1);
+            }
+            return None;
+        }
+        i += 8 + size + (size & 1);
+    }
+    None
+}
+
+/// [`sf2_name`] für eine Datei, liest nur ihren Anfang.
+pub fn read_name(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    std::fs::File::open(path)
+        .ok()?
+        .take(INFO_LIMIT as u64)
+        .read_to_end(&mut head)
+        .ok()?;
+    sf2_name(&head)
 }
 
 pub fn title_of(name: &str) -> &str {
@@ -51,7 +110,7 @@ pub fn list(dir: &Path) -> Vec<FontFile> {
         .filter(|p| p.is_file() && is_soundfont(p))
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?.to_string();
-            (!name.starts_with('.')).then_some(FontFile { name, path })
+            (!name.starts_with('.')).then(|| FontFile::new(name, path))
         })
         .collect();
     files.sort_by(|a, b| {
@@ -183,6 +242,15 @@ pub fn reveal(dir: &Path) -> Result<(), String> {
 /// pro (Bank, Programm). rustysynth liest sie wie eine echte SoundFont.
 #[cfg(test)]
 pub fn write_test_sf2(path: &Path, presets: &[(u16, u16)]) {
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    write_test_sf2_named(path, presets, &stem);
+}
+
+/// Wie [`write_test_sf2`], mit eigenem Namen in den Metadaten (`INAM`).
+#[cfg(test)]
+pub fn write_test_sf2_named(path: &Path, presets: &[(u16, u16)], inam: &str) {
     fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut out = id.to_vec();
         out.extend((body.len() as u32).to_le_bytes());
@@ -211,7 +279,15 @@ pub fn write_test_sf2(path: &Path, presets: &[(u16, u16)]) {
         &[
             chunk(b"ifil", &u16s(&[2, 1])),
             chunk(b"isng", b"EMU8000\0"),
-            chunk(b"INAM", b"Test\0\0"),
+            chunk(b"INAM", &{
+                // Nullterminiert und gerade lang (rustysynth überspringt kein Füllbyte).
+                let mut n = inam.as_bytes().to_vec();
+                n.push(0);
+                if n.len() % 2 == 1 {
+                    n.push(0);
+                }
+                n
+            }),
         ],
     );
     // 100 Samples Sägezahn, dann 46 Nullen (wie die Spezifikation es verlangt).
@@ -297,17 +373,37 @@ mod tests {
         assert!(list(&dir.0.join("fehlt")).is_empty());
     }
 
+    /// Anzeigename aus `INAM`, ohne Metadaten der Dateiname ohne Endung.
+    #[test]
+    fn the_display_name_comes_from_the_metadata() {
+        let dir = TempDir::new("sf-name");
+        write_test_sf2_named(&dir.0.join("gu.sf2"), &[(0, 0)], "GeneralUser GS v1.471");
+        write_test_sf2_named(&dir.0.join("leer.sf2"), &[(0, 0)], "  ");
+        std::fs::write(dir.0.join("kaputt.sf2"), b"RIFF\x04\0\0\0sfbk").unwrap();
+        let titles: Vec<(String, String)> = list(&dir.0)
+            .into_iter()
+            .map(|f| (f.name.clone(), f.title().to_owned()))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("gu.sf2".into(), "GeneralUser GS v1.471".into()),
+                ("kaputt.sf2".into(), "kaputt".into()),
+                ("leer.sf2".into(), "leer".into()),
+            ]
+        );
+        assert_eq!(sf2_name(b""), None);
+        assert_eq!(
+            sf2_name(b"RIFF\xff\xff\xff\xffsfbkLIST\xff\xff\xff\xff"),
+            None
+        );
+    }
+
     #[test]
     fn pick_prefers_the_wanted_font_and_falls_back_to_the_first() {
         let files = vec![
-            FontFile {
-                name: "a.sf2".into(),
-                path: "/a.sf2".into(),
-            },
-            FontFile {
-                name: "b.sf2".into(),
-                path: "/b.sf2".into(),
-            },
+            FontFile::new("a.sf2".into(), "/a.sf2".into()),
+            FontFile::new("b.sf2".into(), "/b.sf2".into()),
         ];
         assert_eq!(pick(&files, Some("b.sf2")).unwrap().name, "b.sf2");
         assert_eq!(pick(&files, Some("weg.sf2")).unwrap().name, "a.sf2");

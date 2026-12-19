@@ -66,6 +66,9 @@ pub struct SongSettings {
     pub position_s: f64,
     /// Eigene SoundFont für diesen Song (Dateiname im SoundFont-Ordner), sonst die globale.
     pub soundfont: Option<String>,
+    /// Eigene Klangquelle MIDI-Ausgang (Portname) für diesen Song. Gilt vor `soundfont`, die
+    /// dann der Rückfall ist, wenn das Gerät fehlt.
+    pub midi_out: Option<String>,
 }
 
 impl Default for SongSettings {
@@ -77,6 +80,7 @@ impl Default for SongSettings {
             loop_on: false,
             position_s: 0.0,
             soundfont: None,
+            midi_out: None,
         }
     }
 }
@@ -108,7 +112,14 @@ pub struct Globals {
     /// selbst, dann wäre jeder Ton doppelt.
     pub play_own_notes: bool,
     /// Gewählte SoundFont (Dateiname im SoundFont-Ordner). `None`: die alphabetisch erste.
+    /// Mit `midi_out` der Rückfall, wenn das Gerät fehlt.
     pub soundfont: Option<String>,
+    /// Klangquelle MIDI-Ausgang (Portname), gilt vor `soundfont`.
+    pub midi_out: Option<String>,
+    /// Latenz-Ausgleich pro MIDI-Ausgang (Portname, Millisekunden).
+    pub midi_latency_ms: Vec<(String, f64)>,
+    /// MIDI-Keyboard (Name des Eingangs), gewählt oder weil es Noten geschickt hat.
+    pub keyboard: Option<String>,
 }
 
 impl Default for Globals {
@@ -118,9 +129,15 @@ impl Default for Globals {
             sidebar: None,
             play_own_notes: false,
             soundfont: None,
+            midi_out: None,
+            midi_latency_ms: Vec::new(),
+            keyboard: None,
         }
     }
 }
+
+/// Größter Latenz-Ausgleich (ms).
+pub const MAX_LATENCY_MS: f64 = 500.0;
 
 /// Wie ein geöffneter Song zu einem Eintrag fand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +373,10 @@ impl std::fmt::Display for LoadError {
     }
 }
 
+fn obj_owned(fields: Vec<(String, Value)>) -> Value {
+    Value::Object(fields)
+}
+
 fn obj(fields: Vec<(&str, Value)>) -> Value {
     Value::Object(
         fields
@@ -405,6 +426,9 @@ fn entry_json(e: &SongEntry) -> Value {
         if let Some(name) = &s.soundfont {
             fields.push(("soundfont", Value::String(name.clone())));
         }
+        if let Some(name) = &s.midi_out {
+            fields.push(("midi_out", Value::String(name.clone())));
+        }
         let voices = s
             .voices
             .iter()
@@ -439,6 +463,30 @@ pub fn to_json(lib: &Library) -> String {
                         .clone()
                         .map_or(Value::Null, Value::String),
                 ),
+                (
+                    "midi_out",
+                    lib.globals
+                        .midi_out
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
+                (
+                    "midi_latency_ms",
+                    obj_owned(
+                        lib.globals
+                            .midi_latency_ms
+                            .iter()
+                            .map(|(n, ms)| (n.clone(), Value::Float(*ms)))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "keyboard",
+                    lib.globals
+                        .keyboard
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
             ]),
         ),
         (
@@ -462,6 +510,30 @@ fn get_name(v: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
         .map(str::to_string)
+}
+
+/// Ein nicht leerer Gerätename (Portnamen dürfen alles enthalten, sie werden nie ein Pfad).
+fn get_text(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|n| !n.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Latenz-Ausgleich pro Gerät: Objekt Name → ms, unbrauchbare Werte fallen weg, geklemmt auf
+/// 0 … [`MAX_LATENCY_MS`].
+fn latencies_from(v: Option<&Value>) -> Vec<(String, f64)> {
+    let Some(Value::Object(fields)) = v else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .filter(|(n, _)| !n.trim().is_empty())
+        .filter_map(|(n, ms)| {
+            let ms = ms.as_f64().filter(|x| x.is_finite())?;
+            Some((n.clone(), ms.clamp(0.0, MAX_LATENCY_MS)))
+        })
+        .collect()
 }
 
 fn get_f64(v: &Value, key: &str) -> Option<f64> {
@@ -507,6 +579,7 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
         loop_on: loop_span.is_some() && lp.is_some_and(|l| get_bool(l, "on", false)),
         position_s: get_f64(v, "position_s").unwrap_or(0.0).max(0.0),
         soundfont: get_name(v, "soundfont"),
+        midi_out: get_text(v, "midi_out"),
     })
 }
 
@@ -553,6 +626,9 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
         play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
         soundfont: globals.and_then(|g| get_name(g, "soundfont")),
+        midi_out: globals.and_then(|g| get_text(g, "midi_out")),
+        midi_latency_ms: latencies_from(globals.and_then(|g| g.get("midi_latency_ms"))),
+        keyboard: globals.and_then(|g| get_text(g, "keyboard")),
     };
     let mut songs: Vec<SongEntry> = Vec::new();
     for e in doc
@@ -604,6 +680,7 @@ mod tests {
             loop_on: true,
             position_s: 5.25,
             soundfont: Some("Klavier.sf2".into()),
+            midi_out: Some("MB PRO.DX".into()),
         }
     }
 
@@ -719,6 +796,9 @@ mod tests {
                 }),
                 play_own_notes: true,
                 soundfont: Some("GeneralUser-GS.sf2".into()),
+                midi_out: Some("MB PRO.DX".into()),
+                midi_latency_ms: vec![("MB PRO.DX".into(), 12.5), ("Modul/2".into(), 0.0)],
+                keyboard: Some("Digital Piano".into()),
             },
             songs: Vec::new(),
         };
@@ -741,6 +821,22 @@ mod tests {
         let text = to_json(&lib);
         assert!(text.contains("\"schema\": 1"), "{text}");
         assert_eq!(from_json(&text), Ok(lib));
+    }
+
+    #[test]
+    fn latency_compensation_is_clamped() {
+        let lib = from_json(
+            r#"{"schema": 1, "globals": {"midi_latency_ms": {"A": -3, "B": 9000, "C": 7}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lib.globals.midi_latency_ms,
+            [
+                ("A".into(), 0.0),
+                ("B".into(), MAX_LATENCY_MS),
+                ("C".into(), 7.0)
+            ]
+        );
     }
 
     #[test]
@@ -768,7 +864,8 @@ mod tests {
         let text = r#"{
           "schema": 1,
           "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1,
-                       "soundfont": "../../etc/passwd" },
+                       "soundfont": "../../etc/passwd", "midi_out": "  ", "keyboard": 3,
+                       "midi_latency_ms": { "A": "x", "": 4 } },
           "songs": [
             { "key": "aa", "path": "/x.mid", "speed_pct": "schnell", "position_s": -4,
               "soundfont": 7,
@@ -790,6 +887,7 @@ mod tests {
         assert_eq!(s.loop_span, None);
         assert!(!s.loop_on);
         assert_eq!(s.soundfont, None, "kein Name");
+        assert_eq!(s.midi_out, None);
         assert_eq!(
             s.voices,
             vec![(

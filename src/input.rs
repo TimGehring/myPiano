@@ -107,20 +107,30 @@ pub struct DeviceStatus {
     pub names: Vec<String>,
     /// Name des verbundenen Geräts.
     pub connected: Option<String>,
+    /// Gewähltes Keyboard (vom Nutzer oder automatisch, weil es Noten geschickt hat), auch
+    /// wenn es gerade fehlt. Wird gespeichert.
+    pub chosen: Option<String>,
+    /// Namen aller MIDI-Ausgänge (Klangquellen), in der Reihenfolge von CoreMIDI.
+    pub outputs: Vec<String>,
 }
 
-/// Auswahl des Eingangs, rein: das erste vorhandene Gerät, außer der Nutzer hat eins gewählt
-/// und es ist da. Verschwindet das verbundene, übernimmt ein anderes; kommt das gewählte
-/// zurück, wird wieder umgeschaltet.
+/// Auswahl des Eingangs, rein. Keyboard ist nur ein Eingang, den der Nutzer gewählt hat oder
+/// der Noten geschickt hat (dann gilt er als gewählt). Ein Gerät, das nie Noten sendet (z. B.
+/// ein Soundmodul mit MIDI-Eingang), wird so nie zum Keyboard. Fehlt das gewählte, ist keins
+/// verbunden, bis es zurückkommt oder ein anderer Eingang Noten schickt.
 #[derive(Debug, Clone, Default)]
 pub struct Devices {
     ports: Vec<PortInfo>,
-    /// Vom Nutzer gewählt (Name, gilt bis zum Beenden).
+    /// Gewählt (Name, gespeichert in der Bibliothek).
     chosen: Option<String>,
     connected: Option<PortInfo>,
     /// Verbinden mit diesem Port ist gescheitert: nicht erneut versuchen, bis sich die
     /// Portliste ändert.
     failed: Option<PortInfo>,
+    /// Wird nie automatisch gewählt: der Eingang mit dem Namen des MIDI-Ausgangs, der gerade
+    /// spielt. Schickt das Gerät gesendete Noten zurück, würde es sonst zum Keyboard (und mit
+    /// „Meine Töne über die App spielen“ zur Rückkopplung).
+    exclude: Option<String>,
 }
 
 impl Devices {
@@ -150,13 +160,25 @@ impl Devices {
         }
     }
 
-    /// Der Port, mit dem verbunden sein sollte.
+    /// Der Port, mit dem verbunden sein sollte: der gewählte, wenn er da ist.
     fn wanted(&self) -> Option<PortInfo> {
-        let chosen = self
-            .chosen
-            .as_ref()
-            .and_then(|name| self.ports.iter().find(|p| &p.name == name));
-        chosen.or_else(|| self.ports.first()).cloned()
+        let name = self.chosen.as_ref()?;
+        self.ports.iter().find(|p| &p.name == name).cloned()
+    }
+
+    /// Dieser Eingang hat Noten geschickt. Ist gerade kein gewähltes Keyboard da, wird er es
+    /// (außer er heißt wie der spielende Ausgang). `true`, wenn sich die Wahl geändert hat.
+    pub fn heard(&mut self, name: &str) -> bool {
+        let present = self.wanted().is_some();
+        if present
+            || self.exclude.as_deref() == Some(name)
+            || !self.ports.iter().any(|p| p.name == name)
+        {
+            return false;
+        }
+        self.chosen = Some(name.to_owned());
+        self.failed = None;
+        true
     }
 
     pub fn connected(&mut self, port: PortInfo) {
@@ -169,16 +191,28 @@ impl Devices {
         self.failed = Some(port);
     }
 
-    /// Der Nutzer wählt ein Gerät (Name). Wirkt mit dem nächsten [`Self::step`].
+    /// Der Nutzer wählt ein Gerät (Name) bzw. die gespeicherte Wahl beim Start. Wirkt mit dem
+    /// nächsten [`Self::step`].
     pub fn choose(&mut self, name: Option<String>) {
         self.chosen = name;
         self.failed = None;
     }
 
-    pub fn status(&self) -> DeviceStatus {
+    pub fn set_exclude(&mut self, name: Option<String>) {
+        self.exclude = name;
+    }
+
+    /// Verbunden ist schon ein Keyboard oder ein Eingang, der als Keyboard taugen könnte?
+    pub fn is_keyboard(&self, id: &str) -> bool {
+        self.connected.as_ref().is_some_and(|c| c.id == id)
+    }
+
+    pub fn status(&self, outputs: &[String]) -> DeviceStatus {
         DeviceStatus {
             names: self.ports.iter().map(|p| p.name.clone()).collect(),
             connected: self.connected.as_ref().map(|p| p.name.clone()),
+            chosen: self.chosen.clone(),
+            outputs: outputs.to_vec(),
         }
     }
 }
@@ -290,6 +324,7 @@ pub struct StatusSlot {
     status: Mutex<DeviceStatus>,
     changed: AtomicBool,
     choice: Mutex<Option<Option<String>>>,
+    exclude: Mutex<Option<Option<String>>>,
     /// Der Watcher-Thread, zum Wecken nach einer Wahl.
     watcher: Mutex<Option<Thread>>,
 }
@@ -329,9 +364,26 @@ impl StatusSlot {
         StatusSlot::lock(&self.choice).take()
     }
 
+    /// Name des spielenden MIDI-Ausgangs (nie automatisch als Keyboard, siehe [`Devices`]).
+    pub fn exclude(&self, name: Option<String>) {
+        *StatusSlot::lock(&self.exclude) = Some(name);
+        if let Some(t) = StatusSlot::lock(&self.watcher).as_ref() {
+            t.unpark();
+        }
+    }
+
+    fn take_exclude(&self) -> Option<Option<String>> {
+        StatusSlot::lock(&self.exclude).take()
+    }
+
     #[cfg(test)]
     pub fn take_choice_for_test(&self) -> Option<Option<String>> {
         self.take_choice()
+    }
+
+    #[cfg(test)]
+    pub fn take_exclude_for_test(&self) -> Option<Option<String>> {
+        self.take_exclude()
     }
 }
 
@@ -344,15 +396,21 @@ pub fn spawn_watcher(
     changed: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
     let scanner = midir::MidiInput::new("myPiano").map_err(|e| format!("CoreMIDI: {e}"))?;
+    let out_scanner =
+        midir::MidiOutput::new("myPiano Ausgänge").map_err(|e| format!("CoreMIDI: {e}"))?;
     let watch = slot.clone();
     let handle = thread::Builder::new()
         .name("midi-watcher".into())
         .spawn(move || {
             let mut devices = Devices::default();
             let mut connection: Option<midir::MidiInputConnection<Producer<NoteMsg>>> = None;
+            let mut probes = Probes::default();
             loop {
                 if let Some(choice) = watch.take_choice() {
                     devices.choose(choice);
+                }
+                if let Some(exclude) = watch.take_exclude() {
+                    devices.set_exclude(exclude);
                 }
                 let ports: Vec<PortInfo> = scanner
                     .ports()
@@ -362,6 +420,18 @@ pub fn spawn_watcher(
                         name: scanner.port_name(p).unwrap_or_else(|_| "MIDI-Gerät".into()),
                     })
                     .collect();
+                let outputs: Vec<String> = out_scanner
+                    .ports()
+                    .iter()
+                    .filter_map(|p| out_scanner.port_name(p).ok())
+                    .collect();
+                // Erst die neue Liste übernehmen, dann zählen, wer Noten geschickt hat.
+                let _ = devices.step(&ports);
+                for name in probes.heard() {
+                    if devices.heard(&name) {
+                        eprintln!("MIDI: {name} hat Noten geschickt, ist jetzt das Keyboard");
+                    }
+                }
                 match devices.step(&ports) {
                     Action::Nothing => {}
                     Action::Disconnect => {
@@ -376,6 +446,7 @@ pub fn spawn_watcher(
                             c.close();
                             feed.close();
                         }
+                        probes.drop_port(&port.id);
                         match connect(&scanner, &port, &feed) {
                             Ok(c) => {
                                 eprintln!("MIDI: verbunden mit {}", port.name);
@@ -390,7 +461,8 @@ pub fn spawn_watcher(
                         }
                     }
                 }
-                if watch.publish(devices.status()) {
+                probes.update(&scanner, &ports, &devices);
+                if watch.publish(devices.status(&outputs)) {
                     changed();
                 }
                 thread::park_timeout(SCAN_EVERY);
@@ -399,6 +471,103 @@ pub fn spawn_watcher(
         .map_err(|e| format!("MIDI-Thread: {e}"))?;
     *StatusSlot::lock(&slot.watcher) = Some(handle.thread().clone());
     Ok(())
+}
+
+/// Mithören an allen Eingängen, die (noch) nicht das Keyboard sind: Schickt einer Noten, setzt
+/// sein Callback ein Flag und weckt den Watcher. Die Töne selbst gehen nirgends hin.
+#[derive(Default)]
+struct Probes {
+    /// Port-ID → (Name, Verbindung, hat Noten geschickt).
+    open: Vec<(
+        String,
+        String,
+        midir::MidiInputConnection<()>,
+        Arc<AtomicBool>,
+    )>,
+    /// Gescheiterte Ports (erst wieder versuchen, wenn sich die Liste ändert).
+    failed: Vec<String>,
+    last: Vec<PortInfo>,
+}
+
+impl Probes {
+    fn heard(&self) -> Vec<String> {
+        self.open
+            .iter()
+            .filter(|p| p.3.swap(false, Ordering::AcqRel))
+            .map(|p| p.1.clone())
+            .collect()
+    }
+
+    fn drop_port(&mut self, id: &str) {
+        if let Some(i) = self.open.iter().position(|p| p.0 == id) {
+            let (_, _, conn, _) = self.open.remove(i);
+            conn.close();
+        }
+    }
+
+    fn update(&mut self, scanner: &midir::MidiInput, ports: &[PortInfo], devices: &Devices) {
+        if ports != self.last.as_slice() {
+            self.last = ports.to_vec();
+            self.failed.clear();
+        }
+        let stale: Vec<String> = self
+            .open
+            .iter()
+            .filter(|p| devices.is_keyboard(&p.0) || !ports.iter().any(|q| q.id == p.0))
+            .map(|p| p.0.clone())
+            .collect();
+        for id in stale {
+            self.drop_port(&id);
+        }
+        for port in ports {
+            if devices.is_keyboard(&port.id)
+                || self.failed.contains(&port.id)
+                || self.open.iter().any(|p| p.0 == port.id)
+            {
+                continue;
+            }
+            match probe(scanner, port) {
+                Ok((conn, flag)) => {
+                    self.open
+                        .push((port.id.clone(), port.name.clone(), conn, flag))
+                }
+                Err(e) => {
+                    eprintln!("MIDI: {} nicht abgehört: {e}", port.name);
+                    self.failed.push(port.id.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Hört an `port` mit: Das Flag geht an, sobald ein Note On kommt, und der Watcher wird geweckt.
+fn probe(
+    scanner: &midir::MidiInput,
+    port: &PortInfo,
+) -> Result<(midir::MidiInputConnection<()>, Arc<AtomicBool>), String> {
+    let found = scanner
+        .find_port_by_id(&port.id)
+        .ok_or("Gerät nicht mehr da")?;
+    let mut input = midir::MidiInput::new("myPiano Mithören").map_err(|e| e.to_string())?;
+    input.ignore(midir::Ignore::All);
+    let flag = Arc::new(AtomicBool::new(false));
+    let set = flag.clone();
+    let watcher = thread::current();
+    let conn = input
+        .connect(
+            &found,
+            "myPiano Mithören",
+            move |_, bytes, _| {
+                let mut note = false;
+                parse(bytes, |m| note |= m.velocity > 0);
+                if note && !set.swap(true, Ordering::AcqRel) {
+                    watcher.unpark();
+                }
+            },
+            (),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok((conn, flag))
 }
 
 /// Eine Verbindung zu `port`. Eigener CoreMIDI-Client pro Verbindung (`connect` verbraucht
@@ -492,55 +661,62 @@ mod tests {
         }
     }
 
-    /// Hot-Plug: erstes Gerät automatisch, Abstecken, ein anderes übernimmt, Wiederkehr.
+    /// Ein Eingang, der nie Noten schickt (Soundmodul), wird nie zum Keyboard. Der erste, der
+    /// Noten schickt, wird es und gilt als gewählt: Abgesteckt ist keins verbunden, er kommt
+    /// beim Wiederanstecken zurück.
     #[test]
-    fn the_first_device_connects_and_follows_plugging() {
+    fn a_device_becomes_the_keyboard_only_once_it_sends_notes() {
         let mut d = Devices::default();
-        assert_eq!(d.step(&[]), Action::Nothing);
-        let piano = port("1", "Digital Piano");
-        let pad = port("2", "Pad");
-        assert_eq!(
-            d.step(std::slice::from_ref(&piano)),
-            Action::Connect(piano.clone())
-        );
-        d.connected(piano.clone());
-        assert_eq!(d.step(std::slice::from_ref(&piano)), Action::Nothing);
-        assert_eq!(d.status().connected.as_deref(), Some("Digital Piano"));
-        // Zweites Gerät dazu: das erste bleibt.
-        assert_eq!(d.step(&[piano.clone(), pad.clone()]), Action::Nothing);
-        assert_eq!(d.status().names, ["Digital Piano", "Pad"]);
-        // Klavier abgesteckt: Pad übernimmt.
-        assert_eq!(
-            d.step(std::slice::from_ref(&pad)),
-            Action::Connect(pad.clone())
-        );
-        d.connected(pad.clone());
-        // Klavier zurück: Pad bleibt (keiner gewählt, keiner verschwunden).
-        assert_eq!(d.step(&[pad.clone(), piano.clone()]), Action::Nothing);
-        // Alles weg.
-        assert_eq!(d.step(&[]), Action::Disconnect);
-        assert_eq!(d.status(), DeviceStatus::default());
-        assert_eq!(d.step(&[]), Action::Nothing);
-    }
-
-    #[test]
-    fn a_chosen_device_wins_while_it_is_there() {
-        let mut d = Devices::default();
-        let piano = port("1", "Digital Piano");
-        let pad = port("2", "Pad");
-        let both = [piano.clone(), pad.clone()];
+        let module = port("1", "MB PRO.DX");
+        let piano = port("2", "Digital Piano");
+        assert_eq!(d.step(std::slice::from_ref(&module)), Action::Nothing);
+        assert_eq!(d.status(&[]).connected, None, "Soundmodul nicht angehakt");
+        assert!(!d.heard("Pad"), "unbekannter Eingang");
+        let both = [module.clone(), piano.clone()];
+        assert_eq!(d.step(&both), Action::Nothing);
+        assert!(d.heard("Digital Piano"));
         assert_eq!(d.step(&both), Action::Connect(piano.clone()));
         d.connected(piano.clone());
-        d.choose(Some("Pad".into()));
-        assert_eq!(d.step(&both), Action::Connect(pad.clone()));
-        d.connected(pad.clone());
-        // Pad weg: Klavier, Pad zurück: wieder Pad.
+        assert_eq!(d.status(&[]).chosen.as_deref(), Some("Digital Piano"));
+        assert!(!d.heard("MB PRO.DX"), "das Keyboard ist da: bleibt");
+        // Abgesteckt: keins (das Modul übernimmt nicht).
+        assert_eq!(d.step(std::slice::from_ref(&module)), Action::Disconnect);
+        assert_eq!(d.step(std::slice::from_ref(&module)), Action::Nothing);
+        // Zurück: wieder verbunden.
+        assert_eq!(d.step(&both), Action::Connect(piano.clone()));
+        d.connected(piano);
+        assert_eq!(d.status(&["Out".into()]).outputs, ["Out"]);
+        assert_eq!(d.step(&[]), Action::Disconnect);
+    }
+
+    /// Fehlt das gewählte, darf ein anderes durch Noten übernehmen (und wird gewählt); der
+    /// Eingang mit dem Namen des spielenden Ausgangs nie automatisch, aber von Hand.
+    #[test]
+    fn chosen_devices_win_and_the_output_device_is_never_picked_by_itself() {
+        let mut d = Devices::default();
+        let piano = port("1", "Digital Piano");
+        let module = port("2", "MB PRO.DX");
+        d.choose(Some("Digital Piano".into()));
         assert_eq!(
             d.step(std::slice::from_ref(&piano)),
             Action::Connect(piano.clone())
         );
         d.connected(piano.clone());
-        assert_eq!(d.step(&both), Action::Connect(pad.clone()));
+        assert_eq!(d.step(std::slice::from_ref(&module)), Action::Disconnect);
+        d.set_exclude(Some("MB PRO.DX".into()));
+        assert!(!d.heard("MB PRO.DX"), "Echo des Klangmoduls");
+        assert_eq!(d.step(std::slice::from_ref(&module)), Action::Nothing);
+        d.set_exclude(None);
+        assert!(d.heard("MB PRO.DX"));
+        assert_eq!(
+            d.step(std::slice::from_ref(&module)),
+            Action::Connect(module.clone())
+        );
+        d.connected(module.clone());
+        // Von Hand zurück aufs Klavier.
+        d.choose(Some("Digital Piano".into()));
+        let both = [piano.clone(), module];
+        assert_eq!(d.step(&both), Action::Connect(piano));
     }
 
     /// Scheitert das Verbinden, nicht alle 500 ms neu versuchen, sondern erst, wenn sich die
@@ -549,13 +725,14 @@ mod tests {
     fn a_failed_connection_is_retried_only_after_a_change() {
         let mut d = Devices::default();
         let piano = port("1", "Digital Piano");
+        d.choose(Some("Digital Piano".into()));
         assert_eq!(
             d.step(std::slice::from_ref(&piano)),
             Action::Connect(piano.clone())
         );
         d.failed(piano.clone());
         assert_eq!(d.step(std::slice::from_ref(&piano)), Action::Nothing);
-        assert_eq!(d.status().connected, None);
+        assert_eq!(d.status(&[]).connected, None);
         let pad = port("2", "Pad");
         assert_eq!(
             d.step(&[piano.clone(), pad]),
@@ -611,6 +788,7 @@ mod tests {
         let status = DeviceStatus {
             names: vec!["Digital Piano".into()],
             connected: Some("Digital Piano".into()),
+            ..DeviceStatus::default()
         };
         assert!(slot.publish(status.clone()));
         assert_eq!(slot.take_change(), Some(status.clone()));

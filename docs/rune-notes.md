@@ -242,6 +242,11 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 - **Hintergrundarbeit mit austauschbarer Funktion:** `rune::task::spawn_reply` nimmt eine `FnOnce + Send`; ein Funktionszeiger im State (`fn(&Song, LoadedFont) -> Result<…>`) lässt sich hineinnehmen. So laufen Tests mit Fake-Uhr statt Audiogerät, über denselben Lade-Weg und dasselbe `poll`.
 - **Test-Falle:** Jeder `rt.frame()` ruft `poll`, und ein schneller Hintergrund-Job kann im nächsten Frame schon fertig sein. Zustände „lädt gerade“ direkt nach `rt.update(…)` prüfen, ohne Frame dazwischen.
 
+## Externes MIDI-Gerät (Schritt 11b)
+- **Popup-Menü mit Untermenü:** `PopupMenu::submenu(titel, PopupMenu)` (auch `submenu_enabled`). Ids müssen über Menü **und** Untermenüs eindeutig sein; die Wahl aus dem Untermenü kommt im selben Callback an wie die anderen. Einen Schieberegler kann ein natives Menü nicht enthalten. Test: `menu.entries()` liefert `PopupEntry::Submenu { title, menu, enabled }`, `menu.find(id)` sucht nur oben (im Untermenü über dessen `PopupMenu::find`).
+- **midir-Ausgang:** `MidiOutput::new`, `ports()`, `port_name`, `connect(&port, name)` → `MidiOutputConnection::send(&[u8])`. Der Scan-Client für Hot-Plug der Ausgänge wird wie beim Eingang im Main-Thread angelegt und in den Watcher geschoben.
+- **rtrb:** `Consumer::peek()` sieht das nächste Element an, ohne es zu nehmen (Sende-Thread: erst senden, wenn seine Zeit gekommen ist).
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

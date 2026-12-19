@@ -450,14 +450,17 @@ fn device_chip(s: &State, m: &Metrics) -> El {
     chip
 }
 
-/// Menü am Gerät: eine Zeile pro Eingang (`device:N`), Trenner, `play-own`; dann die
-/// Klangquelle: SoundFonts (`font:N`, gewählte mit Haken), `font-add`, `font-folder`,
-/// `font-song` („Nur für diesen Song“).
+/// Menü am Gerät, zwei Abschnitte. **Eingabe (Keyboard):** eine Zeile pro Eingang
+/// (`device:N`, das verbundene mit Haken), `play-own`. **Klangquelle:** SoundFonts (`font:N`)
+/// und MIDI-Ausgänge (`out:N`), die spielende mit Haken; mit gewähltem Ausgang das Untermenü
+/// „Latenz-Ausgleich“ (`latency:MS`, `latency-minus`, `latency-plus`); `font-add`,
+/// `font-folder`, `font-song` („Nur für diesen Song“).
 pub fn device_menu(s: &State) -> PopupMenu {
     let connected = s.input.device();
-    let mut menu = PopupMenu::new();
+    let mut menu =
+        PopupMenu::new().item(PopupItem::new("input-header", "Eingabe (Keyboard)").enabled(false));
     if s.input.status.names.is_empty() {
-        menu = menu.item(PopupItem::new("none", "Kein MIDI-Keyboard gefunden").enabled(false));
+        menu = menu.item(PopupItem::new("none", "Kein MIDI-Eingang gefunden").enabled(false));
     }
     for (i, name) in s.input.status.names.iter().enumerate() {
         menu = menu.item(
@@ -489,9 +492,8 @@ fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
             .enabled(false),
         );
     }
-    let chosen = fonts
-        .cli
-        .is_none()
+    let output = fonts.wanted_output();
+    let chosen = (fonts.cli.is_none() && output.is_none())
         .then(|| fonts.wanted_file().map(|f| f.name.as_str()))
         .flatten();
     if fonts.files.is_empty() {
@@ -507,13 +509,62 @@ fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
             PopupItem::new(format!("font:{i}"), title).checked(chosen == Some(f.name.as_str())),
         );
     }
+    for (i, name) in s.input.status.outputs.iter().enumerate() {
+        let suffix = if loading(name) { " (öffnet…)" } else { "" };
+        menu = menu.item(
+            PopupItem::new(format!("out:{i}"), format!("{name} (MIDI-Ausgang){suffix}"))
+                .checked(output == Some(name.as_str())),
+        );
+    }
+    // Gewählt, aber gerade nicht in der Liste (z. B. noch nicht gemeldet): trotzdem zeigen.
+    if let Some(port) = output
+        && !s.input.status.outputs.iter().any(|o| o == port)
+    {
+        menu = menu.item(
+            PopupItem::new("out-chosen", format!("{port} (MIDI-Ausgang)"))
+                .checked(true)
+                .enabled(false),
+        );
+    }
+    if let Some(port) = output {
+        menu = menu.submenu(
+            format!("Latenz-Ausgleich: {} ms", fonts.latency(port)),
+            latency_menu(fonts.latency(port)),
+        );
+    }
     menu.item(PopupItem::new("font-add", "SoundFont hinzufügen…"))
         .item(PopupItem::new("font-folder", "Ordner im Finder zeigen").enabled(fonts.dir.is_some()))
         .item(
             PopupItem::new("font-song", "Nur für diesen Song")
-                .checked(fonts.song.is_some())
-                .enabled(!s.start_screen && !fonts.files.is_empty()),
+                .checked(fonts.own())
+                .enabled(!s.start_screen && (!fonts.files.is_empty() || output.is_some())),
         )
+}
+
+/// Untermenü „Latenz-Ausgleich“: ±1 ms und feste Stufen, die eingestellte mit Haken. Ein
+/// natives Menü kann keinen Schieberegler enthalten (siehe ADR 0013).
+fn latency_menu(current: f64) -> PopupMenu {
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new("latency-minus", "1 ms weniger").enabled(current > 0.0))
+        .item(PopupItem::new("latency-plus", "1 ms mehr"))
+        .separator();
+    let on_step = crate::LATENCY_STEPS_MS
+        .iter()
+        .any(|&ms| f64::from(ms) == current);
+    if !on_step {
+        menu = menu.item(
+            PopupItem::new("latency-current", format!("{current} ms"))
+                .checked(true)
+                .enabled(false),
+        );
+    }
+    for ms in crate::LATENCY_STEPS_MS {
+        menu = menu.item(
+            PopupItem::new(format!("latency:{ms}"), format!("{ms} ms"))
+                .checked(f64::from(ms) == current),
+        );
+    }
+    menu
 }
 
 /// Wahl im Menü am Gerät (Ids siehe [`device_menu`]). `font-add` öffnet den Dialog, daher `tx`.
@@ -522,7 +573,25 @@ pub fn pick_device_menu(s: &mut State, id: &str, tx: &mut Tx) {
         "font-add" => return add_soundfont_dialog(s, tx),
         "font-folder" => return s.reveal_fonts(),
         "font-song" => return s.toggle_font_for_song(),
+        "latency-minus" | "latency-plus" => {
+            let step = if id == "latency-plus" { 1.0 } else { -1.0 };
+            let current = s.fonts.wanted_output().map_or(0.0, |p| s.fonts.latency(p));
+            return s.set_latency(current + step);
+        }
         _ => {}
+    }
+    if let Some(ms) = id
+        .strip_prefix("latency:")
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        return s.set_latency(ms);
+    }
+    if let Some(port) = id
+        .strip_prefix("out:")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| s.input.status.outputs.get(i).cloned())
+    {
+        return s.choose_output(&port);
     }
     if let Some(name) = id
         .strip_prefix("font:")
@@ -1094,6 +1163,7 @@ fn notices(s: &State) -> El {
         ("library-notice", s.library_notice.as_deref()),
         ("audio-notice", s.audio_notice.as_deref()),
         ("input-notice", s.input.notice.as_deref()),
+        ("output-notice", s.output_notice.as_deref()),
         ("font-notice", s.fonts.notice.as_deref()),
     ];
     let mut stack = col().absolute(12.0, 10.0).gap(6.0);
