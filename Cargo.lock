@@ -448,6 +448,8 @@ name = "mypiano-core"
 version = "0.1.0"
 dependencies = [
  "midly",
+ "rtrb",
+ "triple_buffer",
 ]
 
 [[package]]

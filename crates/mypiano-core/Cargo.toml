@@ -9,6 +9,8 @@ publish = false
 # Kein rune*, cpal, midir, rustysynth. Der Compiler prüft das, weil sie hier fehlen.
 [dependencies]
 midly = { workspace = true }
+rtrb = { workspace = true }
+triple_buffer = { workspace = true }
 
 # Test-Helfer (Fakes, `Song::load`, …) auch für die Tests der App: die App schaltet das Feature
 # nur in ihren `[dev-dependencies]` ein, `cfg(test)` gilt ja nur im jeweils getesteten Crate.

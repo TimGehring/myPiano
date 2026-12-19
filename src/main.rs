@@ -38,19 +38,14 @@
 
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
-pub use mypiano_core::{keys, practice, song, theory};
+pub use mypiano_core::{bars, engine, input, keys, midi_out, playback, practice, song, theory};
 
 mod adapters;
 mod app;
-mod bars;
 mod display;
-mod engine;
 mod icons;
-mod input;
 mod library;
 mod menu;
-mod midi_out;
-mod playback;
 mod soundfonts;
 mod style;
 #[cfg(test)]

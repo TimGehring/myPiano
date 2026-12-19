@@ -320,7 +320,7 @@ impl FakeKeyboard {
         self.send(&[0x90, key, 100]);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn up(&mut self, key: u8) {
         self.send(&[0x80, key, 64]);
     }
@@ -372,11 +372,11 @@ impl StatusSlot {
     }
 
     /// Merkt sich den Watcher-Thread, damit eine Wahl ihn sofort weckt.
-    pub(crate) fn set_watcher(&self, thread: Thread) {
+    pub fn set_watcher(&self, thread: Thread) {
         *StatusSlot::lock(&self.watcher) = Some(thread);
     }
 
-    pub(crate) fn take_choice(&self) -> Option<Option<String>> {
+    pub fn take_choice(&self) -> Option<Option<String>> {
         StatusSlot::lock(&self.choice).take()
     }
 
@@ -388,16 +388,16 @@ impl StatusSlot {
         }
     }
 
-    pub(crate) fn take_exclude(&self) -> Option<Option<String>> {
+    pub fn take_exclude(&self) -> Option<Option<String>> {
         StatusSlot::lock(&self.exclude).take()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn take_choice_for_test(&self) -> Option<Option<String>> {
         self.take_choice()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn take_exclude_for_test(&self) -> Option<Option<String>> {
         self.take_exclude()
     }
