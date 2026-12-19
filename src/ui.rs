@@ -15,9 +15,10 @@ use rune::{
 use crate::icons;
 use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
+use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
 use crate::theory::{note_label, note_name};
-use crate::{MIDI_EXTENSIONS, ProgressDrag, RecentItem, State};
+use crate::{DROP_EXTENSIONS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, State};
 
 /// Was die View aus Fenstergröße und Zustand ableitet (eine Stelle für alle Maße).
 struct Metrics {
@@ -105,13 +106,36 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(toolbar(s, &m))
         .child(progress_row(s, &m))
         .child(row().w_full().h(m.body_h).child(side).child(stage(s, &m)))
-        // Drag-and-drop einer MIDI-Datei irgendwo aufs Fenster; andere Dateien prallen ab.
-        .accepts_extensions(&MIDI_EXTENSIONS)
+        // Drag-and-drop irgendwo aufs Fenster: eine MIDI-Datei öffnet den Song, eine SoundFont
+        // kommt in den Ordner und wird genommen; andere Dateien prallen ab.
+        .accepts_extensions(&DROP_EXTENSIONS)
         .on_drop_files(|s: &mut State, files, _| {
             if let Some(path) = files.first() {
-                s.open_song(path);
+                if soundfonts::is_soundfont(path) {
+                    s.add_soundfont(path);
+                } else {
+                    s.open_song(path);
+                }
             }
         })
+}
+
+/// Dialog „SoundFont hinzufügen…“: eine `.sf2` in den Ordner kopieren und nehmen.
+pub fn add_soundfont_dialog(_: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "SoundFont hinzufügen".into(),
+        ..Default::default()
+    }
+    .filter("SoundFont", &soundfonts::EXTENSIONS);
+    tx.open_files(options, |s: &mut State, result, _| match result {
+        Ok(Some(files)) => {
+            if let Some(path) = files.first() {
+                s.add_soundfont(path);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("Dialog: {e:?}"),
+    });
 }
 
 /// Dialog „Öffnen…“ für eine MIDI-Datei (Button, Startbildschirm, Menü Ablage).
@@ -394,8 +418,8 @@ fn device_chip(s: &State, m: &Metrics) -> El {
     let mut chip = row()
         .key("device")
         .role("button")
-        .label(format!("MIDI-Keyboard: {label}"))
-        .help(format!("MIDI-Keyboard: {label}"))
+        .label(format!("MIDI-Keyboard und Klangquelle: {label}"))
+        .help(format!("MIDI-Keyboard: {label} · Klangquelle wählen"))
         .focusable(true)
         .h(st::SMALL_BTN)
         .gap(6.0)
@@ -404,9 +428,10 @@ fn device_chip(s: &State, m: &Metrics) -> El {
         .radius(st::RADIUS_CONTROL)
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
         .on_press(|s: &mut State, tx: &mut Tx| {
-            tx.popup_menu(device_menu(s), "device", |s: &mut State, picked, _| {
+            s.refresh_fonts();
+            tx.popup_menu(device_menu(s), "device", |s: &mut State, picked, tx| {
                 if let Some(id) = picked {
-                    pick_device_menu(s, id);
+                    pick_device_menu(s, id, tx);
                 }
             });
         })
@@ -425,7 +450,9 @@ fn device_chip(s: &State, m: &Metrics) -> El {
     chip
 }
 
-/// Menü am Gerät: eine Zeile pro Eingang (`device:N`), Trenner, `play-own`.
+/// Menü am Gerät: eine Zeile pro Eingang (`device:N`), Trenner, `play-own`; dann die
+/// Klangquelle: SoundFonts (`font:N`, gewählte mit Haken), `font-add`, `font-folder`,
+/// `font-song` („Nur für diesen Song“).
 pub fn device_menu(s: &State) -> PopupMenu {
     let connected = s.input.device();
     let mut menu = PopupMenu::new();
@@ -438,13 +465,73 @@ pub fn device_menu(s: &State) -> PopupMenu {
                 .checked(connected == Some(name.as_str())),
         );
     }
-    menu.separator().item(
+    let menu = menu.separator().item(
         PopupItem::new("play-own", "Meine Töne über die App spielen").checked(s.input.play_own),
-    )
+    );
+    font_menu(s, menu.separator())
 }
 
-pub fn pick_device_menu(s: &mut State, id: &str) {
-    if id == "play-own" {
+fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
+    let fonts = &s.fonts;
+    menu = menu.item(PopupItem::new("font-header", "Klangquelle").enabled(false));
+    let loading = |name: &str| fonts.loading.as_deref() == Some(name);
+    if let Some(cli) = &fonts.cli {
+        let name = cli.file_name().map_or_else(
+            || cli.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        menu = menu.item(
+            PopupItem::new(
+                "font-cli",
+                format!("{} (--soundfont)", soundfonts::title_of(&name)),
+            )
+            .checked(true)
+            .enabled(false),
+        );
+    }
+    let chosen = fonts
+        .cli
+        .is_none()
+        .then(|| fonts.wanted_file().map(|f| f.name.as_str()))
+        .flatten();
+    if fonts.files.is_empty() {
+        menu = menu.item(PopupItem::new("font-none", "Keine SoundFont im Ordner").enabled(false));
+    }
+    for (i, f) in fonts.files.iter().enumerate() {
+        let title = if loading(&f.name) {
+            format!("{} (lädt…)", f.title())
+        } else {
+            f.title().to_owned()
+        };
+        menu = menu.item(
+            PopupItem::new(format!("font:{i}"), title).checked(chosen == Some(f.name.as_str())),
+        );
+    }
+    menu.item(PopupItem::new("font-add", "SoundFont hinzufügen…"))
+        .item(PopupItem::new("font-folder", "Ordner im Finder zeigen").enabled(fonts.dir.is_some()))
+        .item(
+            PopupItem::new("font-song", "Nur für diesen Song")
+                .checked(fonts.song.is_some())
+                .enabled(!s.start_screen && !fonts.files.is_empty()),
+        )
+}
+
+/// Wahl im Menü am Gerät (Ids siehe [`device_menu`]). `font-add` öffnet den Dialog, daher `tx`.
+pub fn pick_device_menu(s: &mut State, id: &str, tx: &mut Tx) {
+    match id {
+        "font-add" => return add_soundfont_dialog(s, tx),
+        "font-folder" => return s.reveal_fonts(),
+        "font-song" => return s.toggle_font_for_song(),
+        _ => {}
+    }
+    if let Some(name) = id
+        .strip_prefix("font:")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| s.fonts.files.get(i))
+        .map(|f| f.name.clone())
+    {
+        s.choose_font(&name);
+    } else if id == "play-own" {
         let on = !s.input.play_own;
         s.set_play_own(on);
     } else if let Some(name) = id
@@ -1007,6 +1094,7 @@ fn notices(s: &State) -> El {
         ("library-notice", s.library_notice.as_deref()),
         ("audio-notice", s.audio_notice.as_deref()),
         ("input-notice", s.input.notice.as_deref()),
+        ("font-notice", s.fonts.notice.as_deref()),
     ];
     let mut stack = col().absolute(12.0, 10.0).gap(6.0);
     for (key, notice) in notices {

@@ -16,4 +16,6 @@
   - [[0010-app-bundle]]
   - [[0011-bibliothek-pro-song]]
   - [[0012-midi-keyboard-und-warte-modus]]
+  - [[0013-externes-midi-geraet-als-klangquelle]] (Entwurf)
+  - [[0014-soundfont-auswahl]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

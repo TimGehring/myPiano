@@ -1,4 +1,4 @@
-//! myPiano – Schritt 10: MIDI-Keyboard und Warte-Modus (`input`, `practice`).
+//! myPiano – Schritt 11a: SoundFont-Auswahl (`soundfonts`), davor MIDI-Keyboard und Warte-Modus.
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -16,9 +16,12 @@
 //! - `cargo run` öffnet das Fenster mit dem Startbildschirm, `--song PFAD` direkt einen Song
 //! - `rune bundle` baut `target/bundle/myPiano.app` (Konfiguration in Cargo.toml), installieren
 //!   mit `scripts/install.sh`. Im Bundle öffnen `.mid`/`.midi` per Finder in myPiano
-//! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
-//!   `~/Library/Application Support/myPiano/soundfonts/`. Geladen wird im Hintergrund („Lädt
-//!   Klänge…“), bis dahin und ohne SoundFont läuft die App stumm mit der Wanduhr
+//! - Klang: die im Menü am Gerät („Klangquelle“) gewählte `*.sf2` aus
+//!   `~/Library/Application Support/myPiano/soundfonts/` (global oder pro Song), ohne Wahl die
+//!   erste; `--soundfont PFAD.sf2` gilt, bis im Menü gewählt wird. Eine `.sf2` aufs Fenster
+//!   ziehen fügt sie hinzu. Geladen wird im Hintergrund („Lädt Klänge…“), bis dahin und ohne
+//!   SoundFont läuft die App stumm mit der Wanduhr; ein Wechsel spielt bis zum Umschalten mit
+//!   der alten weiter
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer und Latenz
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
@@ -40,6 +43,7 @@ mod menu;
 mod playback;
 mod practice;
 mod song;
+mod soundfonts;
 mod style;
 mod theory;
 mod ui;
@@ -74,6 +78,8 @@ const START_TITLE: &str = "myPiano";
 
 /// Dateiendungen, die „Öffnen…“ und Drag-and-drop annehmen.
 pub const MIDI_EXTENSIONS: [&str; 2] = ["mid", "midi"];
+/// Was aufs Fenster fallen darf: MIDI-Dateien und SoundFonts.
+pub const DROP_EXTENSIONS: [&str; 3] = ["mid", "midi", soundfonts::EXTENSION];
 
 /// A note as the roll draws it (song seconds as `f32`).
 pub struct RollNote {
@@ -159,7 +165,136 @@ enum Driver {
 }
 
 /// Ergebnis des Hintergrund-Ladens: laufende Audio-Ausgabe oder lesbarer Grund.
-type AudioResult = Result<audio::AudioOutput, String>;
+type AudioResult = Result<AudioReady, String>;
+
+/// Laufender Ton für `install_audio`: Uhr, geladene SoundFont, fehlende Instrumente.
+pub struct AudioReady {
+    clock: Arc<dyn Clock>,
+    font: audio::LoadedFont,
+    missing: Vec<String>,
+    description: String,
+    /// Die echte Audio-Uhr (für `--sync-test`), in Tests keine.
+    sync: Option<Arc<audio::AudioClock>>,
+}
+
+/// Startet den Ton für einen Song mit einer geladenen SoundFont. Im Fenster
+/// [`start_audio_output`], in Tests eine Fake-Uhr (nie ein echtes Audiogerät).
+type AudioStarter = fn(&song::Song, audio::LoadedFont) -> AudioResult;
+
+fn start_audio_output(song: &song::Song, font: audio::LoadedFont) -> AudioResult {
+    let out = audio::start(song, font)?;
+    Ok(AudioReady {
+        clock: out.clock.clone(),
+        font: out.font,
+        missing: out.missing,
+        description: out.description,
+        sync: Some(out.clock),
+    })
+}
+
+/// Wie lange der Hinweis zur Klangquelle stehen bleibt (Sekunden).
+const FONT_NOTICE_S: f64 = 6.0;
+
+/// Woher die SoundFont für den nächsten Stream kommt.
+enum FontSource {
+    /// Schon geladen (gleicher Pfad): nur ein neuer Stream.
+    Reuse(audio::LoadedFont),
+    Path(PathBuf),
+    /// Hinzufügen: erst lesen (nur gültige SF2 kommen in den Ordner), dann hineinkopieren.
+    Import {
+        src: PathBuf,
+        dir: PathBuf,
+    },
+    /// Keine da: der Grund.
+    Missing(String),
+}
+
+/// Was der laufende Ladevorgang ist (für Hinweise und Rückfall bei Fehlern).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadKind {
+    /// Erster Ton oder neuer Song: Bis dahin ist es still.
+    Start,
+    /// Andere SoundFont, während die alte spielt.
+    Switch,
+    /// SoundFont hinzufügen (Dialog oder Drag-and-drop) und gleich nehmen.
+    Import,
+}
+
+/// Klangquelle (Schritt 11a): SoundFonts im Ordner, Wahl global und pro Song, Hinweis.
+pub struct FontState {
+    /// `soundfonts/` neben der Bibliothek. `None` ohne Bibliotheksordner (headless).
+    pub dir: Option<PathBuf>,
+    /// Inhalt des Ordners (neu gelesen beim Öffnen des Menüs und nach jedem Laden).
+    pub files: Vec<soundfonts::FontFile>,
+    /// Globale Wahl (Dateiname).
+    pub global: Option<String>,
+    /// Eigene Wahl des offenen Songs („Nur für diesen Song“).
+    pub song: Option<String>,
+    /// `--soundfont PFAD`: gilt, bis im Menü gewählt wird.
+    pub cli: Option<PathBuf>,
+    /// Lädt gerade (Dateiname, fürs Menü), und was für ein Laden das ist.
+    pub loading: Option<String>,
+    load_kind: LoadKind,
+    /// Wartet auf den nächsten Ladevorgang: diese Datei hinzufügen.
+    import: Option<PathBuf>,
+    /// Fehlende Instrumente oder ein Fehler beim Wechsel/Hinzufügen. Verschwindet nach
+    /// [`FONT_NOTICE_S`] (`notice_until`, in `poll` gesetzt).
+    pub notice: Option<String>,
+    notice_until: Option<f64>,
+    /// „Ordner im Finder zeigen“ (in Tests ersetzt, nie ein echter Finder).
+    reveal: fn(&Path) -> Result<(), String>,
+}
+
+impl FontState {
+    fn new() -> FontState {
+        FontState {
+            dir: None,
+            files: Vec::new(),
+            global: None,
+            song: None,
+            cli: arg_value("--soundfont").map(PathBuf::from),
+            loading: None,
+            load_kind: LoadKind::Start,
+            import: None,
+            notice: None,
+            notice_until: None,
+            reveal: soundfonts::reveal,
+        }
+    }
+
+    /// Gewählter Name: die des Songs, sonst die globale.
+    pub fn wanted(&self) -> Option<&str> {
+        self.song.as_deref().or(self.global.as_deref())
+    }
+
+    /// Die Datei, die spielen soll (gewählt, sonst die erste im Ordner).
+    pub fn wanted_file(&self) -> Option<&soundfonts::FontFile> {
+        soundfonts::pick(&self.files, self.wanted())
+    }
+
+    pub fn refresh(&mut self) {
+        self.files = self
+            .dir
+            .as_deref()
+            .map(soundfonts::list)
+            .unwrap_or_default();
+    }
+
+    fn set_notice(&mut self, notice: Option<String>) {
+        self.notice = notice;
+        self.notice_until = None;
+    }
+
+    /// Wahl setzen: für den Song, wenn er eine eigene hat, sonst global.
+    fn choose(&mut self, name: String) {
+        self.cli = None;
+        if self.song.is_some() {
+            self.song = Some(name);
+        } else {
+            self.global = Some(name);
+        }
+    }
+}
 
 pub struct State {
     pub song: Arc<song::Song>,
@@ -187,6 +322,12 @@ pub struct State {
     pub song_notice: Option<String>,
     /// Geladene SoundFont, für den Stream des nächsten Songs.
     font: Option<audio::LoadedFont>,
+    /// Klangquelle: SoundFonts im Ordner und Wahl.
+    pub fonts: FontState,
+    /// Startet den Ton (in Tests ersetzt).
+    starter: AudioStarter,
+    /// Spielt gerade eine Audio-Uhr (sonst Wand- oder virtuelle Uhr, still)?
+    audio_live: bool,
     /// Läuft gerade: SoundFont laden und Stream starten (`rune::task::spawn_reply`).
     audio_load: Option<rune::task::Reply<AudioResult>>,
     /// Aus `setup` (nur im Fenster): erzwingt einen Frame, wenn Hintergrundarbeit fertig ist.
@@ -254,6 +395,8 @@ struct Persisted {
     note_names: bool,
     sidebar: Option<SidebarChoice>,
     play_own: bool,
+    font_global: Option<String>,
+    font_song: Option<String>,
 }
 
 impl Persisted {
@@ -267,6 +410,8 @@ impl Persisted {
             && self.note_names == s.show_note_names
             && self.sidebar == s.sidebar_choice.get()
             && self.play_own == s.input.play_own
+            && self.font_global == s.fonts.global
+            && self.font_song == s.fonts.song
             && (s.clock.is_playing() || self.position_s == s.clock.position())
     }
 
@@ -279,6 +424,8 @@ impl Persisted {
         self.note_names = s.show_note_names;
         self.sidebar = s.sidebar_choice.get();
         self.play_own = s.input.play_own;
+        self.font_global.clone_from(&s.fonts.global);
+        self.font_song.clone_from(&s.fonts.song);
         if !s.clock.is_playing() {
             self.position_s = s.clock.position();
         }
@@ -438,6 +585,9 @@ impl State {
             audio_notice,
             song_notice: None,
             font: None,
+            fonts: FontState::new(),
+            starter: start_audio_output,
+            audio_live: false,
             audio_load: None,
             wake: None,
             sync_test: false,
@@ -513,6 +663,13 @@ impl State {
         self.show_note_names = library.globals.note_names;
         self.sidebar_choice.set(library.globals.sidebar);
         self.set_play_own(library.globals.play_own_notes);
+        self.fonts.global = library.globals.soundfont.clone();
+        if let Some(store) = &store
+            && self.fonts.dir.is_none()
+        {
+            self.fonts.dir = Some(store.dir().join("soundfonts"));
+        }
+        self.fonts.refresh();
         self.library = library;
         self.store = store;
         self.library_notice = notice;
@@ -530,6 +687,7 @@ impl State {
             loop_span: self.loop_range,
             loop_on: self.loop_on,
             position_s,
+            soundfont: self.fonts.song.clone(),
         }
     }
 
@@ -543,6 +701,7 @@ impl State {
             note_names: self.show_note_names,
             sidebar: self.sidebar_choice.get(),
             play_own_notes: self.input.play_own,
+            soundfont: self.fonts.global.clone(),
         };
     }
 
@@ -652,6 +811,7 @@ impl State {
     /// Gespeicherte Einstellungen auf den gerade geladenen Song anwenden: Stimmen per ID (neue
     /// mit Vorschlag), Tempo, Loop und Position, soweit sie in den Song passen.
     fn apply_settings(&mut self, saved: &SongSettings) {
+        self.fonts.song = saved.soundfont.clone();
         self.mix = library::restore_mix(&self.song.voices, &saved.voices);
         self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);
@@ -1024,6 +1184,104 @@ impl State {
         }
     }
 
+    // ─────────── Klangquelle ───────────
+
+    /// Ordner neu lesen (beim Öffnen des Menüs: im Finder Hinzugefügtes erscheint).
+    pub fn refresh_fonts(&mut self) {
+        self.fonts.refresh();
+    }
+
+    /// SoundFont aus dem Menü. Die alte spielt weiter, bis die neue geladen ist (Hintergrund),
+    /// dann übernimmt die neue an derselben Stelle.
+    pub fn choose_font(&mut self, name: &str) {
+        self.fonts.choose(name.to_owned());
+        self.reload_font_if_needed();
+    }
+
+    /// „Nur für diesen Song“: an = die gerade gewählte gilt für diesen Song; aus = wieder die
+    /// globale (lädt, wenn sie eine andere ist).
+    pub fn toggle_font_for_song(&mut self) {
+        if self.start_screen {
+            return;
+        }
+        if self.fonts.song.take().is_none() {
+            self.fonts.song = self.fonts.wanted_file().map(|f| f.name.clone());
+        }
+        self.reload_font_if_needed();
+    }
+
+    /// Lädt neu, wenn die gewünschte SoundFont nicht die geladene ist.
+    fn reload_font_if_needed(&mut self) {
+        let wanted = self
+            .fonts
+            .cli
+            .clone()
+            .or_else(|| self.fonts.wanted_file().map(|f| f.path.clone()));
+        let loaded = self.font.as_ref().map(|f| f.path.clone());
+        if wanted.is_some() && wanted != loaded {
+            self.fonts.load_kind = if self.audio_live {
+                LoadKind::Switch
+            } else {
+                LoadKind::Start
+            };
+            self.start_audio_loading(self.wake.clone());
+        }
+    }
+
+    /// „SoundFont hinzufügen…“ und Drag-and-drop: in den Ordner kopieren und nehmen. Im Fenster
+    /// im Hintergrund (erst lesen, dann kopieren, dann umschalten), headless sofort ohne Ton.
+    pub fn add_soundfont(&mut self, path: &Path) {
+        let Some(dir) = self.fonts.dir.clone() else {
+            self.fonts.set_notice(Some(
+                "SoundFont nicht hinzugefügt: kein SoundFont-Ordner".into(),
+            ));
+            return;
+        };
+        if matches!(self.driver, Driver::Threaded { .. }) {
+            // Scheitert es ohne laufenden Ton, kommt der Grund wie beim Start („Ohne Ton“).
+            self.fonts.import = Some(path.to_path_buf());
+            self.fonts.load_kind = LoadKind::Import;
+            self.start_audio_loading(self.wake.clone());
+            return;
+        }
+        match soundfonts::import(path, &dir) {
+            Ok(dest) => {
+                self.fonts.refresh();
+                if let Some(name) = dest.file_name() {
+                    self.fonts.choose(name.to_string_lossy().into_owned());
+                }
+            }
+            Err(e) => self
+                .fonts
+                .set_notice(Some(format!("SoundFont nicht hinzugefügt: {e}"))),
+        }
+    }
+
+    /// „Ordner im Finder zeigen“.
+    pub fn reveal_fonts(&mut self) {
+        let Some(dir) = self.fonts.dir.clone() else {
+            return;
+        };
+        if let Err(e) = (self.fonts.reveal)(&dir) {
+            self.fonts.set_notice(Some(e));
+        }
+    }
+
+    /// In `poll`: Hinweis zur Klangquelle nach [`FONT_NOTICE_S`] ausblenden. `true`, wenn er
+    /// gerade verschwunden ist (View neu).
+    fn expire_font_notice(&mut self, t: f64, tx: &mut Tx) -> bool {
+        if self.fonts.notice.is_none() {
+            return false;
+        }
+        let until = *self.fonts.notice_until.get_or_insert(t + FONT_NOTICE_S);
+        if t >= until {
+            self.fonts.set_notice(None);
+            return true;
+        }
+        tx.wake_after(Duration::from_secs_f64(until - t));
+        false
+    }
+
     /// Öffnet eine MIDI-Datei. Ist sie nicht lesbar, bleibt der alte Song (oder der
     /// Startbildschirm), mit Hinweis. Kennt die Bibliothek den Song (per Hash, sonst per
     /// Pfad), kommen seine Einstellungen zurück; vorher gehen die des alten Songs hinein.
@@ -1070,6 +1328,7 @@ impl State {
         self.loop_preview = None;
         self.scrub.set(None);
         self.clock.set_loop(None);
+        self.fonts.song = None;
         if let Some(saved) = saved {
             self.apply_settings(saved);
         }
@@ -1077,6 +1336,8 @@ impl State {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
             switch.switch_to(Arc::new(WallClock::new()));
+            self.audio_live = false;
+            self.fonts.load_kind = LoadKind::Start;
             // Ohne Waker lief `setup` noch nicht (Datei per Finder beim Start, `on_open_files`
             // vor dem ersten Frame): `setup` startet das Laden gleich selbst, mit Waker und
             // für diesen Song. Sonst lüde die SoundFont zweimal.
@@ -1097,14 +1358,47 @@ impl State {
             return;
         }
         let song = self.song.clone();
-        let font = self.font.clone();
-        if font.is_none() {
+        let source = self.font_source();
+        if self.font.is_none() {
             self.audio_notice = Some(LOADING_NOTICE.to_string());
         }
-        let cli = arg_value("--soundfont").map(PathBuf::from);
-        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, font, cli)) {
+        self.fonts.loading = match &source {
+            FontSource::Reuse(_) | FontSource::Missing(_) => None,
+            FontSource::Path(p) | FontSource::Import { src: p, .. } => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned())
+            }
+        };
+        let starter = self.starter;
+        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starter)) {
             Ok(reply) => self.audio_load = Some(reply),
-            Err(e) => self.install_clock(Err(format!("Laden nicht gestartet: {e}"))),
+            Err(e) => self.install_audio(Err(format!("Laden nicht gestartet: {e}"))),
+        }
+    }
+
+    /// Welche SoundFont der nächste Stream bekommt: eine hinzuzufügende, sonst `--soundfont`,
+    /// sonst die gewählte (bzw. erste) im Ordner. Ist sie schon geladen, wird sie
+    /// wiederverwendet.
+    fn font_source(&mut self) -> FontSource {
+        if let Some(src) = self.fonts.import.take() {
+            return match self.fonts.dir.clone() {
+                Some(dir) => FontSource::Import { src, dir },
+                None => FontSource::Missing("kein SoundFont-Ordner".into()),
+            };
+        }
+        let path = self
+            .fonts
+            .cli
+            .clone()
+            .or_else(|| self.fonts.wanted_file().map(|f| f.path.clone()));
+        match path {
+            Some(path) => match &self.font {
+                Some(font) if font.path == path => FontSource::Reuse(font.clone()),
+                _ => FontSource::Path(path),
+            },
+            None => FontSource::Missing(match &self.fonts.dir {
+                Some(dir) => format!("keine SoundFont (*.sf2) in {}", dir.display()),
+                None => "kein SoundFont-Ordner".into(),
+            }),
         }
     }
 
@@ -1120,15 +1414,49 @@ impl State {
     }
 
     fn install_audio(&mut self, result: AudioResult) {
-        let clock = result.map(|output| {
-            eprintln!("Audio: {}", output.description);
-            if self.sync_test {
-                spawn_sync_report(output.clock.clone());
+        let kind = self.fonts.load_kind;
+        self.fonts.load_kind = LoadKind::Start;
+        self.fonts.loading = None;
+        match result {
+            Ok(output) => {
+                eprintln!("Audio: {}", output.description);
+                if !output.missing.is_empty() {
+                    eprintln!(
+                        "SoundFont {}: es fehlen {} (Ersatz: das Preset mit der kleinsten Nummer, \
+                         in GM-SoundFonts Programm 0)",
+                        output.font.name,
+                        output.missing.join(", ")
+                    );
+                }
+                if self.sync_test
+                    && let Some(clock) = &output.sync
+                {
+                    spawn_sync_report(clock.clone());
+                }
+                if kind == LoadKind::Import {
+                    self.fonts.refresh();
+                    self.fonts.choose(output.font.name.clone());
+                }
+                self.fonts
+                    .set_notice(soundfonts::missing_notice(&output.missing));
+                self.font = Some(output.font);
+                self.install_clock(Ok(output.clock));
             }
-            self.font = Some(output.font);
-            output.clock as Arc<dyn Clock>
-        });
-        self.install_clock(clock);
+            // Wechsel oder Hinzufügen gescheitert, während die alte SoundFont spielt: Sie
+            // spielt weiter, die Wahl geht auf sie zurück.
+            Err(reason) if kind != LoadKind::Start && self.audio_live => {
+                eprintln!("SoundFont: {reason}");
+                if kind == LoadKind::Switch
+                    && let Some(font) = &self.font
+                {
+                    let name = font.name.clone();
+                    self.fonts.choose(name);
+                }
+                self.fonts
+                    .set_notice(Some(format!("SoundFont nicht geladen: {reason}")));
+            }
+            Err(reason) => self.install_clock(Err(reason)),
+        }
     }
 
     /// Ton da: auf die Audio-Uhr umschalten (an der aktuellen Position, Play/Pause und Tempo
@@ -1138,8 +1466,11 @@ impl State {
         match clock {
             Ok(clock) => {
                 if let Driver::Threaded { switch, .. } = &self.driver {
-                    switch.switch_to(clock);
+                    // Die alte Uhr hält an (Noten los), klingt aber noch aus, bevor ihr Stream
+                    // endet: nicht sofort fallen lassen.
+                    retire_clock(switch.switch_to(clock));
                 }
+                self.audio_live = true;
                 for (voice, m) in self.mix.iter().enumerate() {
                     if !m.audible {
                         self.clock.set_voice_gain(voice, m.gain());
@@ -1188,21 +1519,38 @@ fn first_midi(files: &[PathBuf]) -> Option<&Path> {
     })
 }
 
-/// Läuft im Hintergrund: SoundFont suchen und laden (wenn `font` noch fehlt), Stream starten.
-/// Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
-fn load_audio(
-    song: &song::Song,
-    font: Option<audio::LoadedFont>,
-    cli: Option<PathBuf>,
-) -> AudioResult {
-    let font = match font {
-        Some(font) => font,
-        None => {
-            let path = audio::find_soundfont(cli.as_deref(), audio::soundfont_dir().as_deref())?;
-            audio::load_soundfont(&path)?
+/// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), Stream
+/// starten. Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
+fn load_audio(song: &song::Song, source: FontSource, starter: AudioStarter) -> AudioResult {
+    let font = match source {
+        FontSource::Reuse(font) => font,
+        FontSource::Path(path) => audio::load_soundfont(&path)?,
+        FontSource::Import { src, dir } => {
+            let mut font = audio::load_soundfont(&src)?;
+            let dest = soundfonts::import(&src, &dir)?;
+            font.name = dest
+                .file_name()
+                .map_or_else(|| font.name.clone(), |n| n.to_string_lossy().into_owned());
+            font.path = dest;
+            font
         }
+        FontSource::Missing(reason) => return Err(reason),
     };
-    audio::start(song, font)
+    starter(song, font)
+}
+
+/// Eine abgelöste Uhr: kurz ausklingen lassen (Release der losgelassenen Noten), dann fällt sie
+/// und mit ihr ihr Stream. Eigener Thread, damit der UI-Thread nicht wartet.
+fn retire_clock(old: Arc<dyn Clock>) {
+    let spawned = std::thread::Builder::new()
+        .name("retire-clock".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(old);
+        });
+    if let Err(e) = spawned {
+        eprintln!("Audio: alte Uhr sofort beendet ({e})");
+    }
 }
 
 /// `--sync-test`: druckt jede Sekunde Puffergröße und Latenz, damit sie sich neben dem Hören
@@ -1262,6 +1610,8 @@ fn initial_state(menu: Option<AppHandle<State>>) -> State {
     if !headless {
         s.menu = menu;
         let store = Store::default_location();
+        // SoundFonts auch dann aus dem Ordner, wenn die Bibliothek nicht beschreibbar ist.
+        s.fonts.dir = store.as_ref().map(|st| st.dir().join("soundfonts"));
         let loaded = store.as_ref().map(Store::load);
         let (library, notice, writable) = loaded.map_or((Library::default(), None, false), |l| {
             (l.library, l.notice, l.writable)
@@ -1313,7 +1663,7 @@ fn setup(s: &mut State, wake: Waker) {
 /// baut dann die View neu (Hinweis weg). Headless (Snapshots, Traces, Tests): virtuelle Zeit
 /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let notice_changed = s.persist(t, tx);
+    let notice_changed = s.persist(t, tx) | s.expire_font_notice(t, tx);
     let devices_changed = s.poll_devices();
     if s.poll_audio_loading() {
         return true;
@@ -3094,7 +3444,8 @@ mod tests {
         let rt = runtime_with(&dir);
         assert!(!rt.state.input.play_own);
         let mut rt = rt;
-        change(&mut rt, |s| ui::pick_device_menu(s, "play-own"));
+        rt.update(|s, tx| ui::pick_device_menu(s, "play-own", tx));
+        rt.frame(0.0);
         assert!(rt.state.input.play_own);
         rt.frame(1.1);
         assert!(saved_text(&dir).contains("\"play_own_notes\": true"));
@@ -3129,5 +3480,357 @@ mod tests {
                 (62, 0, true)
             ]
         );
+    }
+
+    // ─────────── Klangquelle (SoundFonts) ───────────
+
+    /// Uhren, die der Fake-Start für eine SoundFont angelegt hat (Dateiname → Uhr). Namen sind
+    /// pro Test eindeutig, Tests laufen parallel.
+    static FAKE_CLOCKS: std::sync::Mutex<Vec<(String, Arc<VirtualClock>)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Wie `start_audio_output`, aber ohne Audiogerät: eine virtuelle Uhr.
+    fn fake_start(song: &song::Song, font: audio::LoadedFont) -> AudioResult {
+        let clock = Arc::new(VirtualClock::new());
+        FAKE_CLOCKS
+            .lock()
+            .unwrap()
+            .push((font.name.clone(), clock.clone()));
+        Ok(AudioReady {
+            clock,
+            missing: soundfonts::missing_instruments(&song.voices, &font.presets()),
+            description: format!("Test, {}", font.name),
+            font,
+            sync: None,
+        })
+    }
+
+    fn fake_clock(name: &str) -> Arc<VirtualClock> {
+        FAKE_CLOCKS
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| c.clone())
+            .unwrap_or_else(|| panic!("keine Uhr für {name}"))
+    }
+
+    /// Ordner `soundfonts/` in der Test-Bibliothek mit diesen SoundFonts (Name, Presets).
+    fn font_dir(dir: &TempDir, fonts: &[(&str, &[(u16, u16)])]) -> PathBuf {
+        let fonts_dir = dir.0.join("soundfonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        for (name, presets) in fonts {
+            soundfonts::write_test_sf2(&fonts_dir.join(name), presets);
+        }
+        fonts_dir
+    }
+
+    /// Wie im Fenster (Wanduhr, Laden im Hintergrund), aber mit Fake-Start und Test-Bibliothek.
+    fn font_runtime(dir: &TempDir) -> Runtime<State> {
+        let mut s = State::start_screen_state(false);
+        s.wake = Some(Arc::new(|| {}));
+        s.starter = fake_start;
+        let loaded = dir.store().load();
+        s.attach_library(loaded.library, Some(dir.store()), loaded.notice);
+        let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt
+    }
+
+    /// Bis das Laden im Hintergrund fertig ist.
+    fn wait_loaded(rt: &mut Runtime<State>) {
+        for _ in 0..500 {
+            rt.frame(0.0);
+            if rt.state.audio_load.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("Laden kam nicht zurück");
+    }
+
+    fn pick(rt: &mut Runtime<State>, id: &'static str) {
+        rt.update(move |s, tx| ui::pick_device_menu(s, id, tx));
+        rt.frame(0.0);
+    }
+
+    fn loaded_font(rt: &Runtime<State>) -> Option<String> {
+        rt.state.font.as_ref().map(|f| f.name.clone())
+    }
+
+    const PIANO_GM: &[(u16, u16)] = &[(0, 0), (0, 40), (128, 0)];
+    const STRINGS_ONLY: &[(u16, u16)] = &[(0, 40)];
+
+    /// Ohne Wahl spielt die erste SoundFont des Ordners; das Menü zeigt alle unter
+    /// „Klangquelle“, die spielende mit Haken.
+    #[test]
+    fn the_menu_lists_the_soundfonts_and_checks_the_playing_one() {
+        let dir = TempDir::new("fonts-menu");
+        font_dir(&dir, &[("menu-b.sf2", PIANO_GM), ("menu-a.sf2", PIANO_GM)]);
+        std::fs::write(dir.0.join("soundfonts/liesmich.txt"), b"x").unwrap();
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("menu-a.sf2"));
+        assert!(rt.state.audio_notice.is_none());
+
+        click(&mut rt, "device");
+        let menu = rt.popup_menu().expect("Menü offen").clone();
+        assert!(menu.find("font-header").is_some_and(|i| !i.is_enabled()));
+        let a = menu.find("font:0").unwrap();
+        assert_eq!(a.title(), "menu-a");
+        assert!(a.is_checked());
+        assert!(menu.find("font:1").is_some_and(|i| !i.is_checked()));
+        assert!(menu.find("font:2").is_none(), "nur .sf2");
+        assert!(menu.find("font-add").is_some_and(|i| i.is_enabled()));
+        assert!(menu.find("font-folder").is_some_and(|i| i.is_enabled()));
+        assert!(menu.find("font-song").is_some_and(|i| !i.is_checked()));
+        rt.resolve_popup(None).unwrap();
+    }
+
+    /// Wechsel: Die alte SoundFont spielt weiter, bis die neue geladen ist; dann übernimmt
+    /// die neue an derselben Stelle (kein Sprung in der Roll), die alte hält an.
+    #[test]
+    fn switching_soundfonts_keeps_playing_and_the_position() {
+        let dir = TempDir::new("fonts-switch");
+        font_dir(
+            &dir,
+            &[("switch-a.sf2", PIANO_GM), ("switch-b.sf2", PIANO_GM)],
+        );
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        let old = fake_clock("switch-a.sf2");
+        rt.state.seek(3.0);
+        rt.state.toggle_play();
+        old.set_time(0.0);
+        old.set_time(1.5); // 1,5 s gespielt: 4,5 s
+        rt.frame(0.0);
+        let before = rt.state.clock.position();
+        assert!((before - 4.5).abs() < 1e-6, "{before}");
+        // Wo die Roll bei dieser Position steht (ohne Display-Thread im Test selbst gesetzt).
+        let expected = LiveTargets::new(&rt.state.timeline);
+        expected.show(&rt.state.timeline.frame(before), &mut ShowCache::default());
+        let roll_expected = expected.roll_offset.get();
+
+        // Wahl ohne Frame danach: Das Ergebnis holt erst `poll` ab.
+        rt.update(|s, tx| ui::pick_device_menu(s, "font:1", tx));
+        assert_eq!(rt.state.fonts.loading.as_deref(), Some("switch-b.sf2"));
+        let menu = ui::device_menu(&rt.state);
+        assert_eq!(menu.find("font:1").unwrap().title(), "switch-b (lädt…)");
+        assert!(
+            menu.find("font:1").unwrap().is_checked(),
+            "Haken gleich bei der Wahl"
+        );
+        assert!(old.is_playing(), "die alte spielt, bis die neue da ist");
+        assert_eq!(loaded_font(&rt).as_deref(), Some("switch-a.sf2"));
+
+        wait_loaded(&mut rt);
+        let new = fake_clock("switch-b.sf2");
+        assert_eq!(loaded_font(&rt).as_deref(), Some("switch-b.sf2"));
+        assert!(!old.is_playing(), "alte angehalten (Noten los)");
+        assert!(new.is_playing());
+        assert!((rt.state.clock.position() - before).abs() < 1e-6);
+        rt.frame(0.0);
+        let roll_after = rt.state.live.roll_offset.get();
+        assert!(
+            (roll_after[1] - roll_expected[1]).abs() < 0.5,
+            "{roll_expected:?} → {roll_after:?}"
+        );
+        assert!(rt.state.fonts.loading.is_none());
+        assert!(rt.state.fonts.notice.is_none(), "alle Instrumente da");
+    }
+
+    /// Fehlende Programme: rustysynth nimmt Programm 0 (bzw. das kleinste Preset), die App sagt
+    /// kurz, wie viele fehlen; nach ein paar Sekunden ist der Hinweis weg.
+    #[test]
+    fn missing_instruments_show_a_short_notice() {
+        let dir = TempDir::new("fonts-missing");
+        font_dir(&dir, &[("missing-strings.sf2", STRINGS_ONLY)]);
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        // test.mid hat keine Program Changes: alle Stimmen Programm 0 (Flügel).
+        assert_eq!(
+            rt.state.fonts.notice.as_deref(),
+            Some("1 Instrument fehlt in dieser SoundFont")
+        );
+        rt.frame(0.0);
+        assert!(rt.find("font-notice").is_some());
+        rt.frame(FONT_NOTICE_S - 1.0);
+        assert!(rt.find("font-notice").is_some());
+        rt.frame(1.1);
+        rt.frame(0.0);
+        assert!(rt.find("font-notice").is_none());
+    }
+
+    /// Wahl global in `library.json`; „Nur für diesen Song“ merkt sie beim Song, andere Songs
+    /// behalten die globale.
+    #[test]
+    fn soundfont_choice_is_saved_globally_and_per_song() {
+        let dir = TempDir::new("fonts-save");
+        font_dir(&dir, &[("save-a.sf2", PIANO_GM), ("save-b.sf2", PIANO_GM)]);
+        let one = copy_song(&dir, DEFAULT_SONG, "eins.mid");
+        let two = copy_song(&dir, FORMAT0_SONG, "zwei.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &one);
+        pick(&mut rt, "font:1");
+        assert_eq!(rt.state.fonts.global.as_deref(), Some("save-b.sf2"));
+        // Für Song eins: a.
+        pick(&mut rt, "font-song");
+        assert_eq!(rt.state.fonts.song.as_deref(), Some("save-b.sf2"));
+        pick(&mut rt, "font:0");
+        assert_eq!(rt.state.fonts.song.as_deref(), Some("save-a.sf2"));
+        assert_eq!(rt.state.fonts.global.as_deref(), Some("save-b.sf2"));
+        open(&mut rt, &two);
+        assert_eq!(rt.state.fonts.wanted(), Some("save-b.sf2"));
+        rt.frame(1.1);
+        let saved = library::from_json(&saved_text(&dir)).unwrap();
+        assert_eq!(saved.globals.soundfont.as_deref(), Some("save-b.sf2"));
+
+        let mut rt = restart(rt, &dir);
+        assert_eq!(rt.state.fonts.global.as_deref(), Some("save-b.sf2"));
+        open(&mut rt, &one);
+        assert_eq!(rt.state.fonts.wanted(), Some("save-a.sf2"));
+        // Wieder aus: global.
+        pick(&mut rt, "font-song");
+        assert_eq!(rt.state.fonts.wanted(), Some("save-b.sf2"));
+    }
+
+    /// Hinzufügen (Drag-and-drop wie Dialog): Kopie in den Ordner, gleich gewählt; die Quelle
+    /// bleibt unverändert, andere Dateien prallen ab.
+    #[test]
+    fn dropping_a_soundfont_adds_and_selects_it() {
+        let dir = TempDir::new("fonts-drop");
+        font_dir(&dir, &[("drop-a.sf2", PIANO_GM)]);
+        let elsewhere = TempDir::new("fonts-drop-src");
+        let src = elsewhere.0.join("Neu.sf2");
+        soundfonts::write_test_sf2(&src, STRINGS_ONLY);
+        let original = std::fs::read(&src).unwrap();
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = runtime_with(&dir);
+        open(&mut rt, &song);
+        let root = rect(&rt, "toolbar");
+        rt.drop_files(vec![src.clone()], Some((root[0] + 200.0, 400.0)));
+        rt.frame(0.0);
+        assert_eq!(rt.state.fonts.global.as_deref(), Some("Neu.sf2"));
+        assert!(dir.0.join("soundfonts/Neu.sf2").is_file());
+        assert_eq!(std::fs::read(&src).unwrap(), original);
+        assert_eq!(rt.state.fonts.files.len(), 2);
+        assert_eq!(rt.state.song_title, "song", "Song bleibt offen");
+    }
+
+    /// Im Fenster: erst lesen, dann kopieren, dann umschalten. Eine kaputte Datei kommt nicht
+    /// in den Ordner, und die alte SoundFont spielt weiter.
+    #[test]
+    fn adding_in_the_window_loads_first_and_keeps_broken_files_out() {
+        let dir = TempDir::new("fonts-add");
+        font_dir(&dir, &[("add-a.sf2", PIANO_GM)]);
+        let elsewhere = TempDir::new("fonts-add-src");
+        let good = elsewhere.0.join("add-neu.sf2");
+        soundfonts::write_test_sf2(&good, PIANO_GM);
+        let broken = elsewhere.0.join("add-kaputt.sf2");
+        std::fs::write(&broken, b"RIFF kaputt").unwrap();
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+
+        change(&mut rt, move |s| s.add_soundfont(&broken));
+        wait_loaded(&mut rt);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("add-a.sf2"));
+        assert!(!dir.0.join("soundfonts/add-kaputt.sf2").exists());
+        let notice = rt.state.fonts.notice.clone().unwrap();
+        assert!(
+            notice.starts_with("SoundFont nicht geladen: add-kaputt.sf2"),
+            "{notice}"
+        );
+        assert!(rt.state.audio_notice.is_none(), "kein „Ohne Ton“");
+
+        change(&mut rt, move |s| s.add_soundfont(&good));
+        wait_loaded(&mut rt);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("add-neu.sf2"));
+        assert_eq!(rt.state.fonts.global.as_deref(), Some("add-neu.sf2"));
+        assert!(dir.0.join("soundfonts/add-neu.sf2").is_file());
+    }
+
+    /// Lässt sich die gewählte nicht laden, spielt die alte weiter und der Haken geht zurück.
+    #[test]
+    fn a_broken_soundfont_in_the_folder_keeps_the_old_one() {
+        let dir = TempDir::new("fonts-broken");
+        let fonts = font_dir(&dir, &[("broken-a.sf2", PIANO_GM)]);
+        std::fs::write(fonts.join("broken-b.sf2"), b"kein SF2").unwrap();
+        let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+        let mut rt = font_runtime(&dir);
+        open(&mut rt, &song);
+        wait_loaded(&mut rt);
+        rt.state.toggle_play();
+        pick(&mut rt, "font:1");
+        wait_loaded(&mut rt);
+        assert_eq!(loaded_font(&rt).as_deref(), Some("broken-a.sf2"));
+        assert_eq!(rt.state.fonts.wanted(), Some("broken-a.sf2"));
+        assert!(fake_clock("broken-a.sf2").is_playing());
+        assert!(
+            rt.state
+                .fonts
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("broken-b.sf2")),
+            "{:?}",
+            rt.state.fonts.notice
+        );
+    }
+
+    static REVEALED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    fn record_reveal(dir: &Path) -> Result<(), String> {
+        REVEALED.lock().unwrap().push(dir.to_path_buf());
+        Ok(())
+    }
+
+    #[test]
+    fn show_folder_in_finder_opens_the_soundfont_folder() {
+        let dir = TempDir::new("fonts-reveal");
+        let mut rt = runtime_with(&dir);
+        rt.state.fonts.reveal = record_reveal;
+        pick(&mut rt, "font-folder");
+        assert!(REVEALED.lock().unwrap().contains(&dir.0.join("soundfonts")));
+        // Ohne SoundFont: Eintrag sagt es, „Nur für diesen Song“ geht nicht.
+        let menu = ui::device_menu(&rt.state);
+        assert!(menu.find("font-none").is_some_and(|i| !i.is_enabled()));
+        assert!(menu.find("font-song").is_some_and(|i| !i.is_enabled()));
+    }
+
+    /// Echter Wechsel der SoundFont am Audiogerät, **still** (pausiert): zwei Streams
+    /// nacheinander, der alte endet im Thread `retire-clock`. Prüft, dass das ohne Panic und
+    /// ohne Sprung geht. `MYPIANO_SOUNDFONT_A=… MYPIANO_SOUNDFONT_B=… cargo test -- --ignored
+    /// real_soundfont_switch --nocapture`
+    #[test]
+    #[ignore = "braucht Audiogerät und zwei SoundFonts (MYPIANO_SOUNDFONT_A/B)"]
+    fn real_soundfont_switch() {
+        let a = std::env::var("MYPIANO_SOUNDFONT_A").expect("MYPIANO_SOUNDFONT_A");
+        let b = std::env::var("MYPIANO_SOUNDFONT_B").expect("MYPIANO_SOUNDFONT_B");
+        let song = load_song(DEFAULT_SONG);
+        let switch = SwitchClock::new(Arc::new(WallClock::new()));
+        let first = start_audio_output(&song, audio::load_soundfont(Path::new(&a)).unwrap())
+            .expect("Stream A");
+        retire_clock(switch.switch_to(first.clock));
+        switch.seek(7.25);
+        let second = start_audio_output(&song, audio::load_soundfont(Path::new(&b)).unwrap())
+            .expect("Stream B");
+        eprintln!("A: {} / B: {}", first.description, second.description);
+        retire_clock(switch.switch_to(second.clock));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(
+            (switch.position() - 7.25).abs() < 1e-6,
+            "{}",
+            switch.position()
+        );
+        assert!(!switch.is_playing());
     }
 }

@@ -36,6 +36,11 @@ impl Store {
         Store { dir: dir.into() }
     }
 
+    /// Ordner der Bibliothek (daneben liegt `soundfonts/`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// `$MYPIANO_LIBRARY_DIR`, wenn gesetzt (Prüfläufe im Fenster und im Bundle, nie gegen
     /// die echte Bibliothek), sonst `~/Library/Application Support/myPiano/`. In Testbuilds
     /// nie (Tests nehmen ein eigenes [`TempDir`]), sonst `None` ohne `HOME`.

@@ -13,7 +13,7 @@ Der Ton kommt aus `rustysynth`, der eine General-MIDI-SoundFont braucht. SoundFo
   - Einschränkungen: Weitergabe ist nicht ausdrücklich geregelt (nur „provided to the community free of charge“). Der Autor ist sich bei der Herkunft einzelner Samples „nicht 100 % sicher“ und weist darauf hin, dass das für kommerzielle Software relevant sein kann. Er bittet, **nicht direkt auf seine Download-Dateien zu verlinken**, sondern auf die Seite.
 - **Alternative: FluidR3_GM** (Frank Wen, 2000–2002, 2008; Toby Smithe 2008), **MIT-Lizenz** (Copyright-Hinweis bei Weitergabe beilegen). Lizenztext: <https://metadata.ftp-master.debian.org/changelogs/main/f/fluid-soundfont/unstable_copyright>. Quelle: Debian-Paket `fluid-soundfont-gm` bzw. <http://deb.debian.org/debian/pool/main/f/fluid-soundfont/fluid-soundfont_3.1.orig.tar.gz>. Rechtlich die klarere Wahl, aber etwa 140 MB und damit langsamer zu laden.
 - **Nicht im Repo:** `*.sf2` / `*.sf3` stehen in `.gitignore`. Jeder legt die SoundFont selbst ab.
-- **Suchreihenfolge:** `--soundfont PFAD`, sonst die alphabetisch erste `*.sf2` in `~/Library/Application Support/myPiano/soundfonts/`.
+- **Suchreihenfolge:** `--soundfont PFAD`, sonst die alphabetisch erste `*.sf2` in `~/Library/Application Support/myPiano/soundfonts/`. **Seit Schritt 11a:** die im Menü gewählte (global oder pro Song), erst ohne Wahl die erste, siehe [[0014-soundfont-auswahl]].
 - **Fehlt sie** (oder ist sie unlesbar, oder es gibt kein Audiogerät): Die App läuft stumm mit `WallClock` weiter und zeigt den Grund als Hinweis über der Notenrolle. Kein Panic.
 
 ## Installation (GeneralUser GS)

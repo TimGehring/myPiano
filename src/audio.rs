@@ -509,48 +509,28 @@ impl AudioClock {
 
 // ───────────────────────────── SoundFont & Start ─────────────────────────────
 
-/// Wo SoundFonts gesucht werden, wenn `--soundfont` fehlt.
-pub fn soundfont_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(Path::new(&home).join("Library/Application Support/myPiano/soundfonts"))
-}
-
-/// `--soundfont PFAD`, sonst die alphabetisch erste `*.sf2` in [`soundfont_dir`].
-/// SF3 (Ogg-komprimiert) kann rustysynth nicht lesen.
-pub fn find_soundfont(cli: Option<&Path>, dir: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(path) = cli {
-        return if path.is_file() {
-            Ok(path.to_path_buf())
-        } else {
-            Err(format!("SoundFont {} nicht gefunden", path.display()))
-        };
-    }
-    let dir = dir.ok_or("kein Home-Verzeichnis")?;
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|_| format!("keine SoundFont in {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("sf2"))
-        })
-        .collect();
-    found.sort();
-    found
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("keine SoundFont (*.sf2) in {}", dir.display()))
-}
-
 fn stream_seconds(t: cpal::StreamInstant) -> f64 {
     t.as_nanos() as f64 / 1e9
 }
 
-/// Eine geladene SoundFont mit Dateinamen (für die Beschreibung). Wird für jeden Song
-/// wiederverwendet, siehe [`start`].
+/// Eine geladene SoundFont mit Dateinamen (Wahl und Beschreibung) und Pfad. Wird für jeden
+/// Song wiederverwendet, siehe [`start`].
 #[derive(Clone)]
 pub struct LoadedFont {
     pub font: Arc<SoundFont>,
     pub name: String,
+    pub path: PathBuf,
+}
+
+impl LoadedFont {
+    /// (Bank, Programm) aller Presets.
+    pub fn presets(&self) -> Vec<(i32, i32)> {
+        self.font
+            .get_presets()
+            .iter()
+            .map(|p| (p.get_bank_number(), p.get_patch_number()))
+            .collect()
+    }
 }
 
 /// Laufende Audio-Ausgabe.
@@ -558,6 +538,8 @@ pub struct AudioOutput {
     pub clock: Arc<AudioClock>,
     pub description: String,
     pub font: LoadedFont,
+    /// Instrumente des Songs, die in der SoundFont fehlen (spielen mit Programm 0).
+    pub missing: Vec<String>,
 }
 
 /// Liest eine SF2-Datei. Fehler als lesbarer Text.
@@ -571,6 +553,7 @@ pub fn load_soundfont(path: &Path) -> Result<LoadedFont, String> {
     Ok(LoadedFont {
         font: Arc::new(font),
         name,
+        path: path.to_path_buf(),
     })
 }
 
@@ -640,10 +623,12 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         let stream = stream.lock().unwrap_or_else(|e| e.into_inner());
         stream_seconds(stream.now())
     });
+    let missing = crate::soundfonts::missing_instruments(&song.voices, &font.presets());
     Ok(AudioOutput {
         clock: Arc::new(AudioClock::new(clock_links, now)),
         description,
         font,
+        missing,
     })
 }
 
@@ -873,25 +858,6 @@ mod tests {
         engine.process(&mut data, 0.0, 0.0);
         assert!(data.iter().all(|&s| s.abs() == 0.25));
         assert!((engine.transport.position() - frames as f64 / f64::from(SR)).abs() < 1e-9);
-    }
-
-    #[test]
-    fn soundfont_search_order() {
-        let dir = std::env::temp_dir().join(format!("mypiano-sf-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(find_soundfont(None, Some(&dir)).is_err());
-        assert!(find_soundfont(None, None).is_err());
-        std::fs::write(dir.join("b.SF2"), b"").unwrap();
-        std::fs::write(dir.join("a.sf2"), b"").unwrap();
-        std::fs::write(dir.join("0.sf3"), b"").unwrap();
-        assert_eq!(find_soundfont(None, Some(&dir)).unwrap(), dir.join("a.sf2"));
-        let explicit = dir.join("b.SF2");
-        assert_eq!(
-            find_soundfont(Some(&explicit), Some(&dir)).unwrap(),
-            explicit
-        );
-        assert!(find_soundfont(Some(&dir.join("fehlt.sf2")), Some(&dir)).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

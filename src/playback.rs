@@ -448,7 +448,9 @@ impl SwitchClock {
     /// Wechselt zu `next` und übergibt Tempo, Loop, Warte-Plan, Position und Play/Pause: Die
     /// neue Uhr macht dort weiter, wo die alte gerade steht (die alte wird angehalten).
     /// Angeschlagene Tasten eines Haltepunkts gehen dabei verloren.
-    pub fn switch_to(&self, next: std::sync::Arc<dyn Clock>) {
+    /// Gibt die alte Uhr zurück (angehalten), damit sie der Aufrufer fallen lässt, wann er
+    /// will (siehe `retire_clock` in `main`).
+    pub fn switch_to(&self, next: std::sync::Arc<dyn Clock>) -> std::sync::Arc<dyn Clock> {
         let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let old = inner.clone();
         let playing = old.is_playing();
@@ -463,6 +465,7 @@ impl SwitchClock {
             next.play();
         }
         *inner = next;
+        old
     }
 }
 

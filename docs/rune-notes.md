@@ -235,6 +235,13 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 - **`thread::park_timeout`** statt `sleep` im Display-Clock-Thread: Ein Anschlag (midir-Callback) weckt ihn per `unpark`, die Kontur erscheint ohne bis zu 1 Tick Verzögerung.
 - **midir 0.11 (CoreMIDI):** `MidiInput::connect` verbraucht den Client und gibt bei Fehler die Daten nicht zurück; pro Verbindung ein eigener `MidiInput`. `ignore(Ignore::All)` filtert SysEx/Clock/Active Sensing. Neue Geräte meldet CoreMIDI über die Run-Loop des Threads, der den ersten Client anlegt: den Scanner im Main-Thread erzeugen, danach in den Watcher-Thread schieben (`MidiInput` ist `Send`). Note On mit Velocity 0 = Note Off, Running Status kommt vor.
 
+## SoundFont-Auswahl (Schritt 11a)
+- **Popup-Menü ohne Überschriften:** `PopupMenu` kennt nur Einträge und Trenner. Eine Abschnittsüberschrift („Klangquelle“) ist ein deaktivierter Eintrag (`PopupItem::new(id, titel).enabled(false)`).
+- **Dialog aus dem Popup-Menü:** Der Callback von `tx.popup_menu(…, |s, picked, tx| …)` bekommt ein `Tx`, damit lässt sich direkt `tx.open_files(FileDialogOptions { … }.filter("SoundFont", &["sf2"]), …)` öffnen.
+- **Drop-Ziel für mehrere Arten:** `accepts_extensions(&["mid", "midi", "sf2"])` und in `on_drop_files` nach Endung verteilen. Test: `rt.drop_files(vec![pfad], Some((x, y)))` (Punkt als `Option`).
+- **Hintergrundarbeit mit austauschbarer Funktion:** `rune::task::spawn_reply` nimmt eine `FnOnce + Send`; ein Funktionszeiger im State (`fn(&Song, LoadedFont) -> Result<…>`) lässt sich hineinnehmen. So laufen Tests mit Fake-Uhr statt Audiogerät, über denselben Lade-Weg und dasselbe `poll`.
+- **Test-Falle:** Jeder `rt.frame()` ruft `poll`, und ein schneller Hintergrund-Job kann im nächsten Frame schon fertig sein. Zustände „lädt gerade“ direkt nach `rt.update(…)` prüfen, ohne Frame dazwischen.
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

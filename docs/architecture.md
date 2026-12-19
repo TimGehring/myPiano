@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 19.12.2026, Schritt 1 bis 10 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 11a umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0014-soundfont-auswahl]]; Entwurf [[0013-externes-midi-geraet-als-klangquelle]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -191,16 +191,18 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 ```json
 {
   "schema": 1,
-  "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false }, "play_own_notes": false },
+  "globals": { "note_names": true, "sidebar": { "open": false, "narrow": false }, "play_own_notes": false,
+               "soundfont": "GeneralUser-GS.sf2" },
   "songs": [
     { "key": "<sha256 hex>", "path": "/…/x.mid", "title": "x", "duration_s": 246.1,
       "last_opened": 1797600000, "recent": true,
       "speed_pct": 75, "loop": { "start": 96.0, "end": 104.0, "on": true }, "position_s": 101.2,
+      "soundfont": "Flügel.sf2",
       "voices": [ { "track": 1, "channel": 0, "visible": true, "audible": true } ] }
   ]
 }
 ```
-- `globals.sidebar` fehlt = keine Wahl (Automatik). `loop` fehlt = kein Loop.
+- `globals.sidebar` fehlt = keine Wahl (Automatik). `loop` fehlt = kein Loop. `globals.soundfont` `null`/fehlt = die erste im Ordner; `songs[].soundfont` nur bei „Nur für diesen Song“ (Dateiname, ohne Pfad).
 - Lesen ist feldweise tolerant: falscher Typ oder fehlendes Feld → Standard. Nur ungültiges JSON, ein fehlendes oder zu neues `schema` gelten als kaputt bzw. zu neu.
 
 ### Module
@@ -268,6 +270,19 @@ Audio-Thread: Engine ── live-Synth (wenn sound) ── Transport::note_input
 - **Klaviatur:** Pro Taste über dem Glow: Feedback-Fläche (`live_fill` + `live_opacity` mit `Live::pulse`, Spring) und Kontur (Ring weiß außen, dunkel innen, `live_opacity`). `LiveTargets::{key_pressed, key_feedback, key_feedback_color}` über den Tastenbereich der Timeline. Farben in `style.rs` (`FEEDBACK_OK`, `FEEDBACK_WRONG`, `PRESSED_RING_OUTER/INNER`), Kontrast ≥ 3 : 1 gegen weiße und schwarze Tasten (Test). Die Feedback-Fläche liegt über der C-Beschriftung und bringt eine eigene mit (`live_text_color`, `key_feedback_label`): Weiß oder Dunkel nach `style::label_on`, ≥ 4,5 : 1 (Test; Weiß auf Rot 4,66, Dunkel auf Grün 4,87).
 - **Bibliothek:** `globals.play_own_notes` (fehlt = aus).
 
+## Klangquelle: SoundFont-Auswahl
+Begründung und Alternativen: [[0014-soundfont-auswahl]]. Externe MIDI-Geräte: Entwurf [[0013-externes-midi-geraet-als-klangquelle]].
+
+- **`soundfonts` (Dateien, sonst rein):** `list(dir)` (`*.sf2`, sortiert), `pick(files, wanted)` (gewählte, sonst erste), `import(src, dir)` (kopieren, nie überschreiben, „Name 2.sf2“), `missing_instruments(voices, presets)` (wie rustysynth ausweicht), `missing_notice`, `reveal(dir)` (`open`). In Tests `write_test_sf2` (gültige Mini-SF2 mit frei wählbaren Presets).
+- **`State::fonts: FontState { dir, files, global, song, cli, loading, notice, … }`**, dazu `State::font` (geladene `LoadedFont { font, name, path }`) und `audio_live`.
+  - `dir` = `Store::dir()/soundfonts`. `wanted()` = Song, sonst global; `wanted_file()` per `pick`.
+- **Laden:** `start_audio_loading` bestimmt die `FontSource`: `Import { src, dir }` (Hinzufügen), sonst `--soundfont`, sonst `wanted_file`. Ist sie schon geladen, `Reuse`.
+  - Im Hintergrund (`load_audio`) laden bzw. lesen + kopieren, dann `starter(song, font)`. Im Fenster ist das `audio::start`, in Tests eine Fake-Uhr, nie ein Audiogerät.
+  - Ergebnis `AudioReady { clock, font, missing, … }`. `LoadKind` sagt, wie mit Fehlern umgehen: `Start` → „Ohne Ton“; `Switch`/`Import` bei laufendem Ton → alte spielt weiter, Wahl zurück, Hinweis.
+- **Umschalten:** `install_clock` → `SwitchClock::switch_to` (gibt die alte Uhr zurück, angehalten) → `retire_clock` (Thread, 300 ms ausklingen, dann fällt der alte Stream).
+- **Hinweis** `fonts.notice` (fehlende Instrumente, Fehler) verschwindet nach `FONT_NOTICE_S` = 6 s (in `poll`).
+- **UI:** Menü am Gerät (`ui::device_menu`, Ids `font:N`, `font-add`, `font-folder`, `font-song`, `font-cli`), Dialog `add_soundfont_dialog`, Drop-Ziel nimmt `DROP_EXTENSIONS` (MIDI + `sf2`).
+
 ## Module
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
@@ -276,7 +291,8 @@ Audio-Thread: Engine ── live-Synth (wenn sound) ── Transport::note_input
 | `bars` | `Bars` (Taktgrenzen aus `Song::beats` + Rasterende): `nearest`, `floor`, `ceil`, `next`, `prev`, `span_around` (Loop nach außen gerundet), `bar_at`, `back_target` (Ziel von ←) | `song`, `playback` |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyRange::spanning` (kleinster Bereich mit weißen Rändern), `KeyLayout` (Tastenbreite aus Fensterbreite; `fit_zoomed`: mindestens 18 pt pro weißer Taste, sonst Zoom auf die Noten) | – |
 | `playback` | **`Clock`-Trait** (`position`, `is_playing`, `play/pause/seek/set_speed/set_voice_gain/set_loop`, `loop_span`, `is_looping`, alles `&self`), `LoopSpan` (`fold`, `engages_at`), `ClockAnchor` (mit aktivem Loop, `engage`), `WallClock` (ohne Ton), `VirtualClock` (headless/Tests), `SwitchClock` (Wall → Audio zur Laufzeit), `MidiEvent`, **`Sequencer`**, `Command`, `Synth`-Trait, **`Transport`** (Sequencer + Play/Pause + Tempo + lineare Position, `apply(Command)`, `render(frames)` mit Blockgrenze an B); alles rein und ohne Soundkarte testbar | – |
-| `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `find_soundfont`, `load_soundfont` (→ `LoadedFont`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
+| `audio` | `Engine` (Inhalt des Callbacks, generisch über `Synth`, testbar mit Fake-Synth), `RustySynth`, **`AudioClock`** (Clock-Implementierung: Befehle senden, Anker lesen, Vorhersage), `Published`, `load_soundfont` (→ `LoadedFont { font, name, path }`, `presets()`, für jeden Song wiederverwendet), `start` (Standardgerät, f32-Stream, Sequencer für einen Song, → `AudioOutput { clock, missing, … }`) | `cpal`, `rustysynth`, `rtrb`, `triple_buffer` |
+| `soundfonts` | SoundFont-Ordner: `list`, `pick`, `import`, `missing_instruments`, `missing_notice`, `reveal`; Test-SF2 | `song` |
 | `display_clock` | `Timeline` (nur sichtbare Stimmen, `note_span` = tiefste/höchste Note für den Zoom, plus geteilte `ChordTimeline`) + reine Funktion `Timeline::frame(pos) -> Frame` (Roll-Offset, Glow und Glow-Farbe pro Taste, Sekunden, aktueller/nächster Akkord), `LiveTargets::show` (inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live` |
 | `library` | `Library`, `SongEntry`, `SongSettings`, `SongKey` (SHA-256), `VoiceId`, `Globals`, `restore_mix`, `fitting_loop`/`fitting_position`, `to_json`/`from_json`, `Debounce`, `ago`; `library::store`: `Store` (`load` mit Sicherung, `save` atomar), in Tests `TempDir` | `rune-sha`, `rune-json`, `song`, `playback` |
 | `input` | `parse`, `NoteMsg`, `Devices` (rein: Auswahl, Hot-Plug), `Watcher` (Thread, midir), `InputFeed` (Ring der aktuellen Verbindung, Fake für Tests), `DeviceStatus` | `midir`, `rtrb` |

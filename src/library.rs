@@ -64,6 +64,8 @@ pub struct SongSettings {
     pub loop_span: Option<LoopSpan>,
     pub loop_on: bool,
     pub position_s: f64,
+    /// Eigene SoundFont für diesen Song (Dateiname im SoundFont-Ordner), sonst die globale.
+    pub soundfont: Option<String>,
 }
 
 impl Default for SongSettings {
@@ -74,6 +76,7 @@ impl Default for SongSettings {
             loop_span: None,
             loop_on: false,
             position_s: 0.0,
+            soundfont: None,
         }
     }
 }
@@ -96,7 +99,7 @@ pub struct SongEntry {
 }
 
 /// Einstellungen für alle Songs.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     pub note_names: bool,
     /// Wahl der Seitenleiste per Button (`None`: Automatik).
@@ -104,6 +107,8 @@ pub struct Globals {
     /// „Meine Töne über die App spielen“ (MIDI-Keyboard). Standard aus: Viele E-Pianos klingen
     /// selbst, dann wäre jeder Ton doppelt.
     pub play_own_notes: bool,
+    /// Gewählte SoundFont (Dateiname im SoundFont-Ordner). `None`: die alphabetisch erste.
+    pub soundfont: Option<String>,
 }
 
 impl Default for Globals {
@@ -112,6 +117,7 @@ impl Default for Globals {
             note_names: true,
             sidebar: None,
             play_own_notes: false,
+            soundfont: None,
         }
     }
 }
@@ -396,6 +402,9 @@ fn entry_json(e: &SongEntry) -> Value {
             ));
         }
         fields.push(("position_s", seconds(s.position_s)));
+        if let Some(name) = &s.soundfont {
+            fields.push(("soundfont", Value::String(name.clone())));
+        }
         let voices = s
             .voices
             .iter()
@@ -423,6 +432,13 @@ pub fn to_json(lib: &Library) -> String {
                 ("note_names", Value::Bool(lib.globals.note_names)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
                 ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
+                (
+                    "soundfont",
+                    lib.globals
+                        .soundfont
+                        .clone()
+                        .map_or(Value::Null, Value::String),
+                ),
             ]),
         ),
         (
@@ -438,6 +454,14 @@ pub fn to_json(lib: &Library) -> String {
 
 fn get_bool(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+/// Ein nicht leerer Dateiname ohne Pfadanteil (sonst `None`).
+fn get_name(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty() && !n.contains('/') && *n != "." && *n != "..")
+        .map(str::to_string)
 }
 
 fn get_f64(v: &Value, key: &str) -> Option<f64> {
@@ -482,6 +506,7 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
         loop_span,
         loop_on: loop_span.is_some() && lp.is_some_and(|l| get_bool(l, "on", false)),
         position_s: get_f64(v, "position_s").unwrap_or(0.0).max(0.0),
+        soundfont: get_name(v, "soundfont"),
     })
 }
 
@@ -527,6 +552,7 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
         note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
         play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
+        soundfont: globals.and_then(|g| get_name(g, "soundfont")),
     };
     let mut songs: Vec<SongEntry> = Vec::new();
     for e in doc
@@ -577,6 +603,7 @@ mod tests {
             loop_span: LoopSpan::new(4.0, 8.0),
             loop_on: true,
             position_s: 5.25,
+            soundfont: Some("Klavier.sf2".into()),
         }
     }
 
@@ -691,6 +718,7 @@ mod tests {
                     narrow: true,
                 }),
                 play_own_notes: true,
+                soundfont: Some("GeneralUser-GS.sf2".into()),
             },
             songs: Vec::new(),
         };
@@ -739,9 +767,11 @@ mod tests {
     fn bad_fields_fall_back_to_defaults() {
         let text = r#"{
           "schema": 1,
-          "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1 },
+          "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1,
+                       "soundfont": "../../etc/passwd" },
           "songs": [
             { "key": "aa", "path": "/x.mid", "speed_pct": "schnell", "position_s": -4,
+              "soundfont": 7,
               "loop": { "start": 8, "end": 4, "on": true },
               "voices": [ { "track": 1, "channel": 300 }, { "track": 2, "channel": 1 } ] },
             { "path": "/ohne-schluessel.mid" },
@@ -759,6 +789,7 @@ mod tests {
         assert_eq!(s.position_s, 0.0);
         assert_eq!(s.loop_span, None);
         assert!(!s.loop_on);
+        assert_eq!(s.soundfont, None, "kein Name");
         assert_eq!(
             s.voices,
             vec![(
