@@ -24,15 +24,14 @@ use crate::adapters::{
     cpal_output, library_file, midir_in, midir_out, soundfont_dir, soundfont_synth,
 };
 use crate::bars::Bars;
-use crate::display_clock::{
-    DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline,
-};
+use crate::display::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown};
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
 use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
-use crate::{display_clock, engine, input, library, menu, practice, song, soundfonts, style};
+use crate::timeline::Timeline;
+use crate::{engine, input, library, menu, practice, song, soundfonts, style};
 
 pub(crate) use hooks::*;
 pub use keyboard::*;
@@ -160,11 +159,6 @@ pub struct State {
     pub input: InputState,
 }
 
-/// Farbe einer Stimme in Roll und Glow.
-fn voice_color(voice: usize) -> rune::Color {
-    style::rgb(style::voice_rgb(voice))
-}
-
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
 fn build_view_data(
     song: &song::Song,
@@ -172,7 +166,7 @@ fn build_view_data(
     chords: &Arc<ChordTimeline>,
 ) -> (Arc<Timeline>, Arc<Vec<RollNote>>) {
     let range = mix::visible_range(song, mix);
-    let timeline = Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND, voice_color);
+    let timeline = Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND);
     let visible = |n: &&song::Note| mix.get(n.voice).is_some_and(|m| m.visible);
     // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
     // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.

@@ -135,7 +135,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         side.drain(s.clock.as_ref(), &s.timeline, &s.live);
     }
     let ended = s.scrub.get().is_none()
-        && display_clock::stop_at_end(clock.as_ref(), s.timeline.duration_s);
+        && crate::timeline::stop_at_end(clock.as_ref(), s.timeline.duration_s);
     s.show_now();
     tx.instant();
     ended || notice_changed || devices_changed

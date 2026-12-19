@@ -39,7 +39,7 @@
 mod adapters;
 mod app;
 mod bars;
-mod display_clock;
+mod display;
 mod engine;
 mod icons;
 mod input;
@@ -55,6 +55,7 @@ mod style;
 #[cfg(test)]
 mod test_support;
 mod theory;
+mod timeline;
 mod ui;
 
 use rune::AppSpec;

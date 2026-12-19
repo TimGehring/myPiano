@@ -5,7 +5,7 @@
 //!
 //! Die Notenrolle ist EINE Ebene in Song-Koordinaten in einem geclippten Viewport. Bewegt wird sie
 //! ausschließlich über `live_offset`, der Tasten-Glow über `live_opacity` (siehe
-//! `display_clock`). Während der Wiedergabe läuft `view()` deshalb nicht.
+//! `display`). Während der Wiedergabe läuft `view()` deshalb nicht.
 
 use rune::{
     Cx, Drag, El, FileDialogOptions, Icon, PopupItem, PopupMenu, ScrollSpec, Shape, Spring, Tx,

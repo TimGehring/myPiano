@@ -216,7 +216,7 @@ impl State {
                 path: e.path.clone(),
                 detail: format!(
                     "{} · zuletzt geübt {}",
-                    display_clock::format_time(e.duration_s.ceil() as u32),
+                    crate::timeline::format_time(e.duration_s.ceil() as u32),
                     library::ago(now, e.last_opened)
                 ),
                 missing: !e.path.is_file(),
