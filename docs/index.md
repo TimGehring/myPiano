@@ -19,4 +19,5 @@
   - [[0012-midi-keyboard-und-warte-modus]]
   - [[0013-externes-midi-geraet-als-klangquelle]]
   - [[0014-soundfont-auswahl]]
+  - [[0015-ports-und-adapters]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

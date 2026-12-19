@@ -1,6 +1,8 @@
 # Architektur-Refactoring (Schritt 12)
 
-> Stand: 19.12.2026, nach Schritt 11b. Plan **freigegeben** mit drei Änderungen (ui-Schritt Pflicht in Phase A, library.json-Schutz strukturell, Commits in Phase A selbstständig). Ausgangswert: `cargo test` = 277 grün, 5 ignoriert.
+> **Umgesetzt** 19.12.2026 (Phase A und B, Commits „Step 12, part 1–13“), Entscheidung [[0015-ports-und-adapters]]. Abweichungen vom Plan: `bars` zog mit `playback` um (Schritt 11 statt 10, es hängt an `LoopSpan`); `song.rs` beim Umzug geteilt (Import, Tempo-Map, Paarung, Schlagraster, Stimmen); `KeyboardWatcher` ersetzt den Starter des CoreMIDI-Retry; zwei Clippy-Lints für Bibliotheks-API im Kern abgeschaltet. Endstand: 279 Tests grün, 5 ignoriert (2 neue durch den Retry).
+>
+> Stand vorher: 19.12.2026, nach Schritt 11b. Plan **freigegeben** mit drei Änderungen (ui-Schritt Pflicht in Phase A, library.json-Schutz strukturell, Commits in Phase A selbstständig). Ausgangswert: `cargo test` = 277 grün, 5 ignoriert.
 > Bezug: [[architecture]], [[roadmap]], [[rune-notes]].
 
 ## Kurzfassung
