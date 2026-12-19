@@ -36,10 +36,11 @@
 
 #![forbid(unsafe_code)]
 
+mod adapters;
 mod app;
-mod audio;
 mod bars;
 mod display_clock;
+mod engine;
 mod icons;
 mod input;
 mod keys;

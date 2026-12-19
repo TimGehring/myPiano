@@ -149,7 +149,7 @@ mod tests {
         let dir = TempDir::new("sf-write");
         let path = dir.0.join("klein.sf2");
         write_test_sf2(&path, &[(0, 0), (0, 40), (128, 0)]);
-        let font = crate::audio::load_soundfont(&path).unwrap();
+        let font = crate::adapters::soundfont_synth::load_soundfont(&path).unwrap();
         assert_eq!(font.presets(), vec![(0, 0), (0, 40), (128, 0)]);
     }
 }

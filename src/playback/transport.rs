@@ -93,7 +93,7 @@ impl Transport {
     }
 
     /// Warte-Plan setzen (`None` = aus). Gibt den alten zurück: Im Audio-Thread darf er nicht
-    /// fallen gelassen werden (siehe `audio::Engine`).
+    /// fallen gelassen werden (siehe `engine::Engine`).
     pub fn set_wait_plan(&mut self, plan: Option<Arc<WaitPlan>>) -> Option<Arc<WaitPlan>> {
         let pos = self.seq.position();
         self.waiter.set_plan(plan, pos)

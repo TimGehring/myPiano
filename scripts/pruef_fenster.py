@@ -9,7 +9,14 @@ sauber beenden.
 Bibliothek: immer ein frischer Ordner target/refactor-pruef (nie die echte library.json, und kein
 gespeicherter MIDI-Ausgang). Ohne --soundfont: GeneralUser-GS.sf2 aus Application Support (nur
 gelesen). Spielt etwa 2 s test.mid hörbar ab. Exit 0 = ok.
+
+    scripts/pruef_fenster.py --sync-test
+
+Sync-Test statt Song: Play, 4 s Klicks (hörbar), der Bericht auf stderr muss eine pro Sekunde um
+~1 s wachsende Position zeigen.
 """
+
+import re
 
 import json
 import os
@@ -32,8 +39,10 @@ def main():
     shutil.rmtree(LIB, ignore_errors=True)
     os.makedirs(LIB)
     env = dict(os.environ, MYPIANO_LIBRARY_DIR=LIB, RUNE_INSPECT_SOCKET="stdin", RUNE_PERF_WARN="0")
+    sync = "--sync-test" in sys.argv
+    args = ["--sync-test"] if sync else ["--song", SONG]
     p = subprocess.Popen(
-        [BIN, "--song", SONG, "--soundfont", sf],
+        [BIN, *args, "--soundfont", sf],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env=env, cwd=ROOT,
     )
@@ -78,6 +87,18 @@ def main():
             time.sleep(0.2)
         check(any(l.startswith("Audio:") for l in err_lines), "Ton geladen (stderr „Audio: …“)")
         check(find("play")["match"].get("label") == "Play", "Startzustand: Play-Button")
+        if sync:
+            click("play")
+            time.sleep(4.5)
+            click("play")
+            pos = [float(m.group(1)) for l in err_lines if (m := re.search(r"Sync-Test: Puffer.*Position ([0-9.]+) s", l))]
+            steps = [b - a for a, b in zip(pos, pos[1:]) if a > 0.0 and b > a]
+            print("      Positionen:", ", ".join(f"{x:.3f}" for x in pos))
+            check(len(steps) >= 2 and all(0.95 < d < 1.05 for d in steps), "Sync-Bericht: Position wächst ~1 s pro Sekunde")
+            call("quit", confirm=True)
+            code = p.wait(timeout=10)
+            check(code == 0, f"sauber beendet (Exit {code})")
+            raise StopIteration
 
         click("play")
         time.sleep(0.4)
@@ -106,6 +127,8 @@ def main():
         call("quit", confirm=True)
         code = p.wait(timeout=10)
         check(code == 0, f"sauber beendet (Exit {code})")
+    except StopIteration:
+        pass
     except Exception as e:  # noqa: BLE001
         failures.append(str(e))
         print("FEHLER", e)

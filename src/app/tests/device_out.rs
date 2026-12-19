@@ -402,12 +402,18 @@ fn real_soundfont_switch() {
     let b = std::env::var("MYPIANO_SOUNDFONT_B").expect("MYPIANO_SOUNDFONT_B");
     let song = load_song(DEFAULT_SONG);
     let switch = SwitchClock::new(Arc::new(WallClock::new()));
-    let first =
-        start_audio_output(&song, audio::load_soundfont(Path::new(&a)).unwrap()).expect("Stream A");
+    let first = start_audio_output(
+        &song,
+        soundfont_synth::load_soundfont(Path::new(&a)).unwrap(),
+    )
+    .expect("Stream A");
     retire_clock(switch.switch_to(first.clock));
     switch.seek(7.25);
-    let second =
-        start_audio_output(&song, audio::load_soundfont(Path::new(&b)).unwrap()).expect("Stream B");
+    let second = start_audio_output(
+        &song,
+        soundfont_synth::load_soundfont(Path::new(&b)).unwrap(),
+    )
+    .expect("Stream B");
     eprintln!("A: {} / B: {}", first.description, second.description);
     retire_clock(switch.switch_to(second.clock));
     std::thread::sleep(Duration::from_millis(600));

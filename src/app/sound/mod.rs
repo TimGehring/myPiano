@@ -20,7 +20,7 @@ pub(crate) const FONT_NOTICE_S: f64 = 6.0;
 /// Woher die SoundFont für den nächsten Stream kommt.
 pub(crate) enum FontSource {
     /// Schon geladen (gleicher Pfad): nur ein neuer Stream.
-    Reuse(audio::LoadedFont),
+    Reuse(soundfont_synth::LoadedFont),
     Path(PathBuf),
     /// Hinzufügen: erst lesen (nur gültige SF2 kommen in den Ordner), dann hineinkopieren.
     Import {

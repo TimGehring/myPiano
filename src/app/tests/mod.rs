@@ -282,7 +282,7 @@ static FAKE_CLOCKS: std::sync::Mutex<Vec<(String, Arc<VirtualClock>)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Wie `start_audio_output`, aber ohne Audiogerät: eine virtuelle Uhr.
-fn fake_start(song: &song::Song, font: audio::LoadedFont) -> AudioResult {
+fn fake_start(song: &song::Song, font: soundfont_synth::LoadedFont) -> AudioResult {
     let clock = Arc::new(VirtualClock::new());
     FAKE_CLOCKS
         .lock()

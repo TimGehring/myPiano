@@ -9,21 +9,24 @@ pub(crate) type AudioResult = Result<AudioReady, String>;
 pub struct AudioReady {
     pub(crate) clock: Arc<dyn Clock>,
     /// Die SoundFont, mit der es klingt (`None`: ein MIDI-Ausgang).
-    pub(crate) font: Option<audio::LoadedFont>,
+    pub(crate) font: Option<soundfont_synth::LoadedFont>,
     /// Der MIDI-Ausgang, an den es geht (`None`: eine SoundFont).
     pub(crate) output: Option<String>,
     pub(crate) missing: Vec<String>,
     pub(crate) description: String,
     /// Die echte Audio-Uhr (für `--sync-test`), in Tests keine.
-    pub(crate) sync: Option<Arc<audio::AudioClock>>,
+    pub(crate) sync: Option<Arc<engine::AudioClock>>,
 }
 
 /// Startet den Ton für einen Song mit einer geladenen SoundFont. Im Fenster
 /// [`start_audio_output`], in Tests eine Fake-Uhr (nie ein echtes Audiogerät).
-pub(crate) type AudioStarter = fn(&song::Song, audio::LoadedFont) -> AudioResult;
+pub(crate) type AudioStarter = fn(&song::Song, soundfont_synth::LoadedFont) -> AudioResult;
 
-pub(crate) fn start_audio_output(song: &song::Song, font: audio::LoadedFont) -> AudioResult {
-    let out = audio::start(song, font)?;
+pub(crate) fn start_audio_output(
+    song: &song::Song,
+    font: soundfont_synth::LoadedFont,
+) -> AudioResult {
+    let out = cpal_output::start(song, font)?;
     Ok(AudioReady {
         clock: out.clock.clone(),
         font: Some(out.font),
@@ -39,7 +42,7 @@ pub(crate) fn start_audio_output(song: &song::Song, font: audio::LoadedFont) -> 
 pub(crate) type MidiStarter = fn(&song::Song, &str) -> AudioResult;
 
 pub(crate) fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
-    let out = audio::start_midi(song, port, midi_out::open_port)?;
+    let out = cpal_output::start_midi(song, port, midi_out::open_port)?;
     Ok(AudioReady {
         clock: out.clock.clone(),
         font: None,
@@ -63,9 +66,9 @@ pub(crate) fn load_audio(
     let font = match source {
         FontSource::Midi(port) => return midi_starter(song, &port),
         FontSource::Reuse(font) => font,
-        FontSource::Path(path) => audio::load_soundfont(&path)?,
+        FontSource::Path(path) => soundfont_synth::load_soundfont(&path)?,
         FontSource::Import { src, dir } => {
-            let mut font = audio::load_soundfont(&src)?;
+            let mut font = soundfont_synth::load_soundfont(&src)?;
             let dest = soundfonts::import(&src, &dir)?;
             font.name = dest
                 .file_name()
@@ -94,7 +97,7 @@ pub(crate) fn retire_clock(old: Arc<dyn Clock>) {
 
 /// `--sync-test`: druckt jede Sekunde Puffergröße und Latenz, damit sie sich neben dem Hören
 /// (Klick vs. Aufleuchten der Taste) ablesen lassen.
-pub(crate) fn spawn_sync_report(clock: &Arc<audio::AudioClock>) {
+pub(crate) fn spawn_sync_report(clock: &Arc<engine::AudioClock>) {
     // Schwach: Die Uhr (und mit ihr Stream und MIDI-Sende-Thread) soll beim Quellenwechsel
     // fallen können, der Bericht endet dann.
     let weak = Arc::downgrade(clock);

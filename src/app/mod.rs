@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
 
+use crate::adapters::{cpal_output, soundfont_synth};
 use crate::bars::Bars;
 use crate::display_clock::{
     DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline,
@@ -30,7 +31,7 @@ use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
 use crate::{
-    audio, display_clock, input, library, menu, midi_out, practice, song, soundfonts, style,
+    display_clock, engine, input, library, menu, midi_out, practice, song, soundfonts, style,
 };
 
 pub(crate) use hooks::*;
@@ -102,7 +103,7 @@ pub struct State {
     /// Hinweis, wenn eine Datei nicht geöffnet werden konnte.
     pub song_notice: Option<String>,
     /// Geladene SoundFont, für den Stream des nächsten Songs.
-    font: Option<audio::LoadedFont>,
+    font: Option<soundfont_synth::LoadedFont>,
     /// Klangquelle: SoundFonts im Ordner und Wahl.
     pub fonts: FontState,
     /// Startet den Ton (in Tests ersetzt).
