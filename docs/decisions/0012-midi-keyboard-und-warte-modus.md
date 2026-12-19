@@ -39,8 +39,10 @@ Schritt 10: Ein MIDI-Keyboard (E-Piano per USB) wird angeschlossen. Die App zeig
 - Wer im Warte-Modus pünktlich spielt, merkt ihn nicht. Wer zu früh spielt (mehr als 0,25 s), muss am Haltepunkt nochmal anschlagen.
 - Ein Ton geht vom Gerät zum Audio-Thread über zwei Ringpuffer und einen Thread-Wechsel. Die Anschlag-Latenz der App-Töne bestimmt der Audio-Puffer (≤ 11,6 ms + Ausgabelatenz), nicht dieser Weg.
 
-## Prüfung mit echtem Keyboard (steht noch aus)
-Bisher nur mit Fake-Eingabe (`FakeKeyboard`) und Tests geprüft. Ein USB-Audio-Interface/Soundmodul ohne Tasten (MB PRO.DX) wird als Gerät verbunden, sendet aber keine Noten: Damit gehen nur 1, 2, 11 und 12.
+## Prüfung mit echtem Keyboard (erledigt 2026-12-19)
+**Erledigt 2026-12-19:** mit echtem MIDI-Keyboard getestet, Ring, Feedback und Warte-Modus funktionieren sehr gut.
+
+Vorher nur mit Fake-Eingabe (`FakeKeyboard`) und Tests geprüft. Ein USB-Audio-Interface/Soundmodul ohne Tasten (MB PRO.DX) wird als Gerät verbunden, sendet aber keine Noten: Damit gehen nur 1, 2, 11 und 12.
 
 Start mit eigenem Bibliotheksordner (nie die echte `library.json`):
 `open --env MYPIANO_LIBRARY_DIR=$PWD/target/pruef-library target/bundle/myPiano.app`
