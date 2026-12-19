@@ -182,6 +182,29 @@ Release, Test-Runtime, 960×700 pt, Scale 2, Bohemian Rhapsody: Preset „Alles�
 - **`rune_kit::Kit`** hat öffentliche Felder: `kit.c.bg_accent = farbe` färbt die Füllung des Sliders.
 - **Messung Schritt 7** (Release + `rune/tooling`, `--scene playing --at 30`, 1440×900, Bohemian Rhapsody, Vorschlag = Klavier sichtbar): p50 0,89 ms, p99 1,03 ms, 0 von 1800 Frames über Budget, 887 Instanzen.
 
+## App-Bundle (Schritt 8)
+Entscheidung: [[0010-app-bundle]].
+- **CLI installieren:** `cargo install --git https://github.com/anomalyco/rune --rev <pin> rune-cli --locked` → `~/.cargo/bin/rune`. `rune --version` zeigt die ersten 12 Zeichen der rev (`rune 0.0.1 (4434ae9f6e82)`). Bei jedem Rune-Bump neu installieren.
+- **Konfiguration** (Quellcode `crates/rune-cli/src/bundle/config.rs`, `parse_bundle_table`): Reihenfolge Defaults < `Cargo.toml` `[package.metadata.rune.bundle]` < `rune.toml` `[bundle]` < Umgebung < CLI. Schlüssel mit **Unterstrich**: `name`, `id`, `bin`, `version` (Default: Paketversion), `build_version`, `icon`, `resources`, `file_types`, `schemes`, `category`, `copyright`, `min_macos` (Default 13.0), `entitlements`, `formats` (`app`, `app-zip`, `dmg`, …), `sign_identity`, `sign`, `notarize`, `out_dir` (Default `target/bundle`), `features`, `debug`, `usage = { KEY = "…" }`. Schlüssel, die nach Geheimnis aussehen (`password`, `secret`, …), lehnt es ab. `rune bundle --dry-run` prüft die Konfiguration, ohne zu bauen.
+- **`file_types`:** `"ext:mime[:uti[:role]]"`, höchstens 4 Teile (`"mid:audio/midi:::Viewer"` scheitert, richtig ist `"mid:audio/midi::Viewer"`, leere UTI = keine). Rollen: `Viewer`, `Editor`, `Shell`, `None`. Mit UTI schreibt Rune zusätzlich `LSItemContentTypes` **und** `UTExportedTypeDeclarations` (also nicht für System-Typen wie `public.midi-audio`). `LSHandlerRank` setzt es nicht.
+- **`resources`:** `"quelle[:ziel]"`, relativ zum Crate, landet in `Contents/Resources/ziel`. Zur Laufzeit gibt es in `rune` keinen Helfer für den Ressourcen-Ordner: selbst über `std::env::current_exe()` → `Contents/MacOS/..` → `Contents/Resources`.
+- **`icon`:** eine `.icns` wird nur kopiert (`CFBundleIconFile`). Ein `.icon`-Ordner (Icon Composer) wird mit `xcrun actool` übersetzt, das braucht Xcode. SVG → PNG geht ohne Zusatztools mit AppKit (`NSImage(contentsOfFile:)` liest SVG), dann `iconutil -c icns` (unser `scripts/make-icon.sh`).
+- **Signatur:** `sign_identity = "-"` → `codesign --force --deep --sign -` (ad-hoc). Ohne Identität signiert es auf macOS ebenfalls ad-hoc. Notarisierung mit `-` lehnt es ab. Ausgabe: `target/bundle/myPiano.app` und ein Beleg `mypiano.bundle.json` (Hashes). Gebaut wird Release **ohne** `rune/tooling`: keine Rune-Flags (`--snap`), kein Inspect-Socket.
+- **`App::on_open_files(fn(&mut S, &[PathBuf], &mut Tx))`:** macOS `'odoc'` (Finder-Doppelklick, „Öffnen mit“, Datei aufs Dock-Symbol, `open -a App datei`), nie mit leerer Liste. Beim Start durch eine Datei läuft er **vor dem ersten Frame**, also auch vor `setup` (unser Waker ist dann noch `None`). Läuft die App schon, kommt die Datei in den laufenden Prozess, ohne `single_instance`. Das Fenster nach vorn holen ist laut Doku Sache der App; im Test kam es von selbst nach vorn (Launch Services aktiviert die App). Headless-Skripte: `{"t": 0.1, "open_files": ["a.mid"]}`. Im Test die eigene Funktion über `rt.update(|s, tx| on_open_files(s, &files, tx))` aufrufen.
+- **Standard-App für den Doppelklick** setzt das Bundle nicht. `NSWorkspace.shared.setDefaultApplication(at:toOpen:completion:)` (Swift-Name mit `completion:`, nicht `completionHandler:`) oder Finder „Alle ändern…“. Abfragen: `urlForApplication(toOpen: UTType)` (`scripts/default-app.swift`).
+
+### Prüfung Schritt 8 (2026-12-18, Apple Silicon, `target/bundle/myPiano.app`)
+Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternprozess `launchd`, keine Terminal-Umgebung, Arbeitsverzeichnis `/`). Fenster von außen aufgenommen (`screencapture -l`).
+
+| Prüfung | Ergebnis |
+|---|---|
+| Start ohne Datei | Demo-Song aus `Contents/Resources/midi/test.mid` geladen |
+| SoundFont aus `~/Library/Application Support/myPiano/soundfonts/` | gefunden: kein Hinweis „Ohne Ton“/„Lädt Klänge…“, coreaudiod hält eine Audio-Assertion für den Prozess |
+| Ton | Play per Leertaste (System Events): Uhr läuft auf der AudioClock (0:03 nach 3 s). Hörbar: **von Hand bestätigen** |
+| „Öffnen mit“, App läuft (`open -a myPiano.app x.mid`) | Song im offenen Fenster geladen, kein zweiter Prozess, Ton danach wieder da |
+| „Öffnen mit“, App läuft nicht | App startet direkt mit dem Song, Ton da (SoundFont nur einmal geladen) |
+| Doppelklick (`open x.mid`, nach `scripts/install.sh -y`) | Standard-App für `public.midi-audio` jetzt `~/Applications/myPiano.app` (vorher GarageBand), ohne Rückfrage des Systems. `open x.mid` startet sie mit dem Song, Ton da. Finder per AppleScript (`tell application "Finder" to open …`) startete nichts (vermutlich fehlende Automations-Freigabe); einen echten Doppelklick im Finder von Hand prüfen |
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

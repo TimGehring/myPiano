@@ -24,7 +24,7 @@
   - *Struktur/Responsive:*
     - [x] Bedienleiste ohne Gruppen: Datei | Wiedergabe | Ansicht, Mitte fest zentriert, bricht nie um. Was nicht passt, fällt in der festgelegten Reihenfolge weg.
     - [x] Seitenleiste fest: einklappbar (56 pt mit Farbpunkten), unter 1100 pt automatisch zu (Tests `sidebar_collapses_automatically_in_a_narrow_window`, `sidebar_choice_holds_until_the_window_crosses_1100`).
-- [ ] **8. App-Bundle:** `rune bundle` (.app/.dmg), Assets und SoundFont aus dem Bundle statt `CARGO_MANIFEST_DIR`, „Öffnen mit“ (`App::on_open_files`)
+- [x] **8. App-Bundle:** `rune bundle` (.app, Konfiguration in `Cargo.toml`), ad-hoc signiert, Demo-Song aus `Contents/Resources` statt `CARGO_MANIFEST_DIR`, SoundFont weiter aus Application Support, „Öffnen mit“ und Doppelklick (`App::on_open_files`), Platzhalter-Icon (SVG → .icns), `scripts/install.sh` ([[0010-app-bundle]])
 - [ ] **9. Auswahl pro Song & zuletzt geöffnet:** Stimmenwahl (und Loop, Tempo) pro Song speichern und beim nächsten Öffnen wiederherstellen; Liste der zuletzt geöffneten Songs
 - [ ] **10. Hände trennen:** eine Klavierstimme in linke und rechte Hand aufteilen (Tonhöhe/Split-Punkt), getrennt sichtbar und hörbar
 - [ ] **11. Feinschliff:** Lautstärke pro Stimme (Regler statt nur an/aus; `SetVoiceGain` kann Werte zwischen 0 und 1 schon), Akkordnamen als Markierungen in der Roll (am Beginn jeder Akkordspanne), Tonart aus MIDI (Key-Signature-Meta) für Kreuz-/b-Schreibweise (z. B. Des statt C# in As-Dur, Ais in Fis-Dur)

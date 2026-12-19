@@ -1,4 +1,4 @@
-//! myPiano – Schritt 7: UI/UX-Pass (Layout und Tokens siehe `ui`, `style`).
+//! myPiano – Schritt 8: App-Bundle (`rune bundle`, Dateien per Finder öffnen, `on_open_files`).
 //! Lädt einen Song, teilt ihn in Stimmen (Spur × Kanal), zeigt die sichtbaren Stimmen als
 //! fallende Balken über einer Klaviatur passend zu ihrem Tonumfang und spielt die hörbaren über
 //! eine SoundFont ab, mit Play/Pause (auch Leertaste), Zurück und Tempo-Regler. Der Ton ist die
@@ -9,6 +9,8 @@
 //! Beginn und -Ende, L schaltet den Loop, ← / → springen einen Takt.
 //!
 //! - `cargo run` öffnet das Fenster (Song: `assets/midi/test.mid`, anderer per `--song PFAD`)
+//! - `rune bundle` baut `target/bundle/myPiano.app` (Konfiguration in Cargo.toml), installieren
+//!   mit `scripts/install.sh`. Im Bundle öffnen `.mid`/`.midi` per Finder in myPiano
 //! - `--soundfont PFAD.sf2`, sonst die erste `*.sf2` in
 //!   `~/Library/Application Support/myPiano/soundfonts/`. Geladen wird im Hintergrund („Lädt
 //!   Klänge…“), bis dahin und ohne SoundFont läuft die App stumm mit der Wanduhr
@@ -46,8 +48,12 @@ use theory::chords::ChordTimeline;
 /// Vertikaler Maßstab der Notenrolle.
 const PX_PER_SECOND: f32 = 110.0;
 
-/// Standard-Song, wenn weder `--song` noch ein geöffneter Song da ist.
+/// Standard-Song beim Entwickeln (`cargo run`, Tests), wenn weder `--song` noch ein geöffneter
+/// Song da ist. Im App-Bundle gilt die Kopie in `Contents/Resources` ([`BUNDLED_SONG`]).
 const DEFAULT_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
+
+/// Demo-Song im App-Bundle, relativ zu `Contents/Resources` (siehe `resources` in Cargo.toml).
+const BUNDLED_SONG: &str = "midi/test.mid";
 
 /// Dateiendungen, die „Öffnen…“ und Drag-and-drop annehmen.
 pub const MIDI_EXTENSIONS: [&str; 2] = ["mid", "midi"];
@@ -111,6 +117,7 @@ pub struct State {
     /// Läuft gerade: SoundFont laden und Stream starten (`rune::task::spawn_reply`).
     audio_load: Option<rune::task::Reply<AudioResult>>,
     /// Aus `setup` (nur im Fenster): erzwingt einen Frame, wenn Hintergrundarbeit fertig ist.
+    /// `None` heißt auch: `setup` lief noch nicht (siehe [`State::replace_song`]).
     wake: Option<Waker>,
     /// `--sync-test`: Messwerte drucken, sobald der Ton läuft.
     sync_test: bool,
@@ -575,7 +582,12 @@ impl State {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
             switch.switch_to(Arc::new(WallClock::new()));
-            self.start_audio_loading(self.wake.clone());
+            // Ohne Waker lief `setup` noch nicht (Datei per Finder beim Start, `on_open_files`
+            // vor dem ersten Frame): `setup` startet das Laden gleich selbst, mit Waker und
+            // für diesen Song. Sonst lüde die SoundFont zweimal.
+            if self.wake.is_some() {
+                self.start_audio_loading(self.wake.clone());
+            }
         }
         self.rebuild_view_data();
         self.clock_changed();
@@ -664,7 +676,41 @@ fn has_flag(name: &str) -> bool {
 }
 
 fn song_path() -> String {
-    arg_value("--song").unwrap_or_else(|| DEFAULT_SONG.to_string())
+    arg_value("--song").unwrap_or_else(|| {
+        bundle_resource(BUNDLED_SONG)
+            .map_or_else(|| DEFAULT_SONG.to_string(), |p| p.display().to_string())
+    })
+}
+
+/// Datei aus `Contents/Resources` des App-Bundles (die Binary liegt in `Contents/MacOS`).
+/// `None` außerhalb eines Bundles (`cargo run`) oder wenn die Datei fehlt.
+fn bundle_resource(relative: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    resource_beside(&exe, relative)
+}
+
+fn resource_beside(exe: &Path, relative: &str) -> Option<PathBuf> {
+    let contents = exe.parent()?.parent()?;
+    let path = contents.join("Resources").join(relative);
+    path.is_file().then_some(path)
+}
+
+/// `App::on_open_files`: Finder-Doppelklick, „Öffnen mit“, Datei aufs Dock-Symbol oder
+/// `open -a myPiano x.mid`. Kommt beim Start (vor dem ersten Frame) und, wenn die App schon
+/// läuft, ins offene Fenster. Es gilt die erste MIDI-Datei, andere werden ignoriert.
+fn on_open_files(s: &mut State, files: &[PathBuf], _: &mut Tx) {
+    match first_midi(files) {
+        Some(path) => s.open_song(path),
+        None => eprintln!("Öffnen: keine MIDI-Datei unter {files:?}"),
+    }
+}
+
+/// Erste Datei mit Endung `.mid`/`.midi` (ohne Groß-/Kleinschreibung).
+fn first_midi(files: &[PathBuf]) -> Option<&Path> {
+    files.iter().map(PathBuf::as_path).find(|p| {
+        p.extension()
+            .is_some_and(|ext| MIDI_EXTENSIONS.iter().any(|m| ext.eq_ignore_ascii_case(m)))
+    })
 }
 
 /// Läuft im Hintergrund: SoundFont suchen und laden (wenn `font` noch fehlt), Stream starten.
@@ -858,6 +904,7 @@ fn main() {
         // Fenster ziehen über `.window_drag()` (siehe `ui::toolbar`).
         .titlebar(rune::Titlebar::new(style::TOOLBAR_H))
         .on_key_capture(on_key_capture)
+        .on_open_files(on_open_files)
         .run();
 }
 
@@ -1136,6 +1183,48 @@ mod tests {
         assert_eq!(rt.state.song_title, "test-format0");
     }
 
+    /// Finder „Öffnen mit“ / Doppelklick (`App::on_open_files`): die erste MIDI-Datei gilt,
+    /// andere Dateien werden übersprungen, ohne MIDI-Datei bleibt der Song.
+    #[test]
+    fn files_opened_with_the_app_load_the_first_midi_file() {
+        let mut rt = runtime();
+        rt.update(|s, tx| on_open_files(s, &["/tmp/bild.png".into()], tx));
+        assert_eq!(rt.state.song_title, "test");
+        assert!(rt.state.song_notice.is_none());
+        let files: Vec<PathBuf> = vec!["/tmp/notiz.txt".into(), FORMAT0_SONG.into()];
+        rt.update(|s, tx| on_open_files(s, &files, tx));
+        assert_eq!(rt.state.song_title, "test-format0");
+        assert!(rt.find("hear-3").is_some(), "Liste zeigt die neuen Stimmen");
+    }
+
+    #[test]
+    fn first_midi_ignores_case_and_other_extensions() {
+        let files: Vec<PathBuf> = vec!["a.txt".into(), "b.MIDI".into(), "c.mid".into()];
+        assert_eq!(first_midi(&files), Some(Path::new("b.MIDI")));
+        assert_eq!(first_midi(&["midi".into()]), None);
+    }
+
+    /// Im Bundle liegt die Binary in `Contents/MacOS`, Ressourcen in `Contents/Resources`.
+    #[test]
+    fn bundle_resources_sit_beside_the_macos_folder() {
+        let dir = std::env::temp_dir().join(format!("mypiano-bundle-{}", std::process::id()));
+        let resources = dir.join("myPiano.app/Contents/Resources/midi");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("test.mid"), b"").unwrap();
+        let exe = dir.join("myPiano.app/Contents/MacOS/mypiano");
+        assert_eq!(
+            resource_beside(&exe, BUNDLED_SONG),
+            Some(resources.join("test.mid"))
+        );
+        assert_eq!(resource_beside(&exe, "midi/fehlt.mid"), None);
+        // `cargo run`: target/debug/mypiano → kein Bundle.
+        assert_eq!(
+            resource_beside(Path::new("/x/target/debug/mypiano"), BUNDLED_SONG),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn unreadable_file_keeps_the_old_song_with_a_notice() {
         let mut rt = runtime();
@@ -1290,7 +1379,9 @@ mod tests {
     }
 
     fn window_runtime() -> Runtime<State> {
-        let state = State::new(load_song(DEFAULT_SONG), "test".into(), false);
+        let mut state = State::new(load_song(DEFAULT_SONG), "test".into(), false);
+        // Wie nach `setup` (das die Test-Runtime nicht aufruft), ohne Thread.
+        state.wake = Some(Arc::new(|| {}));
         let mut rt = Runtime::new(state, ui::view, WIDE, Env::new(true, 1.0));
         rt.poll = Some(poll);
         rt.frame(0.0);
@@ -1449,6 +1540,16 @@ mod tests {
         assert!(rt.state.clock.is_playing());
         assert!(!old.is_playing(), "Play geht an die neue Uhr");
         assert!(rt.state.audio_load.is_some(), "neuer Stream lädt");
+    }
+
+    /// Finder-Doppelklick startet die App: Die Datei kommt (`on_open_files`) vor `setup`. Dann
+    /// lädt erst `setup` (mit Waker), nicht schon `open_song` ohne Waker und doppelt.
+    #[test]
+    fn a_song_opened_before_setup_leaves_loading_to_setup() {
+        let mut s = State::new(load_song(DEFAULT_SONG), "test".into(), false);
+        s.open_song(Path::new(FORMAT0_SONG));
+        assert_eq!(s.song_title, "test-format0");
+        assert!(s.audio_load.is_none());
     }
 
     // ─────────── Fortschrittsleiste & Loop ───────────

@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 18.12.2026, Schritt 1 bis 7 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]]. Design: [[ui-redesign]].
+> Stand: 18.12.2026, Schritt 1 bis 8 umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -84,6 +84,8 @@ Begründung und Alternativen: [[0006-stimmen-spurwahl]].
 
 ### Song öffnen
 - Button „Öffnen…“ (`Tx::open_files`, Filter `.mid`/`.midi`) und Drag-and-drop aufs Fenster (`on_drop_files` + `accepts_extensions(["mid", "midi"])`). Bei mehreren Dateien gilt die erste. `--song PFAD` bleibt.
+- Im App-Bundle zusätzlich Finder „Öffnen mit“, Doppelklick, Datei aufs Dock-Symbol (`App::on_open_files` → `on_open_files`: erste `.mid`/`.midi`, siehe [[0010-app-bundle]]). Läuft die App schon, lädt sie den Song im offenen Fenster. Beim Start kommt die Datei vor `setup`: `replace_song` startet das Laden des Tons nur, wenn `State::wake` schon gesetzt ist, sonst übernimmt `setup`.
+- Ohne `--song` und ohne Datei: Demo-Song `test.mid`, im Bundle aus `Contents/Resources/midi/` (`bundle_resource`), sonst aus `assets/midi/`.
 - Neuer Song: Wiedergabe stoppt, Position 0, neuer Vorschlag, Tempo bleibt.
 - **Audio:** Der Sequencer gehört zum Stream. Für einen neuen Song startet `State` einen neuen Stream mit neuem `Sequencer` und der **schon geladenen SoundFont** (`Arc<SoundFont>`, wird nicht neu gelesen), im Hintergrund wie beim Start (`spawn_reply`). Bis er läuft, gilt wieder die stumme `WallClock` (sonst spielte Play den alten Song). Die alte `AudioClock` und damit der alte Stream samt Engine werden im UI-Thread freigegeben, nie im Callback. Ein noch laufendes Laden für den vorigen Song wird verworfen.
 - Datei nicht lesbar: Hinweis über der Roll, der alte Song bleibt.
@@ -208,7 +210,7 @@ Begründung und Alternativen: [[0008-loop-und-fortschrittsleiste]].
 
 ## Offene Punkte
 - Ob die Display-Clock ein eigener Thread bleibt oder an Runes Frame-Takt hängen kann (`App::on_frame_drawn`). Eigener Thread umgesetzt; Rendering-Messung siehe [[rune-notes]] (kein `memo` nötig).
-- ~~SoundFont: Auswahl und Lizenz~~ → [[0005-soundfont]]. Offen: fürs App-Bundle mitliefern oder beim ersten Start laden.
+- ~~SoundFont: Auswahl und Lizenz~~ → [[0005-soundfont]]. Im App-Bundle weiter aus Application Support, nicht mitgeliefert ([[0010-app-bundle]]). Offen: beim ersten Start laden, falls die App einmal weitergegeben wird.
 - Die SoundFont lädt im Hintergrund, der Song in `init` bzw. beim Öffnen synchron im UI-Thread (bisher schnell, Bohemian Rhapsody 51 KB). ~~Song wechseln per Command an den Audio-Thread~~ → neuer Stream mit gecachter SoundFont, siehe *Stimmen & Spurwahl*.
 - Gerätewechsel (Kopfhörer ab/an): cpal folgt beim Standardgerät selbst, die Latenz wird pro Callback neu gemeldet. Fällt der Stream ganz aus (Fehler-Callback), bleibt die Uhr stehen; dann auf `WallClock` umschalten und Hinweis zeigen (noch nicht umgesetzt).
 - ~~Tasten-Glow einfarbig~~ → Farbe der Stimme (`live_fill`).

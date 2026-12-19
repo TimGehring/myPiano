@@ -13,4 +13,5 @@
   - [[0007-akkorderkennung]]
   - [[0008-loop-und-fortschrittsleiste]]
   - [[0009-ui-tokens-und-responsive]]
+  - [[0010-app-bundle]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]
