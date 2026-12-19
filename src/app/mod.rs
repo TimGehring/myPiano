@@ -1,0 +1,277 @@
+//! Zustand der App (`State`) und seine Teile: ein Untermodul pro Thema.
+
+mod hooks;
+mod keyboard;
+mod open_song;
+mod persist;
+pub mod scenes;
+mod sound;
+mod transport;
+mod voices;
+
+// Gemeinsame Importe: Die Untermodule holen sie (und einander) per `use super::*`.
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
+
+use crate::bars::Bars;
+use crate::display_clock::{
+    DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline,
+};
+use crate::input::{DeviceStatus, InputFeed, StatusSlot};
+use crate::library::store::Store;
+use crate::library::{Debounce, Globals, Library, SongKey, SongSettings};
+use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
+use crate::song::mix::{self, Preset, VoiceMix};
+use crate::theory::chords::ChordTimeline;
+use crate::{
+    audio, display_clock, input, library, menu, midi_out, practice, song, soundfonts, style,
+};
+
+pub(crate) use hooks::*;
+pub use keyboard::*;
+pub(crate) use open_song::*;
+pub use persist::*;
+pub use sound::*;
+pub use transport::*;
+pub use voices::*;
+
+const PX_PER_SECOND: f32 = 110.0;
+
+/// Song für Tests und headless Snapshots ohne `--song` (deterministisch). Im Fenster startet
+/// die App ohne Datei mit dem Startbildschirm.
+const DEFAULT_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
+
+/// Titel in der Bedienleiste, solange kein Song offen ist.
+const START_TITLE: &str = "myPiano";
+
+/// Dateiendungen, die „Öffnen…“ und Drag-and-drop annehmen.
+pub const MIDI_EXTENSIONS: [&str; 2] = ["mid", "midi"];
+
+/// Was aufs Fenster fallen darf: MIDI-Dateien und SoundFonts.
+pub const DROP_EXTENSIONS: [&str; 3] = ["mid", "midi", soundfonts::EXTENSION];
+
+/// A note as the roll draws it (song seconds as `f32`).
+pub struct RollNote {
+    pub midi: u8,
+    pub start: f32,
+    pub duration: f32,
+    pub voice: usize,
+}
+
+/// Woher die Position kommt.
+enum Driver {
+    /// Fenster: Display-Clock-Thread. Die Uhr startet als Wanduhr und wechselt zur
+    /// `AudioClock`, sobald die SoundFont geladen ist.
+    Threaded {
+        display: Option<DisplayClock>,
+        switch: Arc<SwitchClock>,
+    },
+    /// Headless und Tests: Zeit kommt aus Runes `poll`, nie Audio.
+    Virtual(Arc<VirtualClock>),
+}
+
+pub struct State {
+    pub song: Arc<song::Song>,
+    /// Anzeigename des Songs (Dateiname ohne Endung).
+    pub song_title: String,
+    /// Pro Stimme: sichtbar und hörbar (Index = `song.voices`).
+    pub mix: Vec<VoiceMix>,
+    /// Akkord-Zeitleiste des Songs, einmal beim Laden berechnet (unabhängig von `mix`).
+    pub chords: Arc<ChordTimeline>,
+    /// Noten der sichtbaren Stimmen, wie die Roll sie zeichnet.
+    pub notes: Arc<Vec<RollNote>>,
+    pub timeline: Arc<Timeline>,
+    pub clock: Arc<dyn Clock>,
+    driver: Driver,
+    pub live: LiveTargets,
+    pub show_note_names: bool,
+    /// Seitenleiste per Button auf- oder zugeklappt (siehe [`sidebar_open`]). Die View vergisst
+    /// die Wahl, sobald das Fenster die Schwelle überquert ([`State::sidebar_open_at`]), daher
+    /// `Cell`.
+    pub sidebar_choice: Cell<Option<SidebarChoice>>,
+    pub speed_pct: f32,
+    /// Hinweis, wenn (noch) kein Ton läuft: „Lädt Klänge…“ oder der Grund.
+    pub audio_notice: Option<String>,
+    /// Hinweis, wenn eine Datei nicht geöffnet werden konnte.
+    pub song_notice: Option<String>,
+    /// Geladene SoundFont, für den Stream des nächsten Songs.
+    font: Option<audio::LoadedFont>,
+    /// Klangquelle: SoundFonts im Ordner und Wahl.
+    pub fonts: FontState,
+    /// Startet den Ton (in Tests ersetzt).
+    starter: AudioStarter,
+    /// Startet den Ton an einem MIDI-Ausgang (in Tests ersetzt).
+    midi_starter: MidiStarter,
+    /// Der MIDI-Ausgang, der gerade spielt (`None`: SoundFont oder still).
+    pub output: Option<String>,
+    /// Hinweis zum MIDI-Ausgang (getrennt, nicht zu öffnen). Verschwindet mit Play oder einer
+    /// neuen Wahl.
+    pub output_notice: Option<String>,
+    /// Spielt gerade eine Audio-Uhr (sonst Wand- oder virtuelle Uhr, still)?
+    audio_live: bool,
+    /// Läuft gerade: SoundFont laden und Stream starten (`rune::task::spawn_reply`).
+    audio_load: Option<rune::task::Reply<AudioResult>>,
+    /// Aus `setup` (nur im Fenster): erzwingt einen Frame, wenn Hintergrundarbeit fertig ist.
+    /// `None` heißt auch: `setup` lief noch nicht (siehe [`State::replace_song`]).
+    wake: Option<Waker>,
+    /// `--sync-test`: Messwerte drucken, sobald der Ton läuft.
+    pub(crate) sync_test: bool,
+    /// Zählt `view()`-Aufrufe (Test: keine Rebuilds während der Wiedergabe).
+    pub view_builds: Cell<u32>,
+    /// Taktgrenzen des Songs (Loop-Raster, Sprünge um einen Takt, Taktstriche).
+    pub bars: Arc<Bars>,
+    /// Loop A–B, auch wenn er aus ist (dann blass auf der Leiste).
+    pub loop_range: Option<LoopSpan>,
+    pub loop_on: bool,
+    /// Loop, der gerade mit Shift+Ziehen aufgezogen wird (noch nicht an der Uhr).
+    pub loop_preview: Option<LoopSpan>,
+    /// Vorschau-Position beim Ziehen auf der Leiste (geteilt mit der Display-Clock).
+    pub scrub: Scrub,
+    // ─────────── Bibliothek (siehe `library`) ───────────
+    /// Einstellungen aller Songs und die Liste „Zuletzt geöffnet“, immer im Speicher.
+    pub library: Library,
+    /// Wohin die Bibliothek geschrieben wird. `None`: nur im Speicher (headless, Tests, oder
+    /// eine unlesbare Datei, die nicht gesichert werden konnte).
+    store: Option<Store>,
+    /// Schlüssel des offenen Songs (`None` auf dem Startbildschirm und beim Sync-Test).
+    song_key: Option<SongKey>,
+    /// Zuletzt in die Bibliothek übernommener Stand (siehe [`State::persist`]).
+    persisted: Persisted,
+    /// Bibliothek hat sich geändert, ohne dass `persisted` es merkt (Song geöffnet, Liste).
+    library_dirty: bool,
+    save_debounce: Debounce,
+    /// Hinweis zur Bibliothek (Datei kaputt und gesichert, Speichern gescheitert).
+    pub library_notice: Option<String>,
+    /// Ohne Datei gestartet: Der Roll-Bereich zeigt die zuletzt geöffneten Songs.
+    pub start_screen: bool,
+    /// Liste „Zuletzt geöffnet“ für Startbildschirm und Menü (siehe [`State::refresh_recent`]).
+    pub recent: Vec<RecentItem>,
+    /// Im Fenster: ersetzt das native Menü, wenn sich die Liste ändert.
+    menu: Option<AppHandle<State>>,
+    /// MIDI-Keyboard und Warte-Modus.
+    pub input: InputState,
+}
+
+/// Farbe einer Stimme in Roll und Glow.
+fn voice_color(voice: usize) -> rune::Color {
+    style::rgb(style::voice_rgb(voice))
+}
+
+/// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
+fn build_view_data(
+    song: &song::Song,
+    mix: &[VoiceMix],
+    chords: &Arc<ChordTimeline>,
+) -> (Arc<Timeline>, Arc<Vec<RollNote>>) {
+    let range = mix::visible_range(song, mix);
+    let timeline = Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND, voice_color);
+    let visible = |n: &&song::Note| mix.get(n.voice).is_some_and(|m| m.visible);
+    // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
+    // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.
+    let beyond = song
+        .notes
+        .iter()
+        .filter(visible)
+        .filter(|n| !range.contains(n.midi))
+        .count();
+    if beyond > 0 {
+        eprintln!("{beyond} Noten außerhalb von A0–C8 nicht darstellbar");
+    }
+    let notes = song
+        .notes
+        .iter()
+        .filter(visible)
+        .filter(|n| range.contains(n.midi))
+        .map(|n| RollNote {
+            midi: n.midi,
+            start: n.start_s as f32,
+            duration: n.duration_s as f32,
+            voice: n.voice,
+        })
+        .collect();
+    (Arc::new(timeline), Arc::new(notes))
+}
+
+impl State {
+    /// `headless`: virtuelle Uhr ohne Ton. Sonst Wanduhr, bis [`State::install_audio`] die
+    /// Audio-Uhr bringt.
+    fn new(song: song::Song, title: String, headless: bool) -> State {
+        let song = Arc::new(song);
+        let mix = mix::suggest_mix(&song.voices);
+        let chords = Arc::new(song_chords(&song));
+        let (timeline, notes) = build_view_data(&song, &mix, &chords);
+        let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
+            let clock = Arc::new(VirtualClock::new());
+            (clock.clone(), Driver::Virtual(clock), None)
+        } else {
+            let switch = Arc::new(SwitchClock::new(Arc::new(WallClock::new())));
+            let driver = Driver::Threaded {
+                display: None,
+                switch: switch.clone(),
+            };
+            (switch, driver, Some(LOADING_NOTICE.to_string()))
+        };
+        let bars = Arc::new(Bars::of(&song));
+        let s = State {
+            song,
+            song_title: title,
+            mix,
+            chords,
+            notes,
+            live: LiveTargets::new(&timeline),
+            timeline,
+            clock,
+            driver,
+            show_note_names: true,
+            sidebar_choice: Cell::new(None),
+            speed_pct: 100.0,
+            audio_notice,
+            song_notice: None,
+            font: None,
+            fonts: FontState::new(),
+            starter: start_audio_output,
+            midi_starter: start_midi_output,
+            output: None,
+            output_notice: None,
+            audio_live: false,
+            audio_load: None,
+            wake: None,
+            sync_test: false,
+            view_builds: Cell::new(0),
+            bars,
+            loop_range: None,
+            loop_on: false,
+            loop_preview: None,
+            scrub: Scrub::default(),
+            library: Library::default(),
+            store: None,
+            song_key: None,
+            persisted: Persisted::default(),
+            library_dirty: false,
+            save_debounce: Debounce::new(library::SAVE_DELAY_S),
+            library_notice: None,
+            start_screen: false,
+            recent: Vec::new(),
+            menu: None,
+            input: InputState::new(),
+        };
+        s.clock_changed();
+        s
+    }
+
+    /// Startbildschirm: leerer Song, die Liste „Zuletzt geöffnet“ im Roll-Bereich.
+    fn start_screen_state(headless: bool) -> State {
+        let mut s = State::new(song::Song::empty(), START_TITLE.into(), headless);
+        s.start_screen = true;
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests;

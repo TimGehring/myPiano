@@ -1,0 +1,310 @@
+//! Klangquelle: Ton im Hintergrund starten und die Uhr umschalten.
+
+use super::*;
+
+/// Ergebnis des Hintergrund-Ladens: laufende Audio-Ausgabe oder lesbarer Grund.
+pub(crate) type AudioResult = Result<AudioReady, String>;
+
+/// Laufender Ton für `install_audio`: Uhr, geladene SoundFont, fehlende Instrumente.
+pub struct AudioReady {
+    pub(crate) clock: Arc<dyn Clock>,
+    /// Die SoundFont, mit der es klingt (`None`: ein MIDI-Ausgang).
+    pub(crate) font: Option<audio::LoadedFont>,
+    /// Der MIDI-Ausgang, an den es geht (`None`: eine SoundFont).
+    pub(crate) output: Option<String>,
+    pub(crate) missing: Vec<String>,
+    pub(crate) description: String,
+    /// Die echte Audio-Uhr (für `--sync-test`), in Tests keine.
+    pub(crate) sync: Option<Arc<audio::AudioClock>>,
+}
+
+/// Startet den Ton für einen Song mit einer geladenen SoundFont. Im Fenster
+/// [`start_audio_output`], in Tests eine Fake-Uhr (nie ein echtes Audiogerät).
+pub(crate) type AudioStarter = fn(&song::Song, audio::LoadedFont) -> AudioResult;
+
+pub(crate) fn start_audio_output(song: &song::Song, font: audio::LoadedFont) -> AudioResult {
+    let out = audio::start(song, font)?;
+    Ok(AudioReady {
+        clock: out.clock.clone(),
+        font: Some(out.font),
+        output: None,
+        missing: out.missing,
+        description: out.description,
+        sync: Some(out.clock),
+    })
+}
+
+/// Startet den Ton für einen Song an einem MIDI-Ausgang (Portname). Im Fenster
+/// [`start_midi_output`], in Tests eine Fake-Uhr (nie ein echtes Gerät).
+pub(crate) type MidiStarter = fn(&song::Song, &str) -> AudioResult;
+
+pub(crate) fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
+    let out = audio::start_midi(song, port, midi_out::open_port)?;
+    Ok(AudioReady {
+        clock: out.clock.clone(),
+        font: None,
+        output: Some(port.to_owned()),
+        missing: Vec::new(),
+        description: out.description,
+        sync: Some(out.clock),
+    })
+}
+
+/// Hinweis, solange die SoundFont im Hintergrund lädt.
+pub(crate) const LOADING_NOTICE: &str = "Lädt Klänge…";
+
+/// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), Stream
+/// starten. Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
+pub(crate) fn load_audio(
+    song: &song::Song,
+    source: FontSource,
+    (starter, midi_starter): (AudioStarter, MidiStarter),
+) -> AudioResult {
+    let font = match source {
+        FontSource::Midi(port) => return midi_starter(song, &port),
+        FontSource::Reuse(font) => font,
+        FontSource::Path(path) => audio::load_soundfont(&path)?,
+        FontSource::Import { src, dir } => {
+            let mut font = audio::load_soundfont(&src)?;
+            let dest = soundfonts::import(&src, &dir)?;
+            font.name = dest
+                .file_name()
+                .map_or_else(|| font.name.clone(), |n| n.to_string_lossy().into_owned());
+            font.path = dest;
+            font
+        }
+        FontSource::Missing(reason) => return Err(reason),
+    };
+    starter(song, font)
+}
+
+/// Eine abgelöste Uhr: kurz ausklingen lassen (Release der losgelassenen Noten), dann fällt sie
+/// und mit ihr ihr Stream. Eigener Thread, damit der UI-Thread nicht wartet.
+pub(crate) fn retire_clock(old: Arc<dyn Clock>) {
+    let spawned = std::thread::Builder::new()
+        .name("retire-clock".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(old);
+        });
+    if let Err(e) = spawned {
+        eprintln!("Audio: alte Uhr sofort beendet ({e})");
+    }
+}
+
+/// `--sync-test`: druckt jede Sekunde Puffergröße und Latenz, damit sie sich neben dem Hören
+/// (Klick vs. Aufleuchten der Taste) ablesen lassen.
+pub(crate) fn spawn_sync_report(clock: &Arc<audio::AudioClock>) {
+    // Schwach: Die Uhr (und mit ihr Stream und MIDI-Sende-Thread) soll beim Quellenwechsel
+    // fallen können, der Bericht endet dann.
+    let weak = Arc::downgrade(clock);
+    let spawned = std::thread::Builder::new()
+        .name("sync-report".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(clock) = weak.upgrade() else {
+                    return;
+                };
+                let p = clock.stats();
+                if p.callbacks == 0 {
+                    eprintln!("Sync-Test: Stream liefert noch keine Callbacks");
+                    continue;
+                }
+                eprintln!(
+                    "Sync-Test: Puffer {} Frames, Latenz (playback − callback) {:.1} ms, \
+                     Latenz-Ausgleich {:.0} ms, Position {:.3} s, {} Callbacks",
+                    p.buffer_frames,
+                    p.latency_s * 1000.0,
+                    clock.display_delay() * 1000.0,
+                    clock.position(),
+                    p.callbacks,
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("Sync-Test: Bericht-Thread nicht gestartet: {e}");
+    }
+}
+
+impl State {
+    /// Startet im Hintergrund: SoundFont laden (falls noch nicht geschehen) und einen Stream für
+    /// den aktuellen Song öffnen. Nur im Fenster. Ein laufendes Laden für einen vorigen Song
+    /// wird verworfen (sein `Reply` fällt). `wake` erzwingt einen Frame, wenn es fertig ist;
+    /// dann holt `poll` das Ergebnis ab.
+    pub(crate) fn start_audio_loading(&mut self, wake: Option<Waker>) {
+        if !matches!(self.driver, Driver::Threaded { .. }) {
+            return;
+        }
+        let song = self.song.clone();
+        let source = self.font_source();
+        if self.font.is_none() {
+            self.audio_notice = Some(LOADING_NOTICE.to_string());
+        }
+        self.fonts.loading = match &source {
+            FontSource::Reuse(_) | FontSource::Missing(_) => None,
+            FontSource::Midi(port) => Some(port.clone()),
+            FontSource::Path(p) | FontSource::Import { src: p, .. } => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned())
+            }
+        };
+        let starters = (self.starter, self.midi_starter);
+        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starters)) {
+            Ok(reply) => self.audio_load = Some(reply),
+            Err(e) => self.install_audio(Err(format!("Laden nicht gestartet: {e}"))),
+        }
+    }
+
+    /// Welche SoundFont der nächste Stream bekommt: eine hinzuzufügende, sonst `--soundfont`,
+    /// sonst die gewählte (bzw. erste) im Ordner. Ist sie schon geladen, wird sie
+    /// wiederverwendet.
+    pub(crate) fn font_source(&mut self) -> FontSource {
+        if let Some(src) = self.fonts.import.take() {
+            return match self.fonts.dir.clone() {
+                Some(dir) => FontSource::Import { src, dir },
+                None => FontSource::Missing("kein SoundFont-Ordner".into()),
+            };
+        }
+        if let Some(port) = self.fonts.wanted_output() {
+            return FontSource::Midi(port.to_owned());
+        }
+        let path = self
+            .fonts
+            .cli
+            .clone()
+            .or_else(|| self.fonts.wanted_file().map(|f| f.path.clone()));
+        match path {
+            Some(path) => match &self.font {
+                Some(font) if font.path == path => FontSource::Reuse(font.clone()),
+                _ => FontSource::Path(path),
+            },
+            None => FontSource::Missing(match &self.fonts.dir {
+                Some(dir) => format!("keine SoundFont (*.sf2) in {}", dir.display()),
+                None => "kein SoundFont-Ordner".into(),
+            }),
+        }
+    }
+
+    /// Holt ein fertiges Hintergrund-Ergebnis ab. `true`, wenn sich etwas geändert hat.
+    pub(crate) fn poll_audio_loading(&mut self) -> bool {
+        let Some(result) = self.audio_load.as_mut().and_then(|r| r.take()) else {
+            return false;
+        };
+        self.audio_load = None;
+        let result = result.unwrap_or_else(|e| Err(format!("Laden abgebrochen ({e:?})")));
+        self.install_audio(result);
+        true
+    }
+
+    pub(crate) fn install_audio(&mut self, result: AudioResult) {
+        let kind = self.fonts.load_kind;
+        self.fonts.load_kind = LoadKind::Start;
+        let loading = self.fonts.loading.take();
+        match result {
+            Ok(output) if output.output.is_some() => {
+                let port = output.output.clone().unwrap_or_default();
+                eprintln!("Audio: {}", output.description);
+                if self.sync_test
+                    && let Some(clock) = &output.sync
+                {
+                    spawn_sync_report(clock);
+                }
+                self.fonts.set_notice(None);
+                self.input.slot.exclude(Some(port.clone()));
+                let delay = self.fonts.latency(&port) / 1000.0;
+                self.output = Some(port);
+                self.install_clock(Ok(output.clock));
+                self.clock.set_display_delay(delay);
+                self.clock_changed();
+            }
+            // MIDI-Ausgang nicht zu öffnen: zurück auf die SoundFont (spielt sie noch, bleibt
+            // sie, sonst wird sie geladen).
+            Err(reason)
+                if loading.is_some()
+                    && loading.as_deref() == self.fonts.wanted_output()
+                    && kind != LoadKind::Import =>
+            {
+                eprintln!("MIDI-Ausgang: {reason}");
+                self.fonts.drop_output();
+                self.output_notice =
+                    Some(format!("{reason} – Klangquelle zurück auf die SoundFont"));
+                if !self.audio_live || self.output.is_some() {
+                    self.fonts.load_kind = LoadKind::Start;
+                    self.reload_font_if_needed();
+                }
+            }
+            Ok(output) => {
+                let Some(font) = output.font else {
+                    return;
+                };
+                eprintln!("Audio: {}", output.description);
+                if !output.missing.is_empty() {
+                    eprintln!(
+                        "SoundFont {}: es fehlen {} (Ersatz: das Preset mit der kleinsten Nummer, \
+                         in GM-SoundFonts Programm 0)",
+                        font.name,
+                        output.missing.join(", ")
+                    );
+                }
+                if self.sync_test
+                    && let Some(clock) = &output.sync
+                {
+                    spawn_sync_report(clock);
+                }
+                if kind == LoadKind::Import {
+                    self.fonts.refresh();
+                    self.fonts.choose(font.name.clone());
+                }
+                self.fonts
+                    .set_notice(soundfonts::missing_notice(&output.missing));
+                self.font = Some(font);
+                self.output = None;
+                self.input.slot.exclude(None);
+                self.install_clock(Ok(output.clock));
+            }
+            // Wechsel oder Hinzufügen gescheitert, während die alte SoundFont spielt: Sie
+            // spielt weiter, die Wahl geht auf sie zurück.
+            Err(reason) if kind != LoadKind::Start && self.audio_live => {
+                eprintln!("SoundFont: {reason}");
+                if kind == LoadKind::Switch
+                    && let Some(font) = &self.font
+                {
+                    let name = font.name.clone();
+                    self.fonts.choose(name);
+                }
+                self.fonts
+                    .set_notice(Some(format!("SoundFont nicht geladen: {reason}")));
+            }
+            Err(reason) => self.install_clock(Err(reason)),
+        }
+    }
+
+    /// Ton da: auf die Audio-Uhr umschalten (an der aktuellen Position, Play/Pause und Tempo
+    /// bleiben) und die Gains der stummen Stimmen hinterherschicken. Kein Ton: stumm weiter mit
+    /// der Wanduhr, Grund als Hinweis.
+    pub(crate) fn install_clock(&mut self, clock: Result<Arc<dyn Clock>, String>) {
+        match clock {
+            Ok(clock) => {
+                if let Driver::Threaded { switch, .. } = &self.driver {
+                    // Die alte Uhr hält an (Noten los), klingt aber noch aus, bevor ihr Stream
+                    // endet: nicht sofort fallen lassen.
+                    retire_clock(switch.switch_to(clock));
+                }
+                self.audio_live = true;
+                for (voice, m) in self.mix.iter().enumerate() {
+                    if !m.audible {
+                        self.clock.set_voice_gain(voice, m.gain());
+                    }
+                }
+                self.audio_notice = None;
+            }
+            Err(reason) => {
+                eprintln!("Audio aus: {reason}");
+                self.audio_notice = Some(format!(
+                    "Ohne Ton: {reason}. SoundFont per --soundfont PFAD angeben."
+                ));
+            }
+        }
+        self.clock_changed();
+    }
+}

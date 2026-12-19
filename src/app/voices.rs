@@ -1,0 +1,111 @@
+//! Spurwahl (sichtbar/hörbar, Presets) und Seitenleiste.
+
+use super::*;
+
+/// Die Seitenleiste per Button auf- oder zugeklappt, bei schmalem oder breitem Fenster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarChoice {
+    pub open: bool,
+    /// Fenster beim Klick schmal (< [`style::NARROW_W`]).
+    pub narrow: bool,
+}
+
+/// Ist die Seitenleiste bei dieser Fensterbreite offen? Ohne Wahl: offen ab
+/// [`style::NARROW_W`], darunter eingeklappt. Eine Wahl per Button gilt, solange das Fenster
+/// auf derselben Seite der Schwelle bleibt; zieht man es darüber, gilt wieder die Automatik
+/// (wird es schmal, klappt die Leiste also zu, auch wenn sie vorher von Hand offen war).
+pub fn sidebar_open(window_w: f32, choice: Option<SidebarChoice>) -> bool {
+    let narrow = style::is_narrow(window_w);
+    match choice {
+        Some(c) if c.narrow == narrow => c.open,
+        _ => !narrow,
+    }
+}
+
+impl State {
+    /// Seitenleiste umschalten, ausgehend von dem, was bei `window_w` gerade zu sehen ist.
+    pub fn toggle_sidebar(&mut self, window_w: f32) {
+        self.sidebar_choice.set(Some(SidebarChoice {
+            open: !sidebar_open(window_w, self.sidebar_choice.get()),
+            narrow: style::is_narrow(window_w),
+        }));
+    }
+
+    /// Für die View: Ist die Seitenleiste bei `window_w` offen? Hat das Fenster seit der Wahl
+    /// die Schwelle überquert, wird die Wahl vergessen (danach gilt wieder die Automatik, auch
+    /// wenn das Fenster zurückkommt).
+    pub fn sidebar_open_at(&self, window_w: f32) -> bool {
+        let choice = self.sidebar_choice.get();
+        if choice.is_some_and(|c| c.narrow != style::is_narrow(window_w)) {
+            self.sidebar_choice.set(None);
+        }
+        sidebar_open(window_w, self.sidebar_choice.get())
+    }
+
+    pub fn toggle_visible(&mut self, voice: usize) {
+        let mut mix = self.mix.clone();
+        if let Some(m) = mix.get_mut(voice) {
+            m.visible = !m.visible;
+        }
+        self.set_mix(mix);
+    }
+
+    pub fn toggle_audible(&mut self, voice: usize) {
+        let mut mix = self.mix.clone();
+        if let Some(m) = mix.get_mut(voice) {
+            m.audible = !m.audible;
+        }
+        self.set_mix(mix);
+    }
+
+    pub fn apply_preset(&mut self, preset: Preset) {
+        self.set_mix(preset.mix(&self.song.voices));
+    }
+
+    /// Neue Auswahl übernehmen. Hörbar: Gain an den Audio-Thread (nur für geänderte Stimmen).
+    /// Sichtbar: Roll, Timeline und Live-Ziele neu, die Uhr bleibt unberührt (Position und
+    /// Play/Pause bleiben, auch während der Wiedergabe).
+    pub(crate) fn set_mix(&mut self, mix: Vec<VoiceMix>) {
+        for (voice, (old, new)) in self.mix.iter().zip(&mix).enumerate() {
+            if old.audible != new.audible {
+                self.clock.set_voice_gain(voice, new.gain());
+            }
+        }
+        let visible_changed = self
+            .mix
+            .iter()
+            .zip(&mix)
+            .any(|(old, new)| old.visible != new.visible);
+        self.mix = mix;
+        if visible_changed {
+            self.rebuild_view_data();
+        }
+    }
+
+    /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.
+    pub(crate) fn rebuild_view_data(&mut self) {
+        let (timeline, notes) = build_view_data(&self.song, &self.mix, &self.chords);
+        let live = LiveTargets::new(&timeline);
+        // Sofort auf die aktuelle Position, bevor die View die neuen Werte bindet: sonst stünde
+        // die Roll einen Frame lang bei 0.
+        live.show(
+            &timeline.frame(self.clock.position()),
+            &mut ShowCache::default(),
+        );
+        self.timeline = timeline;
+        self.notes = notes;
+        self.live = live;
+        if let Driver::Threaded {
+            display: Some(display),
+            ..
+        } = &self.driver
+        {
+            display.show(Shown {
+                timeline: self.timeline.clone(),
+                targets: self.live.clone(),
+            });
+        }
+        // Andere sichtbare Stimmen oder neuer Song: andere Haltepunkte.
+        self.apply_wait();
+    }
+}

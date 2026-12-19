@@ -1,0 +1,123 @@
+//! Headless-Startzustände (`--snap … --scene NAME`).
+
+use super::*;
+
+/// Name und Startzustand einer Scene.
+pub type Scene = (&'static str, fn(&mut State));
+
+/// Benannte Startzustände für `--snap … --scene NAME`.
+pub const SCENES: &[Scene] = &[
+    ("later", |s| s.seek(2.0)),
+    // test.mid: mitten in C-Dur, Am als Nächstes (mit `--song` ein anderer Song bei 17 s).
+    ("chords", |s| s.seek(17.0)),
+    // Wie ohne SoundFont (headless gibt es nie Audio, nur der Hinweis ist zu sehen).
+    ("no-audio", |s| {
+        s.audio_notice = Some(
+            "Ohne Ton: keine SoundFont (*.sf2) in ~/Library/Application Support/\
+                 myPiano/soundfonts. SoundFont per --soundfont PFAD angeben."
+                .into(),
+        );
+        s.seek(2.0)
+    }),
+    ("playing", |s| s.toggle_play()),
+    // Loop über Takt 3–4 von test.mid (bei 120 BPM 4/4: 4–8 s), Position darin.
+    ("loop", |s| {
+        s.seek(5.0);
+        let span = s.bars.span_around(4.0, 7.9);
+        s.set_loop(span, true);
+    }),
+    // Review-Stand Schritt 7 (mit `--song "assets/midi/Queen - Bohemian Rhapsody.mid"`):
+    // 1:41, Loop über die Takte um die Position an.
+    ("review", |s| {
+        s.seek(101.0);
+        let span = s.bars.span_around(99.0, 104.0);
+        s.set_loop(span, true);
+    }),
+    ("slow", |s| {
+        s.set_speed_pct(50.0);
+        s.toggle_play()
+    }),
+    // Startbildschirm mit Beispielen (einer davon nicht gefunden), headless ohne
+    // Bibliothek.
+    ("start", |s| s.show_sample_start_screen()),
+    // MIDI-Keyboard (Fake) angesteckt, Warte-Modus an: hält am nächsten Haltepunkt nach
+    // 2 s, dessen Töne und ein falscher gedrückt.
+    ("keyboard", |s| s.show_sample_keyboard()),
+    // Sync-Test mit (vorgetäuschtem) MIDI-Ausgang und 23 ms Latenz-Ausgleich.
+    ("sync", |s| {
+        s.sync_test = true;
+        s.output = Some("MB PRO.DX".into());
+        s.fonts.set_latency("MB PRO.DX", 23.0);
+    }),
+];
+
+impl State {
+    /// Scene `start`: Startbildschirm mit festen Beispielen (der letzte nicht gefunden), ohne
+    /// Bibliothek und ohne Dateizugriff.
+    pub(crate) fn show_sample_start_screen(&mut self) {
+        self.song_key = None;
+        self.replace_song(song::Song::empty(), START_TITLE.into(), None);
+        self.start_screen = true;
+        let sample = |i: usize, title: &str, detail: &str, missing: bool| RecentItem {
+            key: SongKey(format!("beispiel-{i}")),
+            title: title.into(),
+            path: PathBuf::from(format!("/Noten/{title}.mid")),
+            detail: detail.into(),
+            missing,
+        };
+        self.recent = vec![
+            sample(
+                0,
+                "Queen - Bohemian Rhapsody",
+                "5:55 · zuletzt geübt gerade eben",
+                false,
+            ),
+            sample(1, "Für Elise", "2:54 · zuletzt geübt gestern", false),
+            sample(
+                2,
+                "Gymnopédie No. 1",
+                "3:20 · zuletzt geübt vor 3 Tagen",
+                false,
+            ),
+            sample(
+                3,
+                "Ein sehr langer Songtitel, der in der Liste gekürzt werden muss",
+                "4:06 · zuletzt geübt vor 2 Wochen",
+                false,
+            ),
+            sample(4, "Alte Etüde", "1:12 · zuletzt geübt vor 3 Monaten", true),
+        ];
+    }
+
+    /// Headless-Szene `keyboard`: Fake-Gerät, Warte-Modus an, Wiedergabe kurz vor einem
+    /// Haltepunkt, dessen Töne gedrückt plus ein falscher (Kontur, grün, rot).
+    pub(crate) fn show_sample_keyboard(&mut self) {
+        let status = DeviceStatus {
+            names: vec!["Digital Piano".into(), "USB MIDI".into()],
+            connected: Some("Digital Piano".into()),
+            chosen: Some("Digital Piano".into()),
+            outputs: vec!["USB MIDI".into()],
+        };
+        self.input.slot.publish(status.clone());
+        self.input.status = status;
+        self.input.wait_on = true;
+        self.apply_wait();
+        let plan = self.timeline.wait_plan();
+        let Some(gate) = plan.gates.get(plan.first_from(2.0)).copied() else {
+            return;
+        };
+        self.seek((gate.time - 0.1).max(0.0));
+        self.toggle_play();
+        let mut keyboard = input::FakeKeyboard::plug(&self.input.feed);
+        for key in gate.keys.iter() {
+            keyboard.down(key);
+        }
+        if let Some(wrong) =
+            self.timeline.range.iter().find(|&k| {
+                !practice::judge(&self.timeline.onsets, gate.time, k, practice::window(1.0))
+            })
+        {
+            keyboard.down(wrong);
+        }
+    }
+}
