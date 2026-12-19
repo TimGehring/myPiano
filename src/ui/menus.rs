@@ -1,26 +1,86 @@
 //! Geräte-Chip und seine Menüs (Ausgabe, SoundFont, Latenz).
 
 use super::*;
+use crate::ChipState;
 
+/// Chip-Text: Hauptteil (Gerät bzw. Klangquelle) und Zusatz nach „–“, der bei Platzmangel
+/// zuerst wegfällt (Spezifikation Abschnitt 1).
+pub fn chip_text(state: &ChipState) -> (String, Option<&'static str>) {
+    match state {
+        ChipState::NoInput => ("Kein MIDI-Keyboard".into(), Some("anschließen")),
+        ChipState::PressKey(name) => (name.clone(), Some("Taste drücken")),
+        ChipState::Connected(name) => (name.clone(), None),
+        ChipState::Loading(name) => (name.clone(), Some("lädt…")),
+        ChipState::Lost { port, .. } => (format!("{port} getrennt"), None),
+    }
+}
+
+/// Tooltip des Chips (fett: was, normal: was tun).
+pub fn chip_hint(state: &ChipState) -> Hint {
+    match state {
+        ChipState::NoInput => Hint::new(
+            "Warte-Modus braucht ein MIDI-Keyboard",
+            "Schließ ein Keyboard per USB an und drück eine Taste. Dann wartet myPiano bei \
+             jeder Note auf dich.",
+        ),
+        ChipState::PressKey(name) => Hint::new(
+            "Noch nicht verbunden",
+            format!(
+                "Drück eine Taste am „{name}“, damit myPiano es als Keyboard nutzt. Geräte, \
+                 die keine Noten senden (z. B. Soundmodule), werden so nicht verwechselt."
+            ),
+        ),
+        ChipState::Connected(name) => Hint::new(
+            format!("MIDI-Keyboard: {name}"),
+            "Klick für Eingang und Klangquelle.",
+        ),
+        ChipState::Loading(_) => Hint::new(
+            "Neue Klänge werden geladen",
+            "Bis dahin spielt die bisherige Klangquelle weiter. Die Wiedergabe läuft ohne \
+             Unterbrechung.",
+        ),
+        ChipState::Lost { font, .. } => Hint::new(
+            "MIDI-Ausgang nicht mehr erreichbar",
+            format!(
+                "myPiano spielt jetzt mit „{font}“. Steck das Gerät wieder ein und wähl es \
+                 unter Klangquelle."
+            ),
+        ),
+    }
+}
+
+fn chip_look(state: &ChipState) -> st::ChipLook {
+    match state {
+        ChipState::NoInput => st::CHIP_NONE,
+        ChipState::PressKey(_) => st::CHIP_PRESS_KEY,
+        ChipState::Connected(_) => st::CHIP_CONNECTED,
+        ChipState::Loading(_) => st::CHIP_LOADING,
+        ChipState::Lost { .. } => st::CHIP_LOST,
+    }
+}
+
+/// Keyboard-Chip: Punkt in der Farbe des Zustands und Text (schmal: Keyboard-Icon in der
+/// Farbe des Zustands, der Text steht im Tooltip). Ein Klick öffnet das Menü mit Eingängen und Klangquelle.
 pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
-    let name = s.input.device();
-    let label = name.unwrap_or("Kein MIDI-Keyboard");
-    let color = if name.is_some() {
-        st::TEXT_2
-    } else {
-        st::MUTED_ICON
+    let state = s.chip_state();
+    let look = chip_look(&state);
+    let (main, suffix) = chip_text(&state);
+    let full = match suffix {
+        Some(rest) => format!("{main} – {rest}"),
+        None => main.clone(),
     };
     let mut chip = row()
         .key("device")
         .role("button")
-        .label(format!("MIDI-Keyboard und Klangquelle: {label}"))
-        .help(format!("MIDI-Keyboard: {label} · Klangquelle wählen"))
+        .label(format!("MIDI-Keyboard und Klangquelle: {full}"))
         .focusable(true)
         .h(st::SMALL_BTN)
         .gap(6.0)
-        .px(8.0)
+        .px(if m.narrow { 8.0 } else { 10.0 })
         .items_center()
         .radius(st::RADIUS_CONTROL)
+        .fill(rgb(look.bg))
+        .border(1.0, rgb(look.border))
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
         .on_press(|s: &mut State, tx: &mut Tx| {
             s.refresh_fonts();
@@ -29,20 +89,48 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
                     pick_device_menu(s, id, tx);
                 }
             });
-        })
-        .child(icon(&icons::KEYBOARD, st::ICON).color(rgb(color)));
-    if !m.narrow {
-        // Breit: Der Name kürzt sich, bevor die Leiste umbricht.
-        chip = chip.min_w(0.0).shrink().child(
-            text(label)
+        });
+    if m.narrow {
+        // Schmal: nur das Keyboard-Icon in der Farbe des Zustands (Fläche und Rand wie breit),
+        // der Text steht im Tooltip.
+        chip = chip.child(
+            icon(&icons::KEYBOARD, st::ICON)
+                .key("device-icon")
+                .color(rgb(look.dot)),
+        );
+    } else {
+        chip = chip.child(
+            el().key("device-dot")
+                .size(st::CHIP_DOT, st::CHIP_DOT)
+                .radius(st::CHIP_DOT / 2.0)
+                .fill(rgb(look.dot)),
+        );
+        // Breit: Der Name kürzt sich, bevor die Leiste umbricht; der Zusatz nach „–“ fällt
+        // zuerst weg.
+        let mut label = row().min_w(0.0).shrink().items_center().child(
+            text(main.as_str())
                 .key("device-name")
                 .font(st::SMALL)
-                .color(rgb(color))
+                .color(rgb(look.text))
                 .truncate()
                 .max_w(st::DEVICE_MAX_W),
         );
+        if let Some(rest) = suffix {
+            label = label.child(
+                // Schrumpft viel stärker als der Name: Bei Platzmangel wird zuerst der Zusatz
+                // gekürzt (bis ganz weg), dann erst der Name. Ohne Lücke zum Namen, der
+                // Abstand ist das geschützte Leerzeichen.
+                text(format!("\u{a0}– {rest}"))
+                    .key("device-suffix")
+                    .font(st::SMALL)
+                    .color(rgb(look.text))
+                    .truncate()
+                    .shrink_by(1000.0),
+            );
+        }
+        chip = chip.min_w(0.0).shrink().child(label);
     }
-    chip
+    hinted(chip, s, "device", chip_hint(&state))
 }
 
 /// Menü am Gerät, zwei Abschnitte. **Eingabe (Keyboard):** eine Zeile pro Eingang
@@ -71,7 +159,10 @@ pub fn device_menu(s: &State) -> PopupMenu {
 
 pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
     let fonts = &s.fonts;
-    menu = menu.item(PopupItem::new("font-header", "Klangquelle").enabled(false));
+    menu = menu
+        .item(PopupItem::new("font-header", "Klangquelle").enabled(false))
+        // „i“ zur Klangquelle (ein natives Menü kann keine Info-Box zeigen: Unterzeile).
+        .item(PopupItem::new("font-info", FONT_INFO).enabled(false));
     let loading = |name: &str| fonts.loading.as_deref() == Some(name);
     if let Some(cli) = &fonts.cli {
         let name = cli.file_name().map_or_else(
@@ -92,7 +183,13 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
         .then(|| fonts.wanted_file().map(|f| f.name.as_str()))
         .flatten();
     if fonts.files.is_empty() {
-        menu = menu.item(PopupItem::new("font-none", "Keine SoundFont im Ordner").enabled(false));
+        menu = menu.item(
+            PopupItem::new(
+                "font-none",
+                "Keine SoundFont im Ordner – „SoundFont hinzufügen…“ wählen",
+            )
+            .enabled(false),
+        );
     }
     for (i, f) in fonts.files.iter().enumerate() {
         let title = if loading(&f.name) {
@@ -116,9 +213,12 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
         && !s.input.status.outputs.iter().any(|o| o == port)
     {
         menu = menu.item(
-            PopupItem::new("out-chosen", format!("{port} (MIDI-Ausgang)"))
-                .checked(true)
-                .enabled(false),
+            PopupItem::new(
+                "out-chosen",
+                format!("{port} (MIDI-Ausgang, nicht angeschlossen)"),
+            )
+            .checked(true)
+            .enabled(false),
         );
     }
     if let Some(port) = output {
@@ -128,19 +228,61 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
         );
     }
     menu.item(PopupItem::new("font-add", "SoundFont hinzufügen…"))
-        .item(PopupItem::new("font-folder", "Ordner im Finder zeigen").enabled(fonts.dir.is_some()))
         .item(
-            PopupItem::new("font-song", "Nur für diesen Song")
+            PopupItem::new(
+                "font-folder",
+                if fonts.dir.is_some() {
+                    "Ordner im Finder zeigen"
+                } else {
+                    "Ordner im Finder zeigen (kein Ordner)"
+                },
+            )
+            .enabled(fonts.dir.is_some()),
+        )
+        .item(
+            PopupItem::new("font-song", font_song_title(s))
                 .checked(fonts.own())
                 .enabled(!s.start_screen && (!fonts.files.is_empty() || output.is_some())),
         )
 }
 
-/// Untermenü „Latenz-Ausgleich“: ±1 ms und feste Stufen, die eingestellte mit Haken. Ein
-/// natives Menü kann keinen Schieberegler enthalten (siehe ADR 0013).
+/// Unterzeile unter „Klangquelle“ (Spezifikation Abschnitt 2, „i“ zur Klangquelle).
+pub const FONT_INFO: &str = "SoundFonts liegen auf dem Mac, MIDI-Ausgänge schicken die Noten \
+                             an ein Gerät wie das MB PRO.DX.";
+
+/// Erklärung zum Latenz-Ausgleich (Untermenü und Sync-Test).
+pub const LATENCY_INFO: &str = "Externe Geräte klingen etwas später. Stell den Wert so ein, \
+                                dass Klang und Aufleuchten der Taste zusammenfallen (typisch \
+                                10–20 ms).";
+
+/// „Nur für diesen Song“, ausgegraut mit Grund (native Menüeinträge haben keinen Tooltip).
+fn font_song_title(s: &State) -> &'static str {
+    if s.start_screen {
+        "Nur für diesen Song (erst einen Song öffnen)"
+    } else if s.fonts.files.is_empty() && s.fonts.wanted_output().is_none() {
+        "Nur für diesen Song (keine Klangquelle)"
+    } else {
+        "Nur für diesen Song"
+    }
+}
+
+/// Untermenü „Latenz-Ausgleich“: Erklärung, ±1 ms und feste Stufen, die eingestellte mit
+/// Haken. Ein natives Menü kann keinen Schieberegler enthalten (siehe ADR 0013).
 pub(super) fn latency_menu(current: f64) -> PopupMenu {
     let mut menu = PopupMenu::new()
-        .item(PopupItem::new("latency-minus", "1 ms weniger").enabled(current > 0.0))
+        .item(PopupItem::new("latency-info", LATENCY_INFO).enabled(false))
+        .separator()
+        .item(
+            PopupItem::new(
+                "latency-minus",
+                if current > 0.0 {
+                    "1 ms weniger"
+                } else {
+                    "1 ms weniger (schon 0 ms)"
+                },
+            )
+            .enabled(current > 0.0),
+        )
         .item(PopupItem::new("latency-plus", "1 ms mehr"))
         .separator();
     let on_step = crate::LATENCY_STEPS_MS

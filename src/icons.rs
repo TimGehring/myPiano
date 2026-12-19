@@ -103,3 +103,10 @@ stroke_icon!(
     "mypiano-wait",
     r#"<path d="M4 2.25H12M4 13.75H12M5 2.25C5 5.25 8 6 8 8C8 10 5 10.75 5 13.75M11 2.25C11 5.25 8 6 8 8C8 10 11 10.75 11 13.75"/>"#
 );
+
+// Erster Start: Pfeil nach oben aus einer Schale (Ablagefläche), wie im Mockup.
+stroke_icon!(
+    UPLOAD,
+    "mypiano-upload",
+    r#"<path d="M8 10.5V2.75"/><path d="M4.75 6L8 2.75L11.25 6"/><path d="M2.75 10.5V12.5C2.75 12.9 3.1 13.25 3.5 13.25H12.5C12.9 13.25 13.25 12.9 13.25 12.5V10.5"/>"#
+);

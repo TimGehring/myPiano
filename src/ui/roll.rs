@@ -204,6 +204,13 @@ pub(super) fn sync_latency(s: &State, width: f32, roll_h: f32) -> El {
 
 /// Hinweise oben links über Roll bzw. Startbildschirm (gedämpftes Bernstein).
 pub(super) fn notices(s: &State) -> El {
+    notice_stack(s).absolute(12.0, 10.0)
+}
+
+/// Die Hinweise untereinander (im Fluss, z. B. auf dem Erster-Start-Bildschirm). Beim
+/// getrennten MIDI-Ausgang mit „Erneut verbinden“ (ausgegraut mit Tooltip, solange er nicht
+/// wieder angeschlossen ist).
+pub(super) fn notice_stack(s: &State) -> El {
     let notices = [
         ("song-notice", s.song_notice.as_deref()),
         ("library-notice", s.library_notice.as_deref()),
@@ -212,24 +219,71 @@ pub(super) fn notices(s: &State) -> El {
         ("output-notice", s.output_notice.as_deref()),
         ("font-notice", s.fonts.notice.as_deref()),
     ];
-    let mut stack = col().absolute(12.0, 10.0).gap(6.0);
+    let mut stack = col().gap(6.0);
     for (key, notice) in notices {
         if let Some(notice) = notice {
-            stack = stack.child(
-                el().key(key)
-                    .px(10.0)
-                    .py(6.0)
-                    .radius(st::RADIUS_SEGMENT)
-                    .fill(rgb(st::NOTICE_BG))
-                    .child(
-                        text(notice)
-                            .font(st::BODY_MEDIUM)
-                            .color(rgb(st::NOTICE_TEXT)),
-                    ),
-            );
+            let mut line = row()
+                .key(key)
+                .gap(10.0)
+                .items_center()
+                .px(10.0)
+                .py(6.0)
+                .radius(st::RADIUS_SEGMENT)
+                .fill(rgb(st::NOTICE_BG))
+                .child(
+                    text(notice)
+                        .font(st::BODY_MEDIUM)
+                        .color(rgb(st::NOTICE_TEXT)),
+                );
+            if key == "output-notice" && s.lost_output.is_some() {
+                line = line.child(reconnect_button(s));
+            }
+            stack = stack.child(line);
         }
     }
     stack
+}
+
+/// „Erneut verbinden“ im Hinweis zum getrennten MIDI-Ausgang.
+fn reconnect_button(s: &State) -> El {
+    let btn = el()
+        .key("reconnect")
+        .role("button")
+        .label("Erneut verbinden")
+        .focusable(true)
+        .h(24.0)
+        .px(10.0)
+        .radius(st::RADIUS_SEGMENT)
+        .center()
+        .border(1.0, rgba(st::NOTICE_TEXT, 0.6))
+        .child(
+            text("Erneut verbinden")
+                .font(st::BODY_MEDIUM)
+                .color(rgb(st::NOTICE_TEXT)),
+        );
+    let port = s.lost_output.clone().unwrap_or_default();
+    if s.lost_output_back() {
+        hinted(
+            btn.hover(rgba(st::WHITE, st::HOVER_ALPHA))
+                .on_press(|s: &mut State| s.reconnect_output()),
+            s,
+            "reconnect",
+            Hint::new(
+                format!("„{port}“ ist wieder da"),
+                "Klick, um wieder über das Gerät zu spielen.",
+            ),
+        )
+    } else {
+        hinted(
+            btn.disabled(true).opacity(0.6),
+            s,
+            "reconnect",
+            Hint::new(
+                format!("„{port}“ ist nicht angeschlossen"),
+                "Steck das Gerät wieder ein, dann geht es hier weiter.",
+            ),
+        )
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Bedienleiste: Datei-, Transport- und Ansichtsgruppe.
 
 use super::*;
+use crate::WaitBlock;
 
 // ─────────── Bedienleiste ───────────
 
@@ -27,12 +28,11 @@ pub(super) fn toolbar(s: &State, m: &Metrics) -> El {
 }
 
 /// Button „Öffnen“ (Ordner-Icon, mit Text oder nur Icon).
-pub(super) fn open_button(key: &str, label: Option<&str>) -> El {
+pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
     let open = row()
         .key(key)
         .role("button")
         .label("Song öffnen")
-        .help("Song öffnen (MIDI)")
         .focusable(true)
         .h(st::SMALL_BTN)
         .gap(6.0)
@@ -43,16 +43,30 @@ pub(super) fn open_button(key: &str, label: Option<&str>) -> El {
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
         .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx))
         .child(icon(&icons::FOLDER, st::ICON).color(rgb(st::TEXT_2)));
-    match label {
+    let open = match label {
         None => open.w(st::SMALL_BTN).justify_center(),
         Some(label) => open
             .px(10.0)
             .child(text(label).font(st::BODY_MEDIUM).color(rgb(st::TEXT))),
-    }
+    };
+    hinted(open, s, key, Hint::short("Song öffnen (⌘O)"))
+}
+
+/// Tooltip ausgegrauter Wiedergabe-Knöpfe, solange kein Song offen ist.
+fn no_song_hint() -> Hint {
+    Hint::new(
+        "Kein Song geöffnet",
+        "Öffne zuerst einen Song (⌘O) oder zieh eine MIDI-Datei ins Fenster.",
+    )
+}
+
+/// Ausgegraut (Bedienungshilfen und Optik), ohne Klick.
+fn grayed(el: El) -> El {
+    el.disabled(true).opacity(0.6)
 }
 
 pub(super) fn file_group(s: &State, m: &Metrics) -> El {
-    let open = open_button("open", (!m.narrow).then_some("Öffnen"));
+    let open = open_button(s, "open", (!m.narrow).then_some("Öffnen"));
     let mut title = text(s.song_title.as_str())
         .key("song-title")
         .font(st::BODY_BOLD)
@@ -101,6 +115,7 @@ pub(super) fn song_info(s: &State) -> String {
 }
 
 pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
+    let no_song = s.start_screen;
     let playing = s.clock.is_playing();
     let (play_label, play_icon) = if playing {
         ("Pause", &icons::PAUSE)
@@ -111,17 +126,25 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
         .key("play")
         .role("button")
         .label(play_label)
-        .help(format!("{play_label} (Leertaste)"))
         .focusable(true)
         .size(st::PLAY_BTN, st::PLAY_BTN)
         .radius(st::PLAY_BTN / 2.0)
         .center()
         .fill(rgb(st::PRIMARY_BTN))
         .hover(rgba(st::BLACK, st::PRIMARY_HOVER_ALPHA))
-        .on_press(|s: &mut State| s.toggle_play())
         .child(icon(play_icon, st::ICON).color(rgb(st::PRIMARY_BTN_TEXT)));
+    let play = if no_song {
+        hinted(grayed(play), s, "play", no_song_hint())
+    } else {
+        hinted(
+            play.on_press(|s: &mut State| s.toggle_play()),
+            s,
+            "play",
+            Hint::short(format!("{play_label} (Leertaste)")),
+        )
+    };
     let looping = s.loop_on;
-    let mut loop_btn = icon_button(
+    let loop_btn = bare_icon_button(
         "loop",
         "Loop (L)",
         &icons::LOOP,
@@ -129,13 +152,43 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
         if looping { st::ACCENT } else { st::TEXT_2 },
     )
     .role("switch")
-    .checked(looping)
-    .on_press(|s: &mut State| s.toggle_loop());
-    if looping {
-        loop_btn = loop_btn
-            .fill(rgb(st::ACCENT_SURFACE))
-            .border(1.0, rgb(st::ACCENT_BORDER));
-    }
+    .checked(looping);
+    let loop_btn = if no_song {
+        hinted(grayed(loop_btn), s, "loop", no_song_hint())
+    } else {
+        let mut btn = loop_btn.on_press(|s: &mut State| s.toggle_loop());
+        if looping {
+            btn = btn
+                .fill(rgb(st::ACCENT_SURFACE))
+                .border(1.0, rgb(st::ACCENT_BORDER));
+        }
+        hinted(
+            btn,
+            s,
+            "loop",
+            Hint::new(
+                "Loop (L)",
+                "Wiederholt die Takte zwischen A und B. Setzen mit A/B oder Shift+Ziehen auf der Leiste.",
+            ),
+        )
+    };
+    let rewind = bare_icon_button(
+        "rewind",
+        "Zum Anfang",
+        &icons::SKIP_BACK,
+        st::ICON_BTN,
+        st::TEXT_2,
+    );
+    let rewind = if no_song {
+        hinted(grayed(rewind), s, "rewind", no_song_hint())
+    } else {
+        hinted(
+            rewind.on_press(|s: &mut State| s.rewind()),
+            s,
+            "rewind",
+            Hint::short("Zum Anfang"),
+        )
+    };
     let wait_btn = wait_button(s);
     let mut time = row().gap(5.0).items_center().child(
         text("0:00")
@@ -157,52 +210,59 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
         .key("transport")
         .gap(8.0)
         .items_center()
-        .child(
-            icon_button(
-                "rewind",
-                "Zum Anfang",
-                &icons::SKIP_BACK,
-                st::ICON_BTN,
-                st::TEXT_2,
-            )
-            .on_press(|s: &mut State| s.rewind()),
-        )
+        .child(rewind)
         .child(play)
         .child(loop_btn)
         .child(wait_btn)
         .child(time.ml(4.0))
 }
 
-/// Warte-Modus (W): Akzent wie der Loop, wenn er wirkt. Ohne MIDI-Keyboard ausgegraut, mit
-/// Tooltip, warum.
+/// Tooltip des Warte-Schalters (Tabelle in Abschnitt 1 der Spezifikation).
+pub fn wait_hint(s: &State) -> Hint {
+    match s.wait_block() {
+        Some(WaitBlock::NoInput) => Hint::new(
+            "Warte-Modus braucht ein MIDI-Keyboard",
+            "Schließ ein Keyboard per USB an und drück eine Taste. Dann wartet myPiano bei \
+             jeder Note auf dich.",
+        ),
+        Some(WaitBlock::PressKey(name)) => Hint::new(
+            "Warte-Modus braucht ein MIDI-Keyboard",
+            format!("Drück eine Taste am „{name}“. Dann wartet myPiano bei jeder Note auf dich."),
+        ),
+        None if s.wait_active() => Hint::new(
+            "Warte-Modus an (W)",
+            "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
+        ),
+        None => Hint::new(
+            "Warte-Modus (W)",
+            "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
+        ),
+    }
+}
+
+/// Warte-Modus (W): Akzent wie der Loop, wenn er wirkt. Ohne (bestätigtes) MIDI-Keyboard
+/// gedimmt und ausgegraut, ohne Rahmenfarbe; der Tooltip sagt, warum und was zu tun ist.
 pub(super) fn wait_button(s: &State) -> El {
-    let has_device = s.input.device().is_some();
+    let blocked = s.wait_block().is_some();
     let on = s.wait_active();
-    let (help, color) = match (has_device, on) {
-        (false, _) => ("Warte-Modus (W): braucht ein MIDI-Keyboard", st::MUTED_ICON),
-        (true, true) => (
-            "Warte-Modus an (W): hält vor jeder Note, bis du sie spielst",
-            st::ACCENT,
-        ),
-        (true, false) => (
-            "Warte-Modus (W): hält vor jeder Note, bis du sie spielst",
-            st::TEXT_2,
-        ),
+    let color = match (blocked, on) {
+        (true, _) => st::WAIT_DIMMED,
+        (false, true) => st::ACCENT,
+        (false, false) => st::TEXT_2,
     };
-    let btn = icon_button("wait", "Warte-Modus", &icons::WAIT, st::ICON_BTN, color)
-        .help(help)
+    let btn = bare_icon_button("wait", "Warte-Modus", &icons::WAIT, st::ICON_BTN, color)
         .role("switch")
         .checked(on);
-    if !has_device {
-        return btn.disabled(true).opacity(0.6);
-    }
-    let btn = btn.on_press(|s: &mut State| s.toggle_wait());
-    if on {
-        btn.fill(rgb(st::ACCENT_SURFACE))
+    let btn = if blocked {
+        btn.disabled(true)
+    } else if on {
+        btn.on_press(|s: &mut State| s.toggle_wait())
+            .fill(rgb(st::ACCENT_SURFACE))
             .border(1.0, rgb(st::ACCENT_BORDER))
     } else {
-        btn
-    }
+        btn.on_press(|s: &mut State| s.toggle_wait())
+    };
+    hinted(btn, s, "wait", wait_hint(s))
 }
 
 /// Gerät in der Bedienleiste: Keyboard-Icon und Name (schmal nur das Icon, Name im Tooltip).
@@ -226,7 +286,6 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         .key("names")
         .role("switch")
         .label("Notennamen")
-        .help("Notennamen ein/aus")
         .checked(names_on)
         .focusable(true)
         .size(st::SMALL_BTN, st::SMALL_BTN)
@@ -246,6 +305,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
     } else {
         names
     };
+    let names = hinted(names, s, "names", Hint::short("Notennamen ein/aus"));
     let window_w = m.window_w;
     let tight = window_w < st::HIDE_TOTAL_W;
     let group = group
@@ -277,6 +337,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
     let group = if tight { group } else { group.child(divider()) };
     group.child(names).child(
         icon_toggle(
+            s,
             "voices-toggle",
             "Seitenleiste",
             m.sidebar_open,

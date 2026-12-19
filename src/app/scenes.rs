@@ -55,9 +55,65 @@ pub const SCENES: &[Scene] = &[
         s.output = Some("MB PRO.DX".into());
         s.fonts.set_latency("MB PRO.DX", 23.0);
     }),
+    // Schritt 14: Erster Start bei leerer Bibliothek (headless ist sie immer leer).
+    ("welcome", |s| s.show_sample_welcome()),
+    // Übemodus „Rechte Hand“ mit offener Info-Box (mit `--song` einer Datei mit Klavier).
+    ("info", |s| {
+        s.set_hand_mode(hands::HandMode::Right);
+        s.info = Some(InfoTopic::Practice);
+        s.seek(20.0)
+    }),
+    ("shortcuts", |s| {
+        s.seek(2.0);
+        s.shortcuts_open = true;
+    }),
+    // Chip-Zustände: Eingang erkannt, noch keine Taste; Klangquelle lädt; Ausgang getrennt.
+    ("chip-presskey", |s| {
+        s.show_sample_devices(&["Digital Piano"], &[]);
+        s.seek(2.0)
+    }),
+    ("chip-loading", |s| {
+        s.fonts.loading = Some("FluidR3_GM.sf2".into());
+        s.fonts.load_kind = sound::LoadKind::Switch;
+        s.seek(2.0)
+    }),
+    ("chip-lost", |s| {
+        s.show_sample_devices(&[], &[]);
+        s.lost_output = Some("MB PRO.DX".into());
+        s.output_notice = Some(sound::output_lost_notice("MB PRO.DX"));
+        s.seek(2.0)
+    }),
+    // Tooltip über der Sanduhr (kein Keyboard): Wartezeit schon um.
+    ("hint", |s| {
+        s.seek(2.0);
+        s.hint.hovered = Some("wait".into());
+        s.hint.shown = true;
+    }),
 ];
 
 impl State {
+    /// Erster Start wie bei leerer Bibliothek: Startbildschirm ohne Song.
+    pub(crate) fn show_sample_welcome(&mut self) {
+        self.song_key = None;
+        self.replace_song(song::Song::empty(), START_TITLE.into(), None);
+        self.start_screen = true;
+        self.recent.clear();
+        // Headless liegt der Start-Song schon in der (nicht gespeicherten) Bibliothek.
+        self.library.songs.clear();
+    }
+
+    /// Vorgetäuschte Geräte ohne verbundenes Keyboard.
+    pub(crate) fn show_sample_devices(&mut self, inputs: &[&str], outputs: &[&str]) {
+        let status = DeviceStatus {
+            names: inputs.iter().map(|n| n.to_string()).collect(),
+            connected: None,
+            chosen: None,
+            outputs: outputs.iter().map(|n| n.to_string()).collect(),
+        };
+        self.input.slot.publish(status.clone());
+        self.input.status = status;
+    }
+
     /// Scene `start`: Startbildschirm mit festen Beispielen (der letzte nicht gefunden), ohne
     /// Bibliothek und ohne Dateizugriff.
     pub(crate) fn show_sample_start_screen(&mut self) {

@@ -1,15 +1,19 @@
 //! Natives Menü: Ablage → „Öffnen…“ und „Zuletzt geöffnet“ (dieselben Einträge wie der
-//! Startbildschirm, dazu „Liste leeren“). Rune benennt Menüs und Standardeinträge englisch;
+//! Startbildschirm, dazu „Liste leeren“), Hilfe → „Erste Schritte“ und „Tastenkürzel…“
+//! (Schritt 14). Rune benennt Menüs und Standardeinträge englisch;
 //! [`set_german_labels`] übersetzt sie. Der Menüname bleibt intern `"File"`, damit macOS es an
 //! die richtige Stelle (vor „Bearbeiten“) setzt. Siehe [[0011-bibliothek-pro-song]].
 
 use rune::{Label, MenuItem};
 
-use crate::{RecentItem, State, ui};
+use crate::{Action, RecentItem, State, menu_shortcut, ui};
 
 /// Interner Name des Menüs „Ablage“ (übersetzt in [`set_german_labels`]).
 pub const FILE_MENU: &str = "File";
 pub const RECENT_MENU: &str = "Zuletzt geöffnet";
+/// Interner Name des Menüs „Hilfe“ (macOS setzt es ans Ende, übersetzt in
+/// [`set_german_labels`]).
+pub const HELP_MENU: &str = "Help";
 
 /// Einträge des Menüs „Ablage“. Fehlende Dateien stehen deaktiviert in der Liste.
 pub fn items(recent: &[RecentItem]) -> Vec<MenuItem<State>> {
@@ -44,14 +48,23 @@ pub fn items(recent: &[RecentItem]) -> Vec<MenuItem<State>> {
     let mut open = MenuItem::new("Öffnen…", ui::open_dialog)
         .id("file-open")
         .menu(FILE_MENU);
-    if let Ok(cmd_o) = "cmd+o".parse() {
-        open = open.key_equivalent(cmd_o);
+    // Das Kürzel kommt aus derselben Tabelle wie die Tastenkürzel-Übersicht.
+    if let Some(shortcut) = menu_shortcut(Action::Open).and_then(|k| k.parse().ok()) {
+        open = open.key_equivalent(shortcut);
     }
     vec![
         open,
         MenuItem::submenu(RECENT_MENU, entries)
             .id("file-recent")
             .menu(FILE_MENU),
+        MenuItem::new("Erste Schritte", |s: &mut State, _| s.show_welcome())
+            .id("help-welcome")
+            .menu(HELP_MENU),
+        MenuItem::new("Tastenkürzel… (?)", |s: &mut State, _| {
+            s.toggle_shortcuts()
+        })
+        .id("help-shortcuts")
+        .menu(HELP_MENU),
     ]
 }
 
@@ -62,7 +75,7 @@ pub fn set_german_labels() {
             Label::Menu(FILE_MENU) => "Ablage",
             Label::Menu("Edit") => "Bearbeiten",
             Label::Menu("Window") => "Fenster",
-            Label::Menu("Help") => "Hilfe",
+            Label::Menu(HELP_MENU) => "Hilfe",
             Label::Cut => "Ausschneiden",
             Label::Copy => "Kopieren",
             Label::Paste => "Einsetzen",
@@ -106,7 +119,7 @@ mod tests {
     #[test]
     fn the_file_menu_lists_the_recent_songs() {
         let menu = items(&[item("A", false), item("B", true)]);
-        assert_eq!(menu.len(), 2);
+        assert_eq!(menu.len(), 4);
         assert_eq!(menu[0].title(), "Öffnen…");
         assert!(menu[0].key_equivalent_shortcut().is_some());
         let recent = &menu[1];
@@ -119,6 +132,15 @@ mod tests {
         assert!(!children[1].is_enabled());
         assert!(children[2].is_separator());
         assert!(children[3].is_enabled());
+    }
+
+    /// Hilfe: „Erste Schritte“ zeigt den Erster-Start-Bildschirm, „Tastenkürzel…“ die
+    /// Übersicht.
+    #[test]
+    fn the_help_menu_opens_the_welcome_screen_and_the_shortcuts() {
+        let menu = items(&[]);
+        let titles: Vec<&str> = menu[2..].iter().map(MenuItem::title).collect();
+        assert_eq!(titles, ["Erste Schritte", "Tastenkürzel… (?)"]);
     }
 
     #[test]

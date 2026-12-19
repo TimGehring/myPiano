@@ -74,6 +74,121 @@ pub const PRESSED_RING_INNER_W: f32 = 1.5;
 /// Gerätename in der Bedienleiste: höchstens so breit (gekürzt mit „…“).
 pub const DEVICE_MAX_W: f32 = 140.0;
 
+// ─────────── Erklären & Orientierung (Schritt 14, `docs/design/ux-pass-2.md`) ───────────
+
+/// Hinweis-Stil (Tooltip und Info-Box, Regel 4): Fläche, Rand, Text der zweiten Zeile.
+pub const HINT_BG: u32 = 0x23262d;
+pub const HINT_BORDER: u32 = 0x3a3f48;
+/// Zweite Zeile eines Hinweises („was tun“), auch Beschreibungen in der Tastenkürzel-Übersicht
+/// und „APP“. Aus dem Mockup: heller als `TEXT_2`, damit sie auf `HINT_BG` gut lesbar bleibt.
+pub const HINT_TEXT: u32 = 0xc9ccd1;
+pub const HINT_RADIUS: f32 = 8.0;
+pub const HINT_PX: f32 = 12.0;
+pub const HINT_PY: f32 = 10.0;
+pub const HINT_MAX_W: f32 = 360.0;
+/// Schatten `0 8 24 rgba(0,0,0,.4)`.
+pub const HINT_SHADOW_Y: f32 = 8.0;
+pub const HINT_SHADOW_BLUR: f32 = 24.0;
+pub const HINT_SHADOW_ALPHA: f32 = 0.4;
+/// Abstand zwischen Element und Tooltip.
+pub const HINT_GAP: f32 = 6.0;
+/// So lange ruht die Maus, bevor ein Tooltip erscheint (wie AppKit, etwas kürzer).
+pub const HINT_DELAY_S: f64 = 0.5;
+/// Erste Zeile fett („was“), zweite normal („was tun“), 12 pt.
+pub const HINT_TITLE: TextStyle = TextStyle::new(12.0, 600.0);
+pub const HINT_BODY: TextStyle = TextStyle::new(12.0, 400.0);
+
+/// Kontext-Satz unter dem Übemodus: eigene Box, `TEXT_2`, wichtige Wörter fett in `TEXT`.
+pub const CONTEXT_BG: u32 = 0x15171b;
+/// „i“-Knopf (rund, 22 pt): Rand wie der Hinweis, aktiv auf Akzentfläche.
+pub const INFO_BTN: f32 = 22.0;
+/// Text im aktiven „i“-Knopf (Mockup).
+pub const ACCENT_TEXT: u32 = 0xc7d6ff;
+
+/// Keyboard-Chip in der Bedienleiste (Tabelle in Abschnitt 1): Punkt, Fläche, Rand, Text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChipLook {
+    pub dot: u32,
+    pub bg: u32,
+    pub border: u32,
+    pub text: u32,
+}
+
+/// Neutral: kein Eingang (grauer Punkt).
+pub const CHIP_NONE: ChipLook = ChipLook {
+    dot: MUTED_ICON,
+    bg: SURFACE_2,
+    border: CONTROL_BORDER,
+    text: HINT_TEXT,
+};
+/// Verbunden: grüner Punkt, sonst wie heute (`TEXT_2`). Grün aus der Stimmenpalette, hell
+/// genug für ≥ 3 : 1 auf `SURFACE_2` (Nicht-Text-Kontrast).
+pub const CHIP_CONNECTED: ChipLook = ChipLook {
+    dot: 0x6bcb77,
+    bg: SURFACE_2,
+    border: CONTROL_BORDER,
+    text: TEXT_2,
+};
+/// Eingang erkannt, noch keine Taste: gelb.
+pub const CHIP_PRESS_KEY: ChipLook = ChipLook {
+    dot: 0xf7d154,
+    bg: 0x2a2614,
+    border: 0x5c5226,
+    text: 0xf3e3a1,
+};
+/// Klangquelle lädt: Akzent.
+pub const CHIP_LOADING: ChipLook = ChipLook {
+    dot: ACCENT,
+    bg: ACCENT_SURFACE,
+    border: ACCENT_BORDER,
+    text: ACCENT_TEXT,
+};
+/// MIDI-Ausgang getrennt: rot.
+pub const CHIP_LOST: ChipLook = ChipLook {
+    dot: 0xff7a6b,
+    bg: 0x2c1614,
+    border: 0x6b2f2a,
+    text: 0xffc2ba,
+};
+pub const CHIP_DOT: f32 = 8.0;
+/// Warte-Schalter ohne (bestätigtes) Keyboard: gedimmt, ohne Rahmenfarbe.
+pub const WAIT_DIMMED: u32 = 0x4a4f57;
+
+/// Rollen-Etiketten „DU“/„APP“ in der Stimmenliste: 10 pt fett, Radius 4.
+pub const ROLE_TAG: TextStyle = TextStyle::new(10.0, 700.0);
+pub const ROLE_TAG_RADIUS: f32 = 4.0;
+/// Text auf „DU“ (Fläche = Stimmfarbe).
+pub const ROLE_TAG_DARK: u32 = BG;
+
+/// Erster Start: Karten (hervorgehoben = Schritt „jetzt“), Ablagefläche, Titel.
+pub const WELCOME_MAX_W: f32 = 1120.0;
+pub const WELCOME_CARD_BG: u32 = SURFACE;
+pub const WELCOME_CARD_BORDER: u32 = BORDER;
+pub const WELCOME_CURRENT_BG: u32 = 0x16192a;
+pub const WELCOME_CURRENT_BORDER: u32 = ACCENT_BORDER;
+pub const WELCOME_NUMBER: f32 = 28.0;
+pub const WELCOME_CARD_RADIUS: f32 = 12.0;
+pub const DROP_ZONE_H: f32 = 220.0;
+pub const DROP_ZONE_RADIUS: f32 = 14.0;
+pub const DROP_ZONE_BORDER: u32 = HINT_BORDER;
+/// Unter dieser Breite des Inhalts stehen die drei Karten untereinander.
+pub const WELCOME_CARDS_ROW_MIN_W: f32 = 760.0;
+pub const WELCOME_TITLE: TextStyle = TextStyle::new(32.0, 700.0);
+pub const WELCOME_SUBTITLE: TextStyle = TextStyle::new(15.0, 400.0);
+pub const CARD_TITLE: TextStyle = TextStyle::new(15.0, 600.0);
+
+/// Tastenkürzel-Übersicht: abgedunkeltes Fenster, Karte, Tastenkappen, Gruppen-Überschrift.
+pub const SCRIM: u32 = 0x08090b;
+pub const SCRIM_ALPHA: f32 = 0.92;
+pub const SHORTCUTS_W: f32 = 720.0;
+pub const SHORTCUTS_BG: u32 = 0x16181d;
+pub const SHORTCUTS_RADIUS: f32 = 14.0;
+pub const KEYCAP_BG: u32 = 0x1f2228;
+pub const KEYCAP_BORDER: u32 = HINT_BORDER;
+pub const GROUP_HEADING: TextStyle = TextStyle::new(11.0, 600.0);
+pub const DIALOG_TITLE: TextStyle = TextStyle::new(20.0, 700.0);
+pub const KEYCAP: TextStyle = TextStyle::new(12.0, 600.0);
+
 /// Reines Weiß und Schwarz, nur mit Deckkraft verwendet (Überlagerungen, Linien, Streifen).
 pub const WHITE: u32 = 0xffffff;
 pub const BLACK: u32 = 0x000000;
@@ -232,6 +347,21 @@ pub fn look_bar_rgb(look: VoiceLook, black_key: bool) -> u32 {
     } else {
         fill
     }
+}
+
+/// Fläche des Etiketts „DU“: die Farbe der Stimme (bei Händen abgestuft), so weit mit Weiß
+/// aufgehellt, bis [`ROLE_TAG_DARK`] darauf ≥ 4,5 : 1 hat. Ergänzung zur Spezifikation
+/// („Fläche = Stimmfarbe, Text #0e0f12“): Die dunkleren linken Hände erreichen mit dem dunklen
+/// Text sonst nur ~4,3 : 1.
+pub fn role_tag_rgb(look: VoiceLook) -> u32 {
+    let base = look_rgb(VoiceLook {
+        faded: false,
+        ..look
+    });
+    (0..=20)
+        .map(|i| mix_rgb(base, WHITE, f64::from(i) * 0.05))
+        .find(|&c| contrast(ROLE_TAG_DARK, c) >= LABEL_MIN_CONTRAST)
+        .unwrap_or(WHITE)
 }
 
 /// Schriftfarbe für einen Notennamen auf `fill`: [`NOTE_LABEL`], außer [`NOTE_LABEL_LIGHT`]
@@ -504,6 +634,67 @@ mod tests {
         }
         assert_eq!(label_on(FEEDBACK_WRONG), WHITE);
         assert_eq!(label_on(FEEDBACK_OK), KEY_BLACK);
+    }
+
+    /// Schritt 14: Jeder neue Text hat auf seiner Fläche ≥ 4,5 : 1 (streng), die Punkte im
+    /// Chip ≥ 3 : 1 (Nicht-Text-Kontrast).
+    #[test]
+    fn new_texts_of_ux_pass_2_are_readable() {
+        let pairs: &[(&str, u32, u32)] = &[
+            ("Hinweis, fett", TEXT, HINT_BG),
+            ("Hinweis, normal", HINT_TEXT, HINT_BG),
+            ("Kontext-Satz", TEXT_2, CONTEXT_BG),
+            ("Kontext-Satz, fett", TEXT, CONTEXT_BG),
+            ("„i“", HINT_TEXT, SURFACE),
+            ("„i“ aktiv", ACCENT_TEXT, ACCENT_SURFACE),
+            ("APP", HINT_TEXT, SURFACE),
+            ("APP auf gewählter Zeile", HINT_TEXT, SURFACE_2),
+            ("Willkommen, Titel", TEXT, BG),
+            ("Willkommen, Unterzeile", TEXT_2, BG),
+            ("Karte, Titel", TEXT, WELCOME_CARD_BG),
+            ("Karte, Text", TEXT_2, WELCOME_CARD_BG),
+            ("Karte, Etikett", TEXT_3, WELCOME_CARD_BG),
+            ("Karte jetzt, Titel", TEXT, WELCOME_CURRENT_BG),
+            ("Karte jetzt, Text", TEXT_2, WELCOME_CURRENT_BG),
+            ("Karte jetzt, Etikett", TEXT_3, WELCOME_CURRENT_BG),
+            ("Nummer jetzt", BG, ACCENT),
+            ("Nummer", HINT_TEXT, HINT_BG),
+            ("Ablagefläche", TEXT, SURFACE),
+            ("Datei auswählen…", PRIMARY_BTN_TEXT, PRIMARY_BTN),
+            ("Tipp", TEXT_3, BG),
+            ("Tastenkappe", TEXT, KEYCAP_BG),
+            ("Kürzel, Beschreibung", HINT_TEXT, SHORTCUTS_BG),
+            ("Kürzel, Gruppe", TEXT_3, SHORTCUTS_BG),
+            ("Kürzel, Titel", TEXT, SHORTCUTS_BG),
+            ("Hinweis über der Roll", NOTICE_TEXT, NOTICE_BG),
+        ];
+        for &(what, fg, bg) in pairs {
+            let c = contrast(fg, bg);
+            assert!(c >= 4.5, "{what}: {fg:06x} auf {bg:06x} {c:.2}");
+        }
+        for look in [
+            CHIP_NONE,
+            CHIP_CONNECTED,
+            CHIP_PRESS_KEY,
+            CHIP_LOADING,
+            CHIP_LOST,
+        ] {
+            let c = contrast(look.text, look.bg);
+            assert!(c >= 4.5, "Chip {look:?}: {c:.2}");
+            let dot = contrast(look.dot, look.bg);
+            assert!(dot >= 3.0, "Chip-Punkt {look:?}: {dot:.2}");
+        }
+        for slot in 0..VOICE_PALETTE.len() {
+            for hand in [None, Some(Hand::Right), Some(Hand::Left)] {
+                let fill = role_tag_rgb(VoiceLook {
+                    slot,
+                    hand,
+                    faded: false,
+                });
+                let c = contrast(ROLE_TAG_DARK, fill);
+                assert!(c >= 4.5, "DU, Farbe {slot} {hand:?}: {fill:06x} {c:.2}");
+            }
+        }
     }
 
     #[test]

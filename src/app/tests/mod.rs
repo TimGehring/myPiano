@@ -8,6 +8,7 @@ use rune::{Env, Runtime};
 
 mod basics;
 mod device_out;
+mod explain;
 mod fonts;
 mod hands;
 mod keyboard;
@@ -195,6 +196,8 @@ fn runtime_with(dir: &TempDir) -> Runtime<State> {
     s.attach_library(loaded.library, Some(Box::new(dir.store())), loaded.notice);
     let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
+    rt.hooks.on_key_capture = Some(on_key_capture);
+    rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
 }

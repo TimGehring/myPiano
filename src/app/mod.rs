@@ -1,10 +1,12 @@
 //! Zustand der App (`State`) und seine Teile: ein Untermodul pro Thema.
 
+mod help;
 mod hooks;
 mod keyboard;
 mod open_song;
 mod persist;
 pub mod scenes;
+mod shortcuts;
 mod sound;
 mod transport;
 mod voices;
@@ -34,14 +36,17 @@ use crate::theory::chords::ChordTimeline;
 use crate::timeline::Timeline;
 use crate::{engine, hands, input, library, menu, practice, song, soundfonts, style};
 
+pub use help::*;
 pub(crate) use hooks::*;
 pub use keyboard::*;
 pub(crate) use open_song::*;
 pub use persist::*;
+pub use shortcuts::*;
 pub use sound::*;
 pub use transport::*;
 #[cfg(test)]
 use voices::sidebar_open;
+pub use voices::{HAND_SPLIT_MAX, HAND_SPLIT_MIN};
 
 const PX_PER_SECOND: f32 = 110.0;
 
@@ -185,6 +190,18 @@ pub struct State {
     menu: Option<AppHandle<State>>,
     /// MIDI-Keyboard und Warte-Modus.
     pub input: InputState,
+    // ─────────── Erklären & Orientierung (Schritt 14) ───────────
+    /// Tooltip unter der Maus (eigener Hinweis-Stil, siehe `ui::hint`).
+    pub hint: HintState,
+    /// Offene „i“-Box in der Seitenleiste.
+    pub info: Option<InfoTopic>,
+    /// Tastenkürzel-Übersicht offen (Taste ?, Menü Hilfe).
+    pub shortcuts_open: bool,
+    /// Menü Hilfe → Erste Schritte: Erster-Start-Bildschirm auch mit gefüllter Bibliothek.
+    pub welcome_requested: bool,
+    /// Der MIDI-Ausgang, der zuletzt getrennt wurde (Chip rot, „Erneut verbinden“), bis eine
+    /// neue Klangquelle gewählt wird.
+    pub lost_output: Option<String>,
 }
 
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
@@ -292,6 +309,11 @@ impl State {
             recent: Vec::new(),
             menu: None,
             input: InputState::new(),
+            hint: HintState::default(),
+            info: None,
+            shortcuts_open: false,
+            welcome_requested: false,
+            lost_output: None,
         };
         s.clock_changed();
         s

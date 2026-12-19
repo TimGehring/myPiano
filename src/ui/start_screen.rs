@@ -32,10 +32,10 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
                         .truncate(),
                 ),
         )
-        .child(open_button("start-open", Some("Öffnen…")));
+        .child(open_button(s, "start-open", Some("Öffnen…")));
     let mut list = col().key("recent-list").w_full().gap(4.0);
     for (i, item) in s.recent.iter().enumerate() {
-        list = list.child(recent_row(i, item));
+        list = list.child(recent_row(s, i, item));
     }
     if s.recent.is_empty() {
         list = list.child(
@@ -75,7 +75,7 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
 
 /// Ein Song der Liste: Titel über Dauer und „zuletzt geübt vor …“. Klick öffnet ihn; fehlt die
 /// Datei, ist die Zeile ausgegraut und hat stattdessen „nicht gefunden“ und Entfernen.
-pub(super) fn recent_row(i: usize, item: &RecentItem) -> El {
+pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
     let title_color = if item.missing { st::TEXT_3 } else { st::TEXT };
     let names = col()
         .grow(1.0)
@@ -106,7 +106,9 @@ pub(super) fn recent_row(i: usize, item: &RecentItem) -> El {
         .child(names);
     if item.missing {
         let key = item.key.clone();
-        line.border(1.0, rgb(st::BORDER))
+        let row_key = format!("recent-{i}");
+        let line = line
+            .border(1.0, rgb(st::BORDER))
             .child(
                 text("nicht gefunden")
                     .key(format!("recent-missing-{i}"))
@@ -115,6 +117,7 @@ pub(super) fn recent_row(i: usize, item: &RecentItem) -> El {
             )
             .child(
                 icon_button(
+                    s,
                     format!("recent-remove-{i}"),
                     format!("{} aus der Liste entfernen", item.title),
                     &icons::CLOSE,
@@ -122,7 +125,18 @@ pub(super) fn recent_row(i: usize, item: &RecentItem) -> El {
                     st::TEXT_2,
                 )
                 .on_press(move |s: &mut State| s.forget_recent(&key)),
-            )
+            );
+        // Nicht klickbar: Der Tooltip sagt, warum und was zu tun ist.
+        hinted(
+            line,
+            s,
+            &row_key,
+            Hint::new(
+                "Datei nicht gefunden",
+                "Sie wurde verschoben oder gelöscht. Entferne sie mit × aus der Liste oder öffne \
+                 sie neu über „Öffnen…“.",
+            ),
+        )
     } else {
         let path = item.path.clone();
         line.role("button")

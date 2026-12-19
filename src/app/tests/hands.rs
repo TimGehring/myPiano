@@ -3,15 +3,17 @@ use super::*;
 use crate::hands::{Hand, HandMode};
 
 /// Eine Klavierstimme (Electric Piano, Spur 0, Kanal 1): wird automatisch geteilt.
-const PIANO_SOLO: &str = concat!(
+pub(super) const PIANO_SOLO: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/assets/midi/bohemian rhapsody piano solo.mid"
 );
 
-fn piano_runtime() -> Runtime<State> {
+pub(super) fn piano_runtime() -> Runtime<State> {
     let state = State::new(load_song(PIANO_SOLO), "solo".into(), true);
     let mut rt = Runtime::new(state, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
+    rt.hooks.on_key_capture = Some(on_key_capture);
+    rt.on_key = Some(on_key);
     rt.frame(0.0);
     rt
 }

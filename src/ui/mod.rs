@@ -21,25 +21,38 @@ use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
 use crate::theory::{note_label, note_name};
 use crate::{
-    DROP_EXTENSIONS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State, voice_looks,
+    DROP_EXTENSIONS, InfoTopic, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State,
+    voice_looks,
 };
 
 // Bausteine der View nach Bereichen; `view` unten setzt sie zusammen.
+pub mod hint;
 mod keyboard;
 mod menus;
 mod progress;
 mod roll;
+mod shortcuts;
 mod sidebar;
 mod start_screen;
 mod toolbar;
+mod welcome;
 
+pub use hint::{Hint, emphasized, hint_box, hinted, plain_text};
 use keyboard::*;
 pub use menus::*;
 use progress::*;
 use roll::*;
+#[cfg(test)]
+pub use shortcuts::shortcut_rows;
+use shortcuts::*;
+#[cfg(test)]
+pub use sidebar::practice_context;
 use sidebar::*;
 use start_screen::*;
+#[cfg(test)]
+pub use toolbar::wait_hint;
 use toolbar::*;
+use welcome::*;
 
 /// Was die View aus Fenstergröße und Zustand ableitet (eine Stelle für alle Maße).
 struct Metrics {
@@ -114,19 +127,39 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let top = insets.top;
     let (w, h) = cx.window_size();
     let m = Metrics::of(s, (w, h - top), traffic_lights);
-    let side = if m.sidebar_open {
-        voice_panel(s, &m)
+    // Erster Start: Willkommen statt Seitenleiste und Startbildschirm (Fortschrittsleiste und
+    // Klaviatur hätten ohne Song nichts zu zeigen).
+    let body = if s.welcome_shown() {
+        welcome_screen(s, &m)
     } else {
-        voice_rail(s, &m)
+        let side = if m.sidebar_open {
+            voice_panel(s, &m)
+        } else {
+            voice_rail(s, &m)
+        };
+        col()
+            .w_full()
+            .child(progress_row(s, &m))
+            .child(row().w_full().h(m.body_h).child(side).child(stage(s, &m)))
     };
-    col()
+    let mut root = col()
         .w_full()
         .h_full()
         .pt(top)
         .fill(rgb(st::BG))
         .child(toolbar(s, &m))
-        .child(progress_row(s, &m))
-        .child(row().w_full().h(m.body_h).child(side).child(stage(s, &m)))
+        .child(body);
+    if s.shortcuts_open {
+        root = root.child(shortcuts_overlay(s, (w, h)));
+    }
+    root
+        // Tooltips (siehe `hint`) liegen über allem, auch über der Übersicht.
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .overlay_target(hint::HINT_LAYER),
+        )
         // Drag-and-drop irgendwo aufs Fenster: eine MIDI-Datei öffnet den Song, eine SoundFont
         // kommt in den Ordner und wird genommen; andere Dateien prallen ab.
         .accepts_extensions(&DROP_EXTENSIONS)
@@ -179,8 +212,10 @@ pub fn open_dialog(_: &mut State, tx: &mut Tx) {
 
 // ─────────── Bausteine ───────────
 
-/// Quadratischer Icon-Button ohne Fläche (Hover hellt auf), mit Tooltip = Label.
+/// Quadratischer Icon-Button ohne Fläche (Hover hellt auf), mit Tooltip = Label (im
+/// Hinweis-Stil, [`hinted`]).
 fn icon_button(
+    s: &State,
     key: impl Into<String>,
     label: impl Into<String>,
     ic: &'static Icon,
@@ -188,10 +223,16 @@ fn icon_button(
     color: u32,
 ) -> El {
     let label = label.into();
-    el().key(key.into())
+    let key = key.into();
+    let btn = bare_icon_button(&key, &label, ic, size, color);
+    hinted(btn, s, &key, Hint::short(label))
+}
+
+/// [`icon_button`] ohne Tooltip (der Aufrufer gibt einen eigenen).
+fn bare_icon_button(key: &str, label: &str, ic: &'static Icon, size: f32, color: u32) -> El {
+    el().key(key)
         .role("button")
-        .label(label.clone())
-        .help(label)
+        .label(label)
         .focusable(true)
         .size(size, size)
         .radius(st::RADIUS_CONTROL)
@@ -202,6 +243,7 @@ fn icon_button(
 
 /// Icon-Schalter (Rolle `switch`): an = `on_icon` in `on_color`, aus = `off_icon` gedämpft.
 fn icon_toggle(
+    s: &State,
     key: impl Into<String>,
     label: impl Into<String>,
     on: bool,
@@ -213,7 +255,7 @@ fn icon_toggle(
     } else {
         (off_icon, st::MUTED_ICON)
     };
-    icon_button(key, label, ic, st::SMALL_BTN, color)
+    icon_button(s, key, label, ic, st::SMALL_BTN, color)
         .role("switch")
         .checked(on)
 }

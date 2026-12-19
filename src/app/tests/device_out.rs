@@ -35,6 +35,7 @@ fn the_menu_has_an_input_and_a_sound_section_with_midi_outputs() {
             "play-own",
             "—",
             "font-header",
+            "font-info",
             "font:0",
             "out:0",
             "out:1",

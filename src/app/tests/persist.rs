@@ -255,9 +255,10 @@ fn the_start_screen_lists_recent_songs_and_opens_them() {
 fn the_start_screen_has_an_open_button_and_drop() {
     let dir = TempDir::new("start-open");
     let mut rt = runtime_with(&dir);
-    assert!(rt.find("recent-empty").is_some());
-    assert!(rt.find("drop-hint").is_some());
-    click(&mut rt, "start-open");
+    // Leere Bibliothek: Erster Start (Schritt 14) mit „Datei auswählen…“ statt der Liste.
+    assert!(rt.find("welcome").is_some());
+    assert!(rt.find("start-screen").is_none());
+    click(&mut rt, "welcome-open");
     rt.resolve_file_dialog_files(Some(vec![FORMAT0_SONG.into()]))
         .unwrap();
     rt.frame(0.0);
@@ -266,6 +267,8 @@ fn the_start_screen_has_an_open_button_and_drop() {
     assert_eq!(rt.state.recent.len(), 1);
 
     let mut rt = restart(rt, &dir);
+    assert!(rt.find("welcome").is_none(), "Bibliothek nicht mehr leer");
+    assert!(rt.find("drop-hint").is_some());
     let root = rt.find("start-screen");
     rt.drop_files(vec![DEFAULT_SONG.into()], root);
     rt.frame(0.0);

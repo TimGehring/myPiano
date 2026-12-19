@@ -124,7 +124,7 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
 /// baut dann die View neu (Hinweis weg). Headless (Snapshots, Traces, Tests): virtuelle Zeit
 /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let notice_changed = s.persist(t, tx) | s.expire_font_notice(t, tx);
+    let notice_changed = s.persist(t, tx) | s.expire_font_notice(t, tx) | s.poll_hint(t, tx);
     s.retry_watcher(t, tx);
     let devices_changed = s.poll_devices();
     if s.poll_audio_loading() {
@@ -152,13 +152,19 @@ pub(crate) fn on_quit(s: &mut State, _: &mut Tx) {
 
 /// Fensterweite Tastenbelegung. Läuft als `on_key_capture` VOR dem fokussierten Element:
 /// Die Leertaste ist immer Play/Pause, auch wenn ein Button den Fokus hat (sonst würde sie den
-/// Button drücken). Ausnahmen: ein Textfeld hat den Fokus (gibt es noch keins) und Tasten-Repeats
-/// (gedrückt gehaltene Leertaste soll nicht flackern).
+/// Button drücken), ? öffnet und schließt die Tastenkürzel-Übersicht, Esc schließt, was offen
+/// ist. Welche Taste was tut, steht nur in [`SHORTCUTS`]. Ausnahmen: ein Textfeld hat den
+/// Fokus (gibt es noch keins) und Tasten-Repeats (gedrückt gehaltene Leertaste soll nicht
+/// flackern).
 pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.text_focused() {
+        return false;
+    }
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     // Sync-Test: ↑/↓ verstellen den Latenz-Ausgleich um 1 ms (Shift: 10 ms), auch gehalten.
-    // Hier statt in `on_key`, sonst nähme der fokussierte Tempo-Regler die Pfeile.
-    if s.sync_test && plain && !tx.text_focused() {
+    // Hier statt in `on_key`, sonst nähme der fokussierte Tempo-Regler die Pfeile. Nicht in
+    // der Übersicht: gilt nur im Sync-Test und steht dort groß im Fenster.
+    if s.sync_test && plain {
         let step = if ev.mods.shift { 10.0 } else { 1.0 };
         match ev.key {
             Key::Up => {
@@ -172,31 +178,38 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
             _ => {}
         }
     }
-    let space = matches!(&ev.key, Key::Text(t) if t == " ");
-    if !(plain && space) || tx.text_focused() {
-        return false;
+    if ev.key == Key::Escape && plain && s.escape() {
+        return true;
     }
-    if !tx.key_repeat() {
-        s.toggle_play();
+    let shortcut = shortcut_for(ev, true);
+    // Über der Übersicht wirkt nur ? (schließen); alles andere bleibt dahinter liegen.
+    if s.shortcuts_open {
+        if shortcut.is_some_and(|sc| sc.action == Action::Shortcuts) && !tx.key_repeat() {
+            s.toggle_shortcuts();
+        }
+        return plain;
+    }
+    let Some(shortcut) = shortcut else {
+        return false;
+    };
+    if shortcut.repeat || !tx.key_repeat() {
+        s.run(shortcut.action, tx);
     }
     true
 }
 
 /// Tasten, die der fokussierte Regler zuerst bekommt (← / → am Tempo-Regler bleiben dort):
-/// A/B Loop-Beginn/-Ende, L Loop an/aus, W Warte-Modus an/aus, ← / → einen Takt zurück/vor.
+/// A/B Loop-Beginn/-Ende, L Loop an/aus, W Warte-Modus an/aus, ← / → einen Takt zurück/vor
+/// (alles aus [`SHORTCUTS`]).
 pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || tx.text_focused() {
+    if tx.text_focused() {
         return false;
     }
-    match &ev.key {
-        Key::Left => s.bar_back(),
-        Key::Right => s.bar_forward(),
-        Key::Text(t) if tx.key_repeat() && t.len() == 1 => {}
-        Key::Text(t) if t.eq_ignore_ascii_case("a") => s.mark_loop_start(),
-        Key::Text(t) if t.eq_ignore_ascii_case("b") => s.mark_loop_end(),
-        Key::Text(t) if t.eq_ignore_ascii_case("l") => s.toggle_loop(),
-        Key::Text(t) if t.eq_ignore_ascii_case("w") => s.toggle_wait(),
-        _ => return false,
+    let Some(shortcut) = shortcut_for(ev, false) else {
+        return false;
+    };
+    if shortcut.repeat || !tx.key_repeat() {
+        s.run(shortcut.action, tx);
     }
     true
 }

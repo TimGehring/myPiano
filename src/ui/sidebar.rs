@@ -74,12 +74,12 @@ fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
     group
 }
 
-/// Kleiner Text-Button (Trennpunkt −/+, „Auto“).
-fn text_button(key: &str, label: &str, help: &str, caption: &str) -> El {
-    el().key(key)
+/// Kleiner Text-Button (Trennpunkt −/+, „Auto“), mit Tooltip im Hinweis-Stil.
+fn text_button(s: &State, key: &str, label: &str, hint: Hint, caption: &str) -> El {
+    let btn = el()
+        .key(key)
         .role("button")
         .label(label)
-        .help(help)
         .focusable(true)
         .min_w(st::HAND_BTN)
         .h(st::HAND_BTN)
@@ -88,11 +88,87 @@ fn text_button(key: &str, label: &str, help: &str, caption: &str) -> El {
         .center()
         .fill(rgb(st::SURFACE_2))
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
-        .child(text(caption).font(st::BODY_MEDIUM).color(rgb(st::TEXT_2)))
+        .child(text(caption).font(st::BODY_MEDIUM).color(rgb(st::TEXT_2)));
+    hinted(btn, s, key, hint)
 }
 
-/// Üben (nur mit Händen): Übemodus als Segment-Control, bei einer geteilten Klavierstimme
-/// darunter der Trennpunkt (−/+, „Auto“).
+/// Kontext-Satz unter dem Übemodus (Spezifikation Abschnitt 2), mit `**fett**`.
+pub fn practice_context(mode: HandMode, waiting: bool) -> String {
+    let (first, wait) = match mode {
+        HandMode::Right => (
+            "Du spielst die **rechte Hand**. Die linke spielt myPiano leise mit.",
+            "Im Warte-Modus wartet es nur auf rechts.",
+        ),
+        HandMode::Left => (
+            "Du spielst die **linke Hand**. Die rechte spielt myPiano leise mit.",
+            "Im Warte-Modus wartet es nur auf links.",
+        ),
+        HandMode::Both => (
+            "Du spielst **beide Hände**. myPiano spielt nur die Begleitung.",
+            "Im Warte-Modus wartet es auf beide Hände.",
+        ),
+    };
+    if waiting {
+        format!("{first} {wait}")
+    } else {
+        first.to_owned()
+    }
+}
+
+/// Inhalt der „i“-Boxen (Spezifikation Abschnitt 2).
+pub fn info_hint(topic: InfoTopic) -> Hint {
+    match topic {
+        InfoTopic::Practice => Hint::new(
+            "Übemodus",
+            "Wähle, welche Hand du spielst. Die andere Hand spielt myPiano mit und zeigt sie \
+             blass an.",
+        ),
+        InfoTopic::Split => Hint::new(
+            "Trennpunkt",
+            "Bei „Auto“ teilt myPiano die Noten nach Lage und Handspanne auf. Landen Noten in \
+             der falschen Hand, verschieb die Grenze mit − / +. Gilt nur für diesen Song.",
+        ),
+    }
+}
+
+/// „i“-Knopf (22 pt, rund): öffnet die Info-Box darunter, erneuter Klick oder Esc schließt.
+fn info_button(s: &State, topic: InfoTopic) -> El {
+    let open = s.info == Some(topic);
+    let (key, label) = match topic {
+        InfoTopic::Practice => ("info-practice", "Was bedeutet Üben?"),
+        InfoTopic::Split => ("info-split", "Was ist der Trennpunkt?"),
+    };
+    let (fill, border, color) = if open {
+        (st::ACCENT_SURFACE, st::ACCENT, st::ACCENT_TEXT)
+    } else {
+        (st::SURFACE, st::HINT_BORDER, st::HINT_TEXT)
+    };
+    el().key(key)
+        .role("button")
+        .label(label)
+        .checked(open)
+        .focusable(true)
+        .size(st::INFO_BTN, st::INFO_BTN)
+        .radius(st::INFO_BTN / 2.0)
+        .center()
+        .fill(rgb(fill))
+        .border(1.0, rgb(border))
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .on_press(move |s: &mut State| s.toggle_info(topic))
+        .child(text("i").font(st::ROLE_TAG).color(rgb(color)))
+}
+
+/// Die geöffnete Info-Box (gleicher Stil wie ein Tooltip, aber in der Spalte und volle Breite).
+fn info_box(topic: InfoTopic) -> El {
+    let key = match topic {
+        InfoTopic::Practice => "info-practice-box",
+        InfoTopic::Split => "info-split-box",
+    };
+    hint_box(key, &info_hint(topic)).w_full()
+}
+
+/// Üben (nur mit Händen): Übemodus als Segment-Control mit „i“ und Kontext-Satz, bei einer
+/// geteilten Klavierstimme darunter der Trennpunkt (−/+, „Auto“, „i“).
 pub(super) fn hand_panel(s: &State) -> Option<El> {
     let hands = s.song.hands?;
     let modes = HandMode::ALL
@@ -109,20 +185,111 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
             }
         })
         .collect();
-    let mut panel = col()
-        .key("hands")
-        .mx(16.0)
-        .mt(14.0)
-        .gap(6.0)
-        .child(text("Üben").font(st::SMALL).color(rgb(st::TEXT_3)))
-        .child(segments("hand-modes", "Übemodus", modes));
+    let heading = row()
+        .w_full()
+        .items_center()
+        .child(
+            text("Üben")
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3))
+                .grow(1.0),
+        )
+        .child(info_button(s, InfoTopic::Practice));
+    let mut panel = col().key("hands").mx(16.0).mt(14.0).gap(6.0).child(heading);
+    if s.info == Some(InfoTopic::Practice) {
+        panel = panel.child(info_box(InfoTopic::Practice));
+    }
+    panel = panel
+        .child(segments("hand-modes", "Übemodus", modes))
+        .child(
+            col()
+                .key("practice-context")
+                .role("text")
+                .label(plain_text(&practice_context(s.hand_mode, s.wait_active())))
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .radius(st::RADIUS_CONTROL)
+                .fill(rgb(st::CONTEXT_BG))
+                .child(emphasized(
+                    &practice_context(s.hand_mode, s.wait_active()),
+                    st::HINT_BODY,
+                    st::TEXT_2,
+                    st::TEXT,
+                )),
+        );
     if hands.adjustable() {
         let split = hands.split();
         let value = split.map_or_else(|| "Auto".to_string(), note_label);
-        let help = match split {
-            Some(k) => format!("Ab {} spielt die rechte Hand", note_label(k)),
-            None => "Automatisch getrennt".to_string(),
+        let value_hint = match split {
+            Some(k) => Hint::new(
+                format!("Ab {} spielt die rechte Hand", note_label(k)),
+                "Darunter spielt die linke. „Auto“ trennt wieder automatisch.",
+            ),
+            None => Hint::new(
+                "Automatisch getrennt",
+                "Mit − / + legst du die Grenze selbst fest.",
+            ),
         };
+        let at_min = split == Some(crate::app::HAND_SPLIT_MIN);
+        let at_max = split == Some(crate::app::HAND_SPLIT_MAX);
+        let down = if at_min {
+            text_button(
+                s,
+                "hand-split-down",
+                "Trennpunkt tiefer",
+                Hint::new(
+                    "Tiefster Trennpunkt erreicht",
+                    "Tiefer als A0 geht nicht. Mit + oder „Auto“ zurück.",
+                ),
+                "−",
+            )
+            .disabled(true)
+            .opacity(0.6)
+        } else {
+            text_button(
+                s,
+                "hand-split-down",
+                "Trennpunkt tiefer",
+                Hint::short("Trennpunkt einen Halbton tiefer"),
+                "−",
+            )
+            .on_press(|s: &mut State| s.nudge_hand_split(-1))
+        };
+        let up = if at_max {
+            text_button(
+                s,
+                "hand-split-up",
+                "Trennpunkt höher",
+                Hint::new(
+                    "Höchster Trennpunkt erreicht",
+                    "Höher als C8 geht nicht. Mit − oder „Auto“ zurück.",
+                ),
+                "+",
+            )
+            .disabled(true)
+            .opacity(0.6)
+        } else {
+            text_button(
+                s,
+                "hand-split-up",
+                "Trennpunkt höher",
+                Hint::short("Trennpunkt einen Halbton höher"),
+                "+",
+            )
+            .on_press(|s: &mut State| s.nudge_hand_split(1))
+        };
+        let value_el = el()
+            .key("hand-split-value")
+            .role("text")
+            .label(value.as_str())
+            .min_w(40.0)
+            .center()
+            .child(
+                text(value.as_str())
+                    .font(st::BODY_MEDIUM)
+                    .color(rgb(st::TEXT)),
+            );
         let mut line = row()
             .key("hand-split")
             .w_full()
@@ -136,51 +303,62 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                     .grow(1.0)
                     .min_w(0.0),
             )
-            .child(
-                text_button(
-                    "hand-split-down",
-                    "Trennpunkt tiefer",
-                    "Trennpunkt einen Halbton tiefer",
-                    "−",
-                )
-                .on_press(|s: &mut State| s.nudge_hand_split(-1)),
-            )
-            .child(
-                el().key("hand-split-value")
-                    .role("text")
-                    .label(value.as_str())
-                    .help(help.as_str())
-                    .min_w(40.0)
-                    .center()
-                    .child(
-                        text(value.as_str())
-                            .font(st::BODY_MEDIUM)
-                            .color(rgb(st::TEXT)),
-                    ),
-            )
-            .child(
-                text_button(
-                    "hand-split-up",
-                    "Trennpunkt höher",
-                    "Trennpunkt einen Halbton höher",
-                    "+",
-                )
-                .on_press(|s: &mut State| s.nudge_hand_split(1)),
-            );
+            .child(down)
+            .child(hinted(value_el, s, "hand-split-value", value_hint))
+            .child(up);
         if split.is_some() {
             line = line.child(
                 text_button(
+                    s,
                     "hand-split-auto",
                     "Trennpunkt automatisch",
-                    "Wieder automatisch trennen",
+                    Hint::short("Wieder automatisch trennen"),
                     "Auto",
                 )
                 .on_press(|s: &mut State| s.set_hand_split(None)),
             );
         }
-        panel = panel.child(line);
+        panel = panel.child(line.child(info_button(s, InfoTopic::Split).ml(4.0)));
+        if s.info == Some(InfoTopic::Split) {
+            panel = panel.child(info_box(InfoTopic::Split));
+        }
     }
     Some(panel)
+}
+
+/// Rolle einer Stimme im Übemodus: „DU“ an der geübten Hand, „APP“ an der mitgespielten;
+/// bei „Beide“ beide Hände „DU“. Stimmen ohne Hand: keine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    You,
+    App,
+}
+
+pub fn role_of(mode: HandMode, voice: &crate::song::Voice) -> Option<Role> {
+    let hand = voice.hand?;
+    Some(match mode.hand() {
+        Some(h) if h != hand => Role::App,
+        _ => Role::You,
+    })
+}
+
+fn role_tag(i: usize, role: Role, look: st::VoiceLook) -> El {
+    let tag = el()
+        .key(format!("role-{i}"))
+        .role("text")
+        .px(5.0)
+        .py(2.0)
+        .radius(st::ROLE_TAG_RADIUS);
+    match role {
+        Role::You => tag
+            .label("DU")
+            .fill(rgb(st::role_tag_rgb(look)))
+            .child(text("DU").font(st::ROLE_TAG).color(rgb(st::ROLE_TAG_DARK))),
+        Role::App => tag
+            .label("APP")
+            .border(1.0, rgb(st::HINT_BORDER))
+            .child(text("APP").font(st::ROLE_TAG).color(rgb(st::HINT_TEXT))),
+    }
 }
 
 /// Seitenleiste: Kopf mit Zählern, Presets als Segment-Control, scrollende Stimmenliste mit
@@ -255,9 +433,14 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
             .items_center()
             .radius(st::RADIUS_CONTROL)
             .child(voice_dot(looks[i], mix.visible))
-            .child(names)
+            .child(names);
+        if let Some(role) = role_of(s.hand_mode, voice) {
+            line = line.child(role_tag(i, role, looks[i]));
+        }
+        let line = line
             .child(
                 icon_toggle(
+                    s,
                     format!("see-{i}"),
                     format!("{} sehen", voice.name),
                     mix.visible,
@@ -268,6 +451,7 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
             )
             .child(
                 icon_toggle(
+                    s,
                     format!("hear-{i}"),
                     format!("{} hören", voice.name),
                     mix.audible,
@@ -276,9 +460,11 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
                 )
                 .on_press(move |s: &mut State| s.toggle_audible(i)),
             );
-        if mix.visible {
-            line = line.fill(rgb(st::SURFACE_2));
-        }
+        let line = if mix.visible {
+            line.fill(rgb(st::SURFACE_2))
+        } else {
+            line
+        };
         list = list.child(line);
     }
     if s.song.voices.is_empty() {
@@ -329,15 +515,15 @@ pub(super) fn voice_rail(s: &State, m: &Metrics) -> El {
         if !s.mix[i].visible {
             continue;
         }
-        dots = dots.child(
-            el().key(format!("rail-dot-{i}"))
-                .role("image")
-                .label(voice.name.as_str())
-                .help(voice.name.as_str())
-                .size(28.0, 24.0)
-                .center()
-                .child(voice_dot(looks[i], true)),
-        );
+        let key = format!("rail-dot-{i}");
+        let dot = el()
+            .key(key.as_str())
+            .role("image")
+            .label(voice.name.as_str())
+            .size(28.0, 24.0)
+            .center()
+            .child(voice_dot(looks[i], true));
+        dots = dots.child(hinted(dot, s, &key, Hint::short(voice.name.as_str())));
     }
     col()
         .key("voices-rail")
@@ -350,6 +536,7 @@ pub(super) fn voice_rail(s: &State, m: &Metrics) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], rgb(st::BORDER))
         .child(
             icon_button(
+                s,
                 "voices-expand",
                 "Stimmen einblenden",
                 &icons::SIDEBAR,

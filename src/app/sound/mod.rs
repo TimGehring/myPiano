@@ -215,6 +215,7 @@ impl State {
     pub fn choose_font(&mut self, name: &str) {
         self.fonts.choose(name.to_owned());
         self.output_notice = None;
+        self.lost_output = None;
         self.reload_font_if_needed();
     }
 
@@ -223,6 +224,7 @@ impl State {
     pub fn choose_output(&mut self, port: &str) {
         self.fonts.choose_output(port.to_owned());
         self.output_notice = None;
+        self.lost_output = None;
         self.reload_font_if_needed();
     }
 
@@ -263,6 +265,7 @@ impl State {
             self.clock.pause();
         }
         self.output_notice = Some(output_lost_notice(port));
+        self.lost_output = Some(port.to_owned());
         if self.fonts.wanted_output() == Some(port) {
             self.fonts.drop_output();
         }

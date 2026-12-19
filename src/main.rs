@@ -62,8 +62,8 @@ use rune::AppSpec;
 use adapters::library_file::Store;
 
 pub use app::{
-    DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State,
-    voice_looks,
+    Action, ChipState, DROP_EXTENSIONS, Group, InfoTopic, LATENCY_STEPS_MS, MIDI_EXTENSIONS,
+    ProgressDrag, RecentItem, RollNote, SHORTCUTS, State, WaitBlock, menu_shortcut, voice_looks,
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 

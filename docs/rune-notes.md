@@ -258,6 +258,18 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 - **Latenz-Ausgleich, Erfahrungswert:** MB PRO.DX (USB, CoreMIDI) mit 44,1 kHz-Stream: 10–20 ms nach Gehör nicht unterscheidbar, 15 ms vorgeschlagen (Sync-Test, ↑/↓). Die Auflösung nach Gehör liegt also bei ~10 ms; feinere Schritte als 1 ms bringen nichts.
 - **rtrb:** `Consumer::peek()` sieht das nächste Element an, ohne es zu nehmen (Sende-Thread: erst senden, wenn seine Zeit gekommen ist).
 
+## Tooltips, Overlays, Tasten (Schritt 14)
+- `.help(text)` ist auf macOS ein **nativer AppKit-Tooltip** (nicht gestaltbar, Systemverzögerung). Eigene Tooltips: `.on_hover_change(|s, inside, tx|)` (passiv, kein Trefferziel, feuert auch an `.disabled(true)`-Elementen), `.on_pressing_change(|s, pressing, tx|)` (ebenfalls passiv).
+- `Tx` hat keine Uhrzeit: Verzögerungen über `tx.wake_after(dauer)` und die Zeit `t` in `poll`.
+- **Overlay-Ebene:** an der Wurzel ein Kind `el().absolute(0,0).w_full().h_full().overlay_target(NAME)`, dann irgendwo `el.portal(NAME, inhalt.anchored(key, Side::Bottom, Align::Start, abstand))`. `anchored` kippt an den Rand und hält 8 pt Abstand zum Fenster. **Das Ziel braucht eine Größe:** Mit einem Ziel ohne Größe bekommt der verankerte Inhalt 0 pt verfügbare Breite, umbrechender Text steht dann ein Wort pro Zeile. Die volle Ebene fängt keine Klicks ab.
+- `.shadow(y, blur, color)`, `.border_dash(strich, lücke)` (gestrichelter Rand), `.shrink_by(f)` (Flex-Shrink-Faktor; `.shrink()` = 1): ein Text mit `shrink_by(1000.0)` neben einem mit 1 wird bei Platzmangel zuerst gekürzt.
+- `rich(text, vec![Span::new(a, b).bold().color(c)])` für gemischt fetten Text, mit `.wrap()` umbrechend. Ein umbrechender Text in `el()` (Zeile) bricht nicht um, in `col()` schon.
+- `.modal(click_outside_schliesst, dismiss)` für Dialoge (Scrim selbst zeichnen).
+- `PopupItem` hat keine Unterzeile: Infotext als `.enabled(false)`-Eintrag.
+- Tests: `rt.pointer_move(x, y)` für Hover; `ElementInfo` hat `disabled`, `role`, `label`, `text`, aber kein `checked`; deaktivierte Elemente sind nicht `focusable`. Test-Runtimes brauchen `rt.hooks.on_key_capture`/`rt.on_key` gesetzt, sonst kommen Tasten nicht an. `Key::Escape`; `Key` ist `PartialEq`. `MenuItem::invoke` gibt `bool` zurück.
+- Inspect-Socket `input`: `{"type":"type","text":"?"}` tippt, `{"type":"key","name":"Escape"}`, `{"type":"tap","key":"<key>"}`, `{"events":[{"type":"move","x":…,"y":…}]}`; so lassen sich Hover und Tasten im echten Fenster ohne System-Ereignisse prüfen.
+- Inter zeichnet „…“ wie drei Punkte; das ist kein Kürzen.
+
 ## Offen / zu erforschen
 - [x] Leeres Fenster nach `trigger_macos_launch_redraw`: behoben mit Rune `4434ae9` (siehe oben)
 - [ ] Verspäteter App-Wake in den ersten ~300 ms nach Start (Nebenbefund oben)

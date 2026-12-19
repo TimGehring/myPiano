@@ -72,6 +72,9 @@ impl State {
             .open(&key, path, &title, song.duration_s, unix_now());
         self.song_key = Some(key);
         self.start_screen = false;
+        // Erste Schritte (auch auf Wunsch aus dem Menü) enden mit dem ersten Song.
+        self.welcome_requested = false;
+        self.info = None;
         self.replace_song(song, title, saved.as_ref());
         self.library_dirty = true;
         self.refresh_recent();
