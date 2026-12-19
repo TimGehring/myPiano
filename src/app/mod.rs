@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
 
-use crate::adapters::{cpal_output, soundfont_synth};
+use crate::adapters::{cpal_output, midir_in, midir_out, soundfont_synth};
 use crate::bars::Bars;
 use crate::display_clock::{
     DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown, Timeline,
@@ -30,9 +30,7 @@ use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSet
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
-use crate::{
-    display_clock, engine, input, library, menu, midi_out, practice, song, soundfonts, style,
-};
+use crate::{display_clock, engine, input, library, menu, practice, song, soundfonts, style};
 
 pub(crate) use hooks::*;
 pub use keyboard::*;

@@ -353,31 +353,8 @@ fn safe_mode() -> bool {
 // ───────────────────────────── Sende-Thread ─────────────────────────────
 
 /// Ein MIDI-Ausgang.
-pub trait Port: Send {
+pub trait MidiPort: Send {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
-}
-
-/// midir-Ausgang (CoreMIDI).
-struct MidirPort(midir::MidiOutputConnection);
-
-impl Port for MidirPort {
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.0.send(bytes).map_err(|e| e.to_string())
-    }
-}
-
-/// Öffnet den MIDI-Ausgang mit diesem Namen.
-pub fn open_port(name: &str) -> Result<Box<dyn Port>, String> {
-    let out = midir::MidiOutput::new("myPiano").map_err(|e| format!("CoreMIDI: {e}"))?;
-    let port = out
-        .ports()
-        .into_iter()
-        .find(|p| out.port_name(p).is_ok_and(|n| n == name))
-        .ok_or_else(|| format!("MIDI-Ausgang „{name}“ nicht gefunden"))?;
-    let conn = out
-        .connect(&port, "myPiano")
-        .map_err(|e| format!("MIDI-Ausgang „{name}“: {e}"))?;
-    Ok(Box::new(MidirPort(conn)))
 }
 
 /// Was ein Fake-Ausgang empfangen hat: (Uhrzeit beim Senden, Bytes).
@@ -406,7 +383,7 @@ impl FakePort {
 }
 
 #[cfg(test)]
-impl Port for FakePort {
+impl MidiPort for FakePort {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
         let t = (self.now)();
         self.log
@@ -447,7 +424,7 @@ impl Drop for Sender {
 /// Eine Runde des Sende-Threads: eigene Töne sofort, Song-Ereignisse, deren Zeit gekommen ist.
 /// Gibt zurück, wie lange bis zum nächsten fälligen Ereignis (höchstens [`IDLE_SLEEP`]).
 fn pump(
-    port: &mut dyn Port,
+    port: &mut dyn MidiPort,
     song: &mut Consumer<Timed>,
     live: &mut Consumer<Timed>,
     now: f64,
@@ -489,7 +466,7 @@ fn pump(
 /// Startet den Sende-Thread. `now`: Uhr des Streams (dieselbe wie die Zeitstempel). `used`:
 /// Kanäle für All Notes Off beim Beenden (Song und eigene Töne).
 pub fn spawn_sender(
-    mut port: Box<dyn Port>,
+    mut port: Box<dyn MidiPort>,
     (mut song, mut live): (Consumer<Timed>, Consumer<Timed>),
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
     used: Channels,

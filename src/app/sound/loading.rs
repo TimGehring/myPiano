@@ -42,7 +42,7 @@ pub(crate) fn start_audio_output(
 pub(crate) type MidiStarter = fn(&song::Song, &str) -> AudioResult;
 
 pub(crate) fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
-    let out = cpal_output::start_midi(song, port, midi_out::open_port)?;
+    let out = cpal_output::start_midi(song, port, midir_out::open_port)?;
     Ok(AudioReady {
         clock: out.clock.clone(),
         font: None,

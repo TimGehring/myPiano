@@ -108,7 +108,7 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
         // MIDI-Keyboard: im Main-Thread starten (CoreMIDI meldet neue Geräte über die
         // Run-Loop des Threads, der den ersten Client anlegt).
         if let Err(e) =
-            input::spawn_watcher(s.input.feed.clone(), s.input.slot.clone(), wake.clone())
+            midir_in::spawn_watcher(s.input.feed.clone(), s.input.slot.clone(), wake.clone())
         {
             eprintln!("MIDI aus: {e}");
         }

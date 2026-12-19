@@ -170,8 +170,12 @@ fn real_midi_output_plays_clicks() {
                 )
                 .unwrap()
         });
-    let out =
-        start_midi(&Song::click_track(4), &port, crate::midi_out::open_port).expect("MIDI starten");
+    let out = start_midi(
+        &Song::click_track(4),
+        &port,
+        crate::adapters::midir_out::open_port,
+    )
+    .expect("MIDI starten");
     eprintln!("Gerät: {}", out.description);
     let clock = out.clock;
     std::thread::sleep(std::time::Duration::from_millis(300));

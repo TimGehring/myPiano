@@ -63,7 +63,7 @@ pub struct MidiOutput {
 pub fn start_midi(
     song: &Song,
     port: &str,
-    open: impl FnOnce(&str) -> Result<Box<dyn crate::midi_out::Port>, String>,
+    open: impl FnOnce(&str) -> Result<Box<dyn crate::midi_out::MidiPort>, String>,
 ) -> Result<MidiOutput, String> {
     use crate::midi_out::{self, OutSink};
     let device_port = open(port)?;
