@@ -433,6 +433,7 @@ dependencies = [
  "cpal",
  "midir",
  "midly",
+ "mypiano-core",
  "rtrb",
  "rune",
  "rune-json",
@@ -441,6 +442,10 @@ dependencies = [
  "rustysynth",
  "triple_buffer",
 ]
+
+[[package]]
+name = "mypiano-core"
+version = "0.1.0"
 
 [[package]]
 name = "ndk"

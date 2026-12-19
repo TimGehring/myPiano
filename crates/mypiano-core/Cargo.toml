@@ -1,0 +1,10 @@
+[package]
+name = "mypiano-core"
+version = "0.1.0"
+edition = "2024"
+description = "myPiano-Kern: Domäne und Ports, ohne UI, Audio-Gerät und MIDI-Gerät"
+publish = false
+
+# Grenzregel (docs/architecture-refactoring.md, 2.1): nur std, midly, rtrb, triple_buffer.
+# Kein rune*, cpal, midir, rustysynth. Der Compiler prüft das, weil sie hier fehlen.
+[dependencies]
