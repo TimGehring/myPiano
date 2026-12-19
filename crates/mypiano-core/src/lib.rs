@@ -2,3 +2,8 @@
 //! (Rune, cpal, midir, Dateien) angebunden ist. Siehe `docs/architecture-refactoring.md`.
 
 #![forbid(unsafe_code)]
+
+pub mod keys;
+pub mod practice;
+pub mod song;
+pub mod theory;

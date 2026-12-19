@@ -446,6 +446,9 @@ dependencies = [
 [[package]]
 name = "mypiano-core"
 version = "0.1.0"
+dependencies = [
+ "midly",
+]
 
 [[package]]
 name = "ndk"

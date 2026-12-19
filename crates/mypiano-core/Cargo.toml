@@ -8,3 +8,9 @@ publish = false
 # Grenzregel (docs/architecture-refactoring.md, 2.1): nur std, midly, rtrb, triple_buffer.
 # Kein rune*, cpal, midir, rustysynth. Der Compiler prüft das, weil sie hier fehlen.
 [dependencies]
+midly = { workspace = true }
+
+# Test-Helfer (Fakes, `Song::load`, …) auch für die Tests der App: die App schaltet das Feature
+# nur in ihren `[dev-dependencies]` ein, `cfg(test)` gilt ja nur im jeweils getesteten Crate.
+[features]
+test-support = []

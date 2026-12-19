@@ -48,6 +48,8 @@ impl KeyRange {
         (self.first..=self.last).contains(&midi)
     }
 
+    /// Anzahl Tasten, mindestens 1 (`first..=last` ist nie leer, daher kein `is_empty`).
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         usize::from(self.last - self.first) + 1
     }
