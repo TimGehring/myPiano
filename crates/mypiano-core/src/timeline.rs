@@ -172,12 +172,12 @@ pub fn stop_at_end(clock: &dyn Clock, duration_s: f64) -> bool {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
     use crate::song::{Note, SongInfo, Voice};
 
-    pub(crate) fn song(notes: &[(u8, f64, f64)]) -> Song {
+    pub fn song(notes: &[(u8, f64, f64)]) -> Song {
         let notes: Vec<Note> = notes
             .iter()
             .map(|&(midi, start_s, duration_s)| Note {
@@ -199,7 +199,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn timeline() -> Timeline {
+    pub fn timeline() -> Timeline {
         // C4 lange ab 0 s, E4 kurz ab 1 s, G4 ab 2 s
         let s = song(&[(60, 0.0, 3.0), (64, 1.0, 0.5), (67, 2.0, 1.0)]);
         Timeline::new(
@@ -211,7 +211,7 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn lit(t: &Timeline, pos: f64) -> Vec<u8> {
+    pub fn lit(t: &Timeline, pos: f64) -> Vec<u8> {
         let f = t.frame(pos);
         t.range
             .iter()

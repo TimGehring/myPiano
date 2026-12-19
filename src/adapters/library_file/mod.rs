@@ -7,6 +7,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::library::Library;
+use crate::ports::LibraryStore;
+pub use crate::ports::Loaded;
 
 mod json;
 
@@ -24,15 +26,23 @@ pub struct Store {
     dir: PathBuf,
 }
 
-/// Ergebnis von [`Store::load`].
-#[derive(Debug)]
-pub struct Loaded {
-    pub library: Library,
-    /// Hinweis für die UI (Datei kaputt, gesichert, …).
-    pub notice: Option<String>,
-    /// `false`, wenn eine unlesbare Datei nicht gesichert werden konnte: dann wird sie auch
-    /// nicht überschrieben.
-    pub writable: bool,
+/// Der Adapter: [`LibraryStore`] über die Methoden oben.
+impl LibraryStore for Store {
+    fn load(&self) -> Loaded {
+        Store::load(self)
+    }
+
+    fn save(&self, library: &Library) -> io::Result<()> {
+        Store::save(self, library)
+    }
+
+    fn dir(&self) -> &Path {
+        Store::dir(self)
+    }
+
+    fn file(&self) -> PathBuf {
+        Store::file(self)
+    }
 }
 
 impl Store {

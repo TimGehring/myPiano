@@ -5,10 +5,6 @@ use super::*;
 /// Hinweis, wenn das Keyboard im Warte-Modus abgezogen wurde.
 pub(crate) const DEVICE_LOST: &str = "MIDI-Keyboard getrennt – Wiedergabe angehalten";
 
-/// Startet den Watcher (im Fenster `midir_in::spawn_watcher`, in Tests ein Fake).
-pub(crate) type WatcherStarter =
-    Box<dyn FnMut(InputFeed, Arc<StatusSlot>, Waker) -> Result<(), String>>;
-
 /// Wie weit der Watcher ist.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum WatcherState {
@@ -45,7 +41,8 @@ pub struct InputState {
     pub(crate) display_thread: Arc<OnceLock<Thread>>,
     /// Gewähltes Keyboard (gespeichert), auch wenn es gerade fehlt.
     pub chosen: Option<String>,
-    pub(crate) starter: WatcherStarter,
+    /// Startet den Watcher (im Fenster `midir_in::MidirWatcher`, in Tests ein Fake).
+    pub(crate) starter: Box<dyn KeyboardWatcher>,
     pub(crate) watcher: WatcherState,
 }
 
@@ -70,7 +67,7 @@ impl InputState {
             notice: None,
             display_thread,
             chosen: None,
-            starter: Box::new(midir_in::spawn_watcher),
+            starter: Box::new(midir_in::MidirWatcher),
             watcher: WatcherState::Idle,
         }
     }
@@ -126,7 +123,9 @@ impl State {
         };
         let changed: Waker = self.wake.clone().unwrap_or_else(|| Arc::new(|| {}));
         let started =
-            (self.input.starter)(self.input.feed.clone(), self.input.slot.clone(), changed);
+            self.input
+                .starter
+                .spawn(self.input.feed.clone(), self.input.slot.clone(), changed);
         self.input.watcher = match started {
             Ok(()) => {
                 if failures > 0 {

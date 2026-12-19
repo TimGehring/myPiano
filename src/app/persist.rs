@@ -91,7 +91,7 @@ impl State {
     pub(crate) fn attach_library(
         &mut self,
         library: Library,
-        store: Option<Store>,
+        store: Option<Box<dyn LibraryStore>>,
         notice: Option<String>,
     ) {
         self.show_note_names = library.globals.note_names;

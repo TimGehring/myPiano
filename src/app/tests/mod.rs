@@ -191,7 +191,7 @@ use crate::test_support::{TempDir, write_test_sf2};
 fn runtime_with(dir: &TempDir) -> Runtime<State> {
     let mut s = State::start_screen_state(true);
     let loaded = dir.store().load();
-    s.attach_library(loaded.library, Some(dir.store()), loaded.notice);
+    s.attach_library(loaded.library, Some(Box::new(dir.store())), loaded.notice);
     let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.frame(0.0);
@@ -364,7 +364,7 @@ fn font_runtime(dir: &TempDir) -> Runtime<State> {
     s.starter = fake_start;
     s.midi_starter = fake_midi_start;
     let loaded = dir.store().load();
-    s.attach_library(loaded.library, Some(dir.store()), loaded.notice);
+    s.attach_library(loaded.library, Some(Box::new(dir.store())), loaded.notice);
     let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.frame(0.0);

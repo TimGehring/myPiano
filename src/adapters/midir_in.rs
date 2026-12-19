@@ -10,9 +10,19 @@ use std::time::Duration;
 use rtrb::Producer;
 
 use crate::input::*;
+use crate::ports::{KeyboardWatcher, Wake};
 
 /// So oft fragt der Watcher die Eingänge ab (An- und Abstecken).
 const SCAN_EVERY: Duration = Duration::from_millis(500);
+
+/// Der Adapter für [`KeyboardWatcher`]: CoreMIDI über midir.
+pub struct MidirWatcher;
+
+impl KeyboardWatcher for MidirWatcher {
+    fn spawn(&mut self, feed: InputFeed, slot: Arc<StatusSlot>, wake: Wake) -> Result<(), String> {
+        spawn_watcher(feed, slot, wake)
+    }
+}
 
 /// Startet den Watcher-Thread. Im Main-Thread aufrufen: Der erste CoreMIDI-Client meldet neue
 /// Geräte über die Run-Loop des Threads, der ihn anlegt (siehe ADR 0012). `changed` wird nach

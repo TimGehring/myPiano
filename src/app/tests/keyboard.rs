@@ -336,17 +336,22 @@ fn own_notes_reach_the_clock_with_the_sound_switch() {
 /// mehr. Fake: die ersten vier Versuche scheitern.
 #[test]
 fn watcher_start_is_retried_until_coremidi_works() {
+    use crate::input::{InputFeed, StatusSlot};
+    use crate::ports::{KeyboardWatcher, Wake};
     use std::sync::atomic::AtomicUsize;
+    struct Failing(Arc<AtomicUsize>);
+    impl KeyboardWatcher for Failing {
+        fn spawn(&mut self, _: InputFeed, _: Arc<StatusSlot>, _: Wake) -> Result<(), String> {
+            if self.0.fetch_add(1, Ordering::SeqCst) < 4 {
+                Err("CoreMIDI: MIDI support could not be initialized (Fake)".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
     let mut rt = runtime();
     let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    rt.state.input.starter = Box::new(move |_, _, _| {
-        if counter.fetch_add(1, Ordering::SeqCst) < 4 {
-            Err("CoreMIDI: MIDI support could not be initialized (Fake)".into())
-        } else {
-            Ok(())
-        }
-    });
+    rt.state.input.starter = Box::new(Failing(calls.clone()));
     rt.update(|s, _| s.start_watcher());
     rt.frame(0.0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);

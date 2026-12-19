@@ -351,22 +351,26 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
 
+    // Nur die Tests selbst lesen Songs (mit `test-support` allein ungenutzt).
+    #[cfg(test)]
     use crate::song::Song;
 
-    pub(crate) const SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test.mid");
+    pub const SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/midi/test.mid");
 
-    pub(crate) const FORMAT0: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
+    pub const FORMAT0: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/midi/test-format0.mid"
+    );
 
-    pub(crate) fn key(s: &str) -> SongKey {
+    pub fn key(s: &str) -> SongKey {
         SongKey(s.to_string())
     }
 
-    pub(crate) fn settings() -> SongSettings {
+    pub fn settings() -> SongSettings {
         SongSettings {
             voices: vec![
                 (

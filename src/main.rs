@@ -38,19 +38,19 @@
 
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
-pub use mypiano_core::{bars, engine, input, keys, midi_out, playback, practice, song, theory};
+pub use mypiano_core::{
+    bars, engine, input, keys, library, midi_out, playback, ports, practice, song, soundfonts,
+    theory, timeline,
+};
 
 mod adapters;
 mod app;
 mod display;
 mod icons;
-mod library;
 mod menu;
-mod soundfonts;
 mod style;
 #[cfg(test)]
 mod test_support;
-mod timeline;
 mod ui;
 
 use rune::AppSpec;
@@ -94,7 +94,7 @@ fn main() {
     let store = if rune::is_headless() {
         None
     } else {
-        Store::default_location()
+        Store::default_location().map(|st| Box::new(st) as Box<dyn ports::LibraryStore>)
     };
     app.init(move || initial_state(Some(handle), store)).run();
 }

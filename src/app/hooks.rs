@@ -52,7 +52,10 @@ pub(crate) fn load_song(path: &str) -> song::Song {
 /// Startbildschirm (eine Datei per Finder kommt danach über `on_open_files`). Headless
 /// (Snapshots, Traces): nie Audio und nie eine Bibliothek (`store` wird ignoriert), ohne
 /// `--song` `test.mid`.
-pub(crate) fn initial_state(menu: Option<AppHandle<State>>, store: Option<Store>) -> State {
+pub(crate) fn initial_state(
+    menu: Option<AppHandle<State>>,
+    store: Option<Box<dyn LibraryStore>>,
+) -> State {
     let headless = rune::is_headless();
     let sync_test = has_flag("--sync-test");
     let mut s = if sync_test {
@@ -68,7 +71,7 @@ pub(crate) fn initial_state(menu: Option<AppHandle<State>>, store: Option<Store>
         s.menu = menu;
         // SoundFonts auch dann aus dem Ordner, wenn die Bibliothek nicht beschreibbar ist.
         s.fonts.dir = store.as_ref().map(|st| st.dir().join("soundfonts"));
-        let loaded = store.as_ref().map(Store::load);
+        let loaded = store.as_ref().map(|st| st.load());
         let (library, notice, writable) = loaded.map_or((Library::default(), None, false), |l| {
             (l.library, l.notice, l.writable)
         });

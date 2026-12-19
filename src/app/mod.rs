@@ -19,7 +19,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
 
-use crate::adapters::library_file::Store;
 use crate::adapters::{
     cpal_output, library_file, midir_in, midir_out, soundfont_dir, soundfont_synth,
 };
@@ -28,6 +27,7 @@ use crate::display::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Sho
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
 use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
+use crate::ports::{KeyboardWatcher, LibraryStore};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
 use crate::timeline::Timeline;
@@ -139,7 +139,7 @@ pub struct State {
     pub library: Library,
     /// Wohin die Bibliothek geschrieben wird. `None`: nur im Speicher (headless, Tests, oder
     /// eine unlesbare Datei, die nicht gesichert werden konnte).
-    store: Option<Store>,
+    store: Option<Box<dyn LibraryStore>>,
     /// Schlüssel des offenen Songs (`None` auf dem Startbildschirm und beim Sync-Test).
     song_key: Option<SongKey>,
     /// Zuletzt in die Bibliothek übernommener Stand (siehe [`State::persist`]).
