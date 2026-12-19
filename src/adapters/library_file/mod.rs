@@ -18,6 +18,10 @@ pub const FILE: &str = "library.json";
 /// Umgebungsvariable für einen anderen Ordner der Bibliothek (Prüfläufe).
 pub const LIBRARY_DIR_ENV: &str = "MYPIANO_LIBRARY_DIR";
 pub const BACKUP: &str = "library.json.bak";
+/// Ordner für die Sicherungen beim Start (neben `library.json`).
+pub const BACKUPS_DIR: &str = "library.backups";
+/// So viele Sicherungen bleiben (die ältesten fallen weg).
+pub const BACKUPS_KEPT: usize = 5;
 const TEMP: &str = "library.json.tmp";
 
 /// Ordner der Bibliothek.
@@ -86,9 +90,49 @@ impl Store {
         self.dir.join(BACKUP)
     }
 
-    /// Liest die Bibliothek. Fehlt die Datei: leer, ohne Hinweis. Ist sie unlesbar, kaputt oder
-    /// zu neu: sichern, leer weiter, Hinweis.
+    pub fn backups_dir(&self) -> PathBuf {
+        self.dir.join(BACKUPS_DIR)
+    }
+
+    /// Sicherung beim Start: `library.json` nach `library.backups/library-<UTC-Zeit>.json`
+    /// kopieren, nur die letzten [`BACKUPS_KEPT`] behalten. Ohne Datei nichts. Gibt den Pfad
+    /// der neuen Sicherung zurück. `now` = Unix-Sekunden.
+    pub fn back_up(&self, now: u64) -> io::Result<Option<PathBuf>> {
+        if !self.file().is_file() {
+            return Ok(None);
+        }
+        let dir = self.backups_dir();
+        fs::create_dir_all(&dir)?;
+        let dest = dir.join(format!("library-{}.json", stamp(now)));
+        fs::copy(self.file(), &dest)?;
+        // Namen sortieren wie die Zeit (`library-JJJJ-MM-TT-hhmmss.json`).
+        let mut backups: Vec<PathBuf> = fs::read_dir(&dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("library-") && n.ends_with(".json"))
+            })
+            .collect();
+        backups.sort();
+        let excess = backups.len().saturating_sub(BACKUPS_KEPT);
+        for old in &backups[..excess] {
+            fs::remove_file(old)?;
+        }
+        Ok(Some(dest))
+    }
+
+    /// Liest die Bibliothek. Vorher (beim Start, bevor zum ersten Mal geschrieben wird) eine
+    /// Sicherung ([`Self::back_up`]); scheitert sie, geht es mit einer Meldung auf stderr weiter.
+    /// Fehlt die Datei: leer, ohne Hinweis. Ist sie unlesbar, kaputt oder zu neu: sichern, leer
+    /// weiter, Hinweis.
     pub fn load(&self) -> Loaded {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Err(e) = self.back_up(now) {
+            eprintln!("Bibliothek: Sicherung nach {BACKUPS_DIR} gescheitert: {e}");
+        }
         let why = match fs::read_to_string(self.file()) {
             Ok(text) => match from_json(&text) {
                 Ok(library) => {
@@ -149,6 +193,28 @@ impl Store {
     }
 }
 
+/// Unix-Sekunden als `JJJJ-MM-TT-hhmmss` (UTC), sortierbar wie die Zeit.
+pub fn stamp(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let secs = unix % 86_400;
+    // Tage seit 1970-01-01 → Datum (Howard Hinnant, „civil_from_days“).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}",
+        secs / 3_600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +232,61 @@ mod tests {
         );
         lib.globals.note_names = false;
         lib
+    }
+
+    #[test]
+    fn stamps_are_utc_dates() {
+        assert_eq!(stamp(0), "1970-01-01-000000");
+        assert_eq!(stamp(951_782_400), "2000-02-29-000000");
+        assert_eq!(stamp(1_797_690_396), "2026-12-19-142636");
+    }
+
+    /// Beim Start (Laden) wird die Datei gesichert, bevor irgendetwas geschrieben wird; es
+    /// bleiben die letzten fünf.
+    #[test]
+    fn loading_backs_up_the_library_and_keeps_the_last_five() {
+        let dir = TempDir::new("backups");
+        let store = Store::new(&dir.0);
+        assert_eq!(
+            store.back_up(1_000).unwrap(),
+            None,
+            "ohne Datei keine Sicherung"
+        );
+        store.save(&sample()).unwrap();
+        let original = fs::read_to_string(store.file()).unwrap();
+        for i in 0..7u64 {
+            store.back_up(1_767_225_600 + i * 86_400).unwrap(); // ab 2026-01-01
+        }
+        let mut names: Vec<String> = fs::read_dir(store.backups_dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "library-2026-01-03-000000.json",
+                "library-2026-01-04-000000.json",
+                "library-2026-01-05-000000.json",
+                "library-2026-01-06-000000.json",
+                "library-2026-01-07-000000.json",
+            ]
+        );
+        // `load` legt selbst eine an, mit dem Inhalt von vor dem ersten Schreiben.
+        let before = names.len();
+        let loaded = store.load();
+        assert_eq!(loaded.library, sample());
+        let newest = fs::read_dir(store.backups_dir())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .max()
+            .unwrap();
+        assert_eq!(fs::read_to_string(&newest).unwrap(), original);
+        assert_eq!(before, BACKUPS_KEPT);
+        assert_eq!(
+            fs::read_dir(store.backups_dir()).unwrap().count(),
+            BACKUPS_KEPT
+        );
     }
 
     /// Schutz der echten `library.json` (siehe CLAUDE.md): Der Speicherort wird nur in `main`
@@ -249,11 +370,13 @@ mod tests {
         let store = Store::new(dir.0.join("neu/myPiano")); // Ordner wird angelegt
         store.save(&sample()).unwrap();
         assert_eq!(store.load().library, sample());
-        let names: Vec<_> = fs::read_dir(dir.0.join("neu/myPiano"))
+        let mut names: Vec<_> = fs::read_dir(dir.0.join("neu/myPiano"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, vec![FILE.to_string()]);
+        names.sort();
+        // Neben der Datei nur die Sicherung vom Laden, keine Temp-Datei.
+        assert_eq!(names, vec![BACKUPS_DIR.to_string(), FILE.to_string()]);
     }
 
     /// Scheitert das Schreiben (Ordner schreibgeschützt), bleibt die alte Datei unverändert:

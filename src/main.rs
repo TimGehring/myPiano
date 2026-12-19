@@ -28,6 +28,8 @@
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer, Latenz und
 //!   Latenz-Ausgleich (Klangquelle aus der Bibliothek, auch ein MIDI-Ausgang)
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
+//! - `--help`, `--version`; ein unbekannter Schalter bricht mit Exit-Code 2 ab, ohne Fenster
+//!   (`cli`)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
 //!   `--size 1440x900`; Scene `review` = 1:41 mit Loop (für Bohemian Rhapsody), `start` =
 //!   Startbildschirm mit Beispielen, `keyboard` = MIDI-Keyboard (Fake) mit Warte-Modus und
@@ -45,6 +47,7 @@ pub use mypiano_core::{
 
 mod adapters;
 mod app;
+mod cli;
 mod display;
 mod icons;
 mod menu;
@@ -63,6 +66,24 @@ pub use app::{
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
 fn main() {
+    // Erst die Kommandozeile: Ein unbekannter Schalter öffnet kein Fenster (siehe `cli`).
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let cli = cli::early(&raw).unwrap_or_else(|| cli::check(rune::extra_args()));
+    match cli {
+        cli::Cli::Run => {}
+        cli::Cli::Help => {
+            println!("myPiano {}\n\n{}", env!("CARGO_PKG_VERSION"), cli::usage());
+            return;
+        }
+        cli::Cli::Version => {
+            println!("myPiano {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        cli::Cli::Invalid(msg) => {
+            eprintln!("mypiano: {msg}");
+            std::process::exit(2);
+        }
+    }
     let spec = AppSpec::<State> {
         scenes: app::scenes::SCENES,
         setup: Some(setup),

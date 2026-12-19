@@ -205,6 +205,7 @@ Begründung und Alternativen: [[0011-bibliothek-pro-song]].
 ```
 - `midi_out` (global bzw. pro Song) = Klangquelle MIDI-Ausgang (Portname), gilt vor `soundfont`, die dann der Rückfall ist. `midi_latency_ms`: Latenz-Ausgleich pro Ausgang (0–500 ms). `keyboard`: gewähltes MIDI-Keyboard (Eingang).
 - `globals.sidebar` fehlt = keine Wahl (Automatik). `loop` fehlt = kein Loop. `globals.soundfont` `null`/fehlt = die erste im Ordner; `songs[].soundfont` nur bei „Nur für diesen Song“ (Dateiname, ohne Pfad).
+- **Sicherung beim Start:** `Store::load` kopiert eine vorhandene `library.json` zuerst nach `library.backups/library-JJJJ-MM-TT-hhmmss.json` (UTC), bevor irgendetwas geschrieben wird; es bleiben die letzten 5 (`BACKUPS_KEPT`). Gilt für jeden Speicherort (auch `MYPIANO_LIBRARY_DIR`). Scheitert die Sicherung, nur eine Zeile auf stderr.
 - Lesen ist feldweise tolerant: falscher Typ oder fehlendes Feld → Standard. Nur ungültiges JSON, ein fehlendes oder zu neues `schema` gelten als kaputt bzw. zu neu.
 
 ### Module
@@ -329,6 +330,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 | `icons` | SVG-Icons (16-pt-Raster): Ordner, Zum Anfang, Play, Pause, Loop, Auge (durchgestrichen), Lautsprecher (durchgestrichen), Seitenleiste | `rune` |
 
 ## Headless & Tests
+- **Kommandozeile (`cli`):** `main` prüft zuerst: `--help`/`-h` und `--version`/`-V` direkt aus `std::env::args` (sonst beantwortete Rune `--help` in Debug-Builds selbst), dann alles, was Rune nicht kennt (`rune::extra_args()`), gegen die eigenen Schalter (`--song PFAD`, `--soundfont PFAD`, `--sync-test`, `--chords`; `-psn_…` von macOS wird ignoriert). Unbekannt oder Wert fehlt → Meldung mit der Liste auf stderr, Exit-Code 2, kein Fenster (Test `tests/cli.rs` startet die echte Binary, mit Temp-Bibliothek und Abbruch nach 10 s). Im Release ohne `rune/tooling` sind auch Runes Schalter (`--snap` …) unbekannt und brechen ab, statt ein Fenster zu öffnen.
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
 - `Clock` als Trait: `AudioClock` (mit Ton), `WallClock` (ohne Ton) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle. Die `AudioClock` wird mit Fake-Uhr und Fake-Synth getestet (`engine::tests`), ohne Soundkarte.
 - `cargo test` testet beide Crates (`default-members`). Test-Helfer des Kerns, die App-Tests brauchen (`Song::load`, `Voice::for_test`, `FakeKeyboard::up`, `library::tests`, `timeline::tests`), stehen hinter dem Feature `test-support`, das die App nur in `[dev-dependencies]` einschaltet. Test-Assets im Kern: `concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/…")`.
