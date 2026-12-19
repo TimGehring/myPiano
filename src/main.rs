@@ -28,6 +28,7 @@
 //! - `--sync-test`: Klick-Spur (ein Klick pro Sekunde) statt Song, druckt Puffer, Latenz und
 //!   Latenz-Ausgleich (Klangquelle aus der Bibliothek, auch ein MIDI-Ausgang)
 //! - `--chords`: druckt die erkannten Akkorde beim Laden (Takt:Schlag, Sekunde, Name)
+//! - `--hands`: druckt die Trennung der Hände beim Laden (Quelle, Noten pro Hand, Umfang)
 //! - `--help`, `--version`; ein unbekannter Schalter bricht mit Exit-Code 2 ab, ohne Fenster
 //!   (`cli`)
 //! - `cargo run -- --snap target/roll.png --scene later` rendert headless (ohne Audio), Größe per
@@ -41,8 +42,8 @@
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
 pub use mypiano_core::{
-    bars, engine, input, keys, library, midi_out, playback, ports, practice, song, soundfonts,
-    theory, timeline,
+    bars, engine, hands, input, keys, library, midi_out, playback, ports, practice, song,
+    soundfonts, theory, timeline,
 };
 
 mod adapters;
@@ -61,7 +62,8 @@ use rune::AppSpec;
 use adapters::library_file::Store;
 
 pub use app::{
-    DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, State,
+    DROP_EXTENSIONS, LATENCY_STEPS_MS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State,
+    voice_looks,
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 

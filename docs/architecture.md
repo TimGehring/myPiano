@@ -1,6 +1,6 @@
 # Architektur
 
-> Stand: 19.12.2026, Schritt 1 bis 11b umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl, externes MIDI-Gerät als Klangquelle). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0013-externes-midi-geraet-als-klangquelle]], [[0014-soundfont-auswahl]]. Design: [[ui-redesign]].
+> Stand: 19.12.2026, Schritt 1 bis 11b umgesetzt (MIDI-Import, Zeitachse, Audio, Spurwahl, Notennamen & Akkorde, Fortschrittsleiste & Loop, UI/UX-Pass, App-Bundle, Auswahl pro Song & zuletzt geöffnet, MIDI-Keyboard & Warte-Modus, SoundFont-Auswahl, externes MIDI-Gerät als Klangquelle, Architektur-Refactoring, Hände trennen). Begründungen: [[0003-zeitachse-live-bindings]] (mit Nachtrag zu Schritt 3), [[0005-soundfont]], [[0006-stimmen-spurwahl]], [[0007-akkorderkennung]], [[0008-loop-und-fortschrittsleiste]], [[0009-ui-tokens-und-responsive]], [[0010-app-bundle]], [[0011-bibliothek-pro-song]], [[0012-midi-keyboard-und-warte-modus]], [[0013-externes-midi-geraet-als-klangquelle]], [[0014-soundfont-auswahl]], [[0015-ports-und-adapters]], [[0016-haende-trennen]]. Design: [[ui-redesign]].
 
 ## Leitideen
 1. **Die View wird während der Wiedergabe nicht neu gebaut.** Alles, was sich 60 bis 120 Mal pro Sekunde ändert (Roll-Position, leuchtende Tasten, Akkordname), läuft über Runes `Live<T>`-Bindings. `view()` läuft nur bei echten Zustandsänderungen: Song geladen, Spur gewählt, Play/Pause, Einstellungen.
@@ -89,6 +89,45 @@ Begründung und Alternativen: [[0006-stimmen-spurwahl]].
 - Neuer Song: Wiedergabe stoppt, gespeicherte Einstellungen des Songs (Stimmen, Tempo, Loop, Position), sonst Position 0, Vorschlag, Tempo bleibt.
 - **Audio:** Der Sequencer gehört zum Stream. Für einen neuen Song startet `State` einen neuen Stream mit neuem `Sequencer` und der **schon geladenen SoundFont** (`Arc<SoundFont>`, wird nicht neu gelesen), im Hintergrund wie beim Start (`spawn_reply`). Bis er läuft, gilt wieder die stumme `WallClock` (sonst spielte Play den alten Song). Die alte `AudioClock` und damit der alte Stream samt Engine werden im UI-Thread freigegeben, nie im Callback. Ein noch laufendes Laden für den vorigen Song wird verworfen.
 - Datei nicht lesbar: Hinweis über der Roll, der alte Song bleibt.
+
+## Hände trennen
+Begründung und Alternativen: [[0016-haende-trennen]], Bericht zu den echten Dateien: [[haende-trennen-bericht]]. Alles Fachliche im Kern (`hands`), die App zeigt nur an.
+
+### Modell
+- `Hand { Right, Left }` (`letter()` „R“/„L“). `Voice::hand: Option<Hand>`. Hände sind **eigene Stimmen** mit gleicher Spur und gleichem Kanal, rechts vor links an der Stelle der Klavierstimme.
+- `Song::hands: Option<Hands { source, right, left }>` (Indizes in `voices`), `HandSource = Tracks | Auto | Split(key)`.
+- Gilt für alles, was pro Stimme arbeitet, ohne Sonderfall: Sehen/Hören (`VoiceMix`), Gains im Sequencer (beide Hände teilen den MIDI-Kanal, der Gain wirkt pro Stimme), Warte-Plan, Bibliothek (`VoiceId { track, channel, hand }`), MIDI-Ausgang (`device_song` gibt der zweiten Hand einen freien Kanal und fächert die Regler auf).
+
+### Quellen (`hands::separate`, beim Import)
+1. **Spuren mit Hand-Namen** → `Tracks`. Nur Spurnamen (Spur mit genau einer Stimme), klein, Punkte entfernt, in Wörter zerlegt. Rechts: `right`, `rechts`, `rechte`, `rh`, `treble`, `upper`, `droite`; links: `left`, `links`, `linke`, `lh`, `lower`, `gauche`. Es braucht genau eine rechte und eine linke Stimme. Sonst zwei Klavierstimmen, deren Namen sich nur in einer Endziffer 1/2 unterscheiden („Piano 1“, „Piano 2“): die mit höherer mittlerer Tonhöhe ist rechts.
+2. **Genau eine Klavierstimme** (`Voice::is_piano`) → `Auto`: Die Stimme wird in zwei geteilt (Name „… · rechts“ / „… · links“), Zuordnung per `split_auto`.
+3. Sonst keine Hände (`Song::hands = None`, kein Übemodus).
+
+### Automatische Trennung (`hands::split_auto(notes) -> Vec<Hand>`, rein)
+- Anschlag-Gruppen wie im Warte-Modus (Beginne < `CHORD_S` = 50 ms nach dem ersten), in der Gruppe nach Tonhöhe sortiert.
+- Startpositionen: 25.- und 75.-Perzentil der Tonhöhen der Stimme (mindestens 7 Halbtöne auseinander).
+- Pro Gruppe jede Teilung k = 0…n (untere k Töne links, Rest rechts) bewerten, **mit Vorausschau um eine Gruppe** (Kosten der Teilung + beste Teilung der nächsten Gruppe im Zustand danach), die billigste nehmen (Gleichstand: die nächste an „unter C4 links“):
+  - Weg: |Mittel der neuen Töne − letzte Position der Hand| (Gedächtnis).
+  - Spannweite der **neuen** Töne einer Hand über `REACH` = 14 Halbtöne: 10 pro Halbton; mehr als `FINGERS` = 5 neue Töne: 10 pro Ton.
+  - Passt es erst mit den noch gehaltenen Tönen der Hand nicht mehr (Spannweite oder Fingerzahl): Loslassen, fest 8. Gehalten heißt: klingt noch ≥ 20 ms und wurde vor höchstens `HELD_MAX_S` = 1 s angeschlagen. Längere Notendauern sind in MIDI-Dateien meist Pedal; ohne diese Grenze schob eine 4,8 s lange Bass-Oktave die folgenden Töne der linken Hand nach rechts.
+  - Überkreuzt (höchster Ton links ≥ tiefster rechts, mit den gehaltenen, nicht losgelassenen): 5 + 2 pro Halbton.
+  - Geteilte Gruppe: 2 (Akkorde bleiben in einer Hand, solange sie in die Spannweite passen).
+- Danach Position der Hand = Mittel ihrer neuen Töne. Pedal-Controller (CC64) werden nicht ausgewertet.
+- `hands::report(song)` (mit `--hands` beim Laden auf stderr): Quelle, pro Hand Noten, Umfang, Noten auf der anderen Seite von C4, Griffe weiter als `REACH`, passender fester Trennpunkt. Bericht zu den echten Dateien: [[haende-trennen-bericht]].
+- **Korrektur:** `Song::set_hand_split(Option<u8>)`: `Some(key)` → Töne ≥ key rechts, sonst links (`Split`); `None` → wieder `split_auto`. Nur bei `Auto`/`Split`; Stimmenliste und Indizes bleiben, nur `Note::voice`, `note_count`, `mean_pitch` ändern sich. `suggest_split(song)` = Trennpunkt mit den wenigsten Abweichungen von der Automatik (Startwert für −/+).
+
+### Übemodus (`hands::HandMode`, rein)
+- `Both` (Standard), `Right`, `Left`. Nur wählbar mit `Song::hands`.
+- `HandMode::apply(mix, song)`: geübte Hand sichtbar (Hören bleibt), andere Hand sichtbar und hörbar. Wie ein Preset: Danach sind alle Schalter frei.
+- `waits_for(voice)`: `Both` → jede sichtbare Stimme (wie bisher), sonst nur die gewählte Hand. `Timeline::practicing(song, mode)` filtert danach `onsets` (Warte-Plan und Feedback `judge`).
+- `accompanies(voice)`: die andere Hand, blass in der Roll.
+
+### App und Darstellung
+- `State::hand_mode`, `State::set_hand_mode`, `State::set_hand_split` (startet den Ton mit dem neu geteilten Song neu, `LoadKind::Switch`, an derselben Position). Bibliothek pro Song: `hands` (`"right"`/`"left"`, fehlt = beide), `hand_split` (MIDI-Nummer, fehlt = automatisch); in `voices[]` optional `"hand": "right"|"left"`.
+- **Migration:** `restore_mix` sucht erst die exakte `VoiceId`, für Hand-Stimmen sonst den alten Eintrag derselben Spur/desselben Kanals ohne `hand`.
+- **Farben:** `hands::color_slots(voices)`: beide Hände teilen den Paletten-Platz (die übrigen Stimmen behalten ihre Plätze in Reihenfolge). `style::VoiceLook { slot, hand, faded }`: rechts heller (30 % Weiß), links dunkler (× 0,78), auf schwarzen Tasten zusätzlich dunkler; `readable` dunkelt nach, bis die Beschriftung ≥ 4,5 : 1 hat. Blass = 35 % über der Roll-Fläche, ohne Beschriftung. Glow und Farbpunkt in der Hand-Farbe (der Glow nie blass).
+- **Beschriftung:** wie gehabt ab 22 × 24 pt. Hand-Balken ohne Notennamen: „R“/„L“ unten; mit Notennamen: Name unten, Buchstabe oben, nur ab doppelter Mindesthöhe.
+- **Seitenleiste:** unter den Presets „Üben“ mit Segment-Control „Rechte Hand / Linke Hand / Beide“ (`hands-right`, `hands-left`, `hands-both`), bei `Auto`/`Split` darunter „Trennpunkt“ mit −/+ (`hand-split-down`, `hand-split-up`), Wert „Auto“ oder z. B. „C4“ (`hand-split-value`) und „Auto“ (`hand-split-auto`, nur bei manuellem Punkt).
 
 ## Rendering
 ### Notenrolle
@@ -304,7 +343,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 - **Sync-Test:** `--sync-test` lädt jetzt auch die Bibliothek (Klangquelle, Ausgleich); der Bericht druckt den Ausgleich mit. ↑/↓ verstellen den Ausgleich des spielenden Ausgangs um 1 ms (Shift: 10 ms), groß über der Roll angezeigt (`on_key_capture`, damit der fokussierte Tempo-Regler die Pfeile nicht nimmt) und gespeichert wie über das Menü.
 
 ## Module
-**Kern** (`crates/mypiano-core`, in der App per `pub use mypiano_core::{…}` unter denselben Pfaden): `song`, `theory`, `bars`, `keys`, `playback`, `engine`, `input`, `midi_out`, `practice`, `library`, `soundfonts`, `timeline`, `ports`. **App** (Wurzelpaket): `app`, `adapters`, `display`, `ui`, `menu`, `style`, `icons`.
+**Kern** (`crates/mypiano-core`, in der App per `pub use mypiano_core::{…}` unter denselben Pfaden): `song`, `theory`, `bars`, `keys`, `playback`, `engine`, `input`, `midi_out`, `practice`, `hands`, `library`, `soundfonts`, `timeline`, `ports`. **App** (Wurzelpaket): `app`, `adapters`, `display`, `ui`, `menu`, `style`, `icons`.
 
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
@@ -322,6 +361,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 | `display` | `LiveTargets::show` (Frame → Live-Werte, Stimme → Farbe über `VOICE_PALETTE`, inkl. Positionsmarke, `set_progress_width`), `Scrub` (Vorschau-Position beim Ziehen), `InputSide`, Thread `DisplayClock` (~120 Hz, `park` bei Pause, `wake()` nach jeder Clock-Änderung, `show(Shown)` tauscht Timeline und Live-Ziele, zeigt beim Ziehen die Vorschau) | `rune::Live`, `timeline`, `style` |
 | `library` | Reines Modell: `Library`, `SongEntry`, `SongSettings`, `SongKey`, `VoiceId`, `Globals`, `SidebarChoice`, `restore_mix`, `fitting_loop`/`fitting_position`, `Debounce`, `ago` (Datei und JSON in `adapters::library_file`); in Tests `test_support::TempDir` | `song`, `playback` |
 | `input` | `parse`, `NoteMsg`, `Devices` (rein: Auswahl, Hot-Plug), `StatusSlot`, `InputFeed` (Ring der aktuellen Verbindung, Fake für Tests), `DeviceStatus` (Watcher-Thread in `adapters::midir_in`) | `rtrb` |
+| `hands` | `Hand`, `Hands`, `HandSource`, `separate` (beim Import: Hand-Spuren oder eine Klavierstimme teilen), `split_auto` (Gedächtnis, Spannweite, Akkorde zusammen, Vorausschau um eine Gruppe), `report`, `Song::set_hand_split`, `suggest_split`, `color_slots`, `HandMode` (`apply`, `waits_for`, `accompanies`); rein | `song` |
 | `practice` | `KeySet`, `Gate`, `WaitPlan::build` (Akkorde ≤ 50 ms), `Waiter` (Freigabe, Fenster, Übertrag), `judge` (Feedback); rein | – |
 | `menu` | Menü Ablage (`items`: „Öffnen…“, „Zuletzt geöffnet“, „Liste leeren“), `set_german_labels` | `rune` |
 | `app` | `State` und alles, was ihn ändert: `hooks` (Rune-Hooks), `scenes`, `transport`, `voices`, `open_song`, `persist`, `keyboard`, `sound` (Klangquelle, Laden im Hintergrund); `main.rs` nur Start und Verdrahtung | alle Kernmodule, `adapters`, `rune` |
@@ -330,12 +370,12 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 | `icons` | SVG-Icons (16-pt-Raster): Ordner, Zum Anfang, Play, Pause, Loop, Auge (durchgestrichen), Lautsprecher (durchgestrichen), Seitenleiste | `rune` |
 
 ## Headless & Tests
-- **Kommandozeile (`cli`):** `main` prüft zuerst: `--help`/`-h` und `--version`/`-V` direkt aus `std::env::args` (sonst beantwortete Rune `--help` in Debug-Builds selbst), dann alles, was Rune nicht kennt (`rune::extra_args()`), gegen die eigenen Schalter (`--song PFAD`, `--soundfont PFAD`, `--sync-test`, `--chords`; `-psn_…` von macOS wird ignoriert). Unbekannt oder Wert fehlt → Meldung mit der Liste auf stderr, Exit-Code 2, kein Fenster (Test `tests/cli.rs` startet die echte Binary, mit Temp-Bibliothek und Abbruch nach 10 s). Im Release ohne `rune/tooling` sind auch Runes Schalter (`--snap` …) unbekannt und brechen ab, statt ein Fenster zu öffnen.
+- **Kommandozeile (`cli`):** `main` prüft zuerst: `--help`/`-h` und `--version`/`-V` direkt aus `std::env::args` (sonst beantwortete Rune `--help` in Debug-Builds selbst), dann alles, was Rune nicht kennt (`rune::extra_args()`), gegen die eigenen Schalter (`--song PFAD`, `--soundfont PFAD`, `--sync-test`, `--chords`, `--hands`; `-psn_…` von macOS wird ignoriert). Unbekannt oder Wert fehlt → Meldung mit der Liste auf stderr, Exit-Code 2, kein Fenster (Test `tests/cli.rs` startet die echte Binary, mit Temp-Bibliothek und Abbruch nach 10 s). Im Release ohne `rune/tooling` sind auch Runes Schalter (`--snap` …) unbekannt und brechen ab, statt ein Fenster zu öffnen.
 - Rune ruft `poll(state, t, tx)` mit **virtueller Zeit** auf, wenn headless gerendert wird (`--snap … --at 2`). Headless (`rune::is_headless()`) nutzt der State einen `VirtualClock`, `poll` setzt dessen Zeit auf `t` und ruft dieselbe reine Funktion wie der Thread. So bleiben Snapshots und Tests deterministisch. Im Fenster gibt `poll` immer `false` zurück.
 - `Clock` als Trait: `AudioClock` (mit Ton), `WallClock` (ohne Ton) und `VirtualClock` (Tests, Snapshots). `WallClock` und `VirtualClock` sind derselbe `ClockAnchor` mit anderer Zeitquelle. Die `AudioClock` wird mit Fake-Uhr und Fake-Synth getestet (`engine::tests`), ohne Soundkarte.
 - `cargo test` testet beide Crates (`default-members`). Test-Helfer des Kerns, die App-Tests brauchen (`Song::load`, `Voice::for_test`, `FakeKeyboard::up`, `library::tests`, `timeline::tests`), stehen hinter dem Feature `test-support`, das die App nur in `[dev-dependencies]` einschaltet. Test-Assets im Kern: `concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/…")`.
 - Bibliothek in Tests: immer `TempDir` (`test_support`) oder gar kein Store. `Store::default_location()` ruft nur `main()` auf (Test `library_location_is_only_decided_in_main`). Die Test-Runtime ruft `poll` nach `rt.update` erst im nächsten Frame (im Fenster im selben Frame), deshalb folgt in den Tests jeder Änderung ein `rt.frame(0.0)` (`change`).
-- Scenes: `start` (Startbildschirm mit Beispielen), `review` (1:41, Loop um die Position an; für Bohemian Rhapsody, siehe [[ui-redesign]]), `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`. Fenstergröße: `--size 1440x900`. Die Test-Runtime läuft mit 1440×900 (breit, Seitenleiste offen); Resize im Test mit `rt.set_viewport`.
+- Scenes: `start` (Startbildschirm mit Beispielen), `hands` (Übemodus „Rechte Hand“, pausiert bei 20 s; mit `--song "assets/midi/bohemian rhapsody piano solo.mid"`), `review` (1:41, Loop um die Position an; für Bohemian Rhapsody, siehe [[ui-redesign]]), `later` (pausiert bei 2 s), `chords` (pausiert bei 17 s, in test.mid mitten in C-Dur), `playing` (spielt ab 0), `slow` (50 %), `no-audio` (Hinweis ohne SoundFont), `loop` (Loop 4–8 s an, Position 5 s). Anderer Song: `--song PFAD`. Beispiel: `cargo run -- --snap target/b.png --scene playing --at 30 --song "assets/midi/….mid"`. Fenstergröße: `--size 1440x900`. Die Test-Runtime läuft mit 1440×900 (breit, Seitenleiste offen); Resize im Test mit `rt.set_viewport`.
 - Mit echter SoundFont/Gerät (ignorierte Tests): `MYPIANO_SOUNDFONT=… cargo test -- --ignored --nocapture` rendert offline (`real_soundfont_makes_sound`) und misst die AudioClock am echten Gerät, **stumm** (leerer Song, `real_device_clock_runs_in_real_time`).
 - **Sync hören:** `cargo run -- --sync-test [--soundfont PFAD]` spielt statt des Songs einen Klick pro Sekunde (Woodblock, jeder vierte höher) und druckt jede Sekunde Puffergröße, Latenz und Latenz-Ausgleich. Klick und Aufleuchten der Taste müssen zusammenfallen. Mit einem MIDI-Ausgang als Klangquelle (Menü) den Latenz-Ausgleich nach Gehör mit ↑/↓ (Shift: ±10 ms) einstellen; der Wert steht groß im Fenster. Snapshot: `--snap target/sync.png --scene sync`.
 - **Echtes MIDI-Gerät (hörbar):** `MYPIANO_MIDI_SAFE=1 MYPIANO_MIDI_OUT="MB PRO.DX" cargo test -- --ignored --nocapture real_midi` schickt vier Klicks (nur mit Sicherheitsfilter) und zählt Echos am gleichnamigen Eingang.
@@ -350,6 +390,6 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 - Die SoundFont lädt im Hintergrund, der Song in `init` bzw. beim Öffnen synchron im UI-Thread (bisher schnell, Bohemian Rhapsody 51 KB). ~~Song wechseln per Command an den Audio-Thread~~ → neuer Stream mit gecachter SoundFont, siehe *Stimmen & Spurwahl*.
 - Gerätewechsel (Kopfhörer ab/an): cpal folgt beim Standardgerät selbst, die Latenz wird pro Callback neu gemeldet. Fällt der Stream ganz aus (Fehler-Callback), bleibt die Uhr stehen; dann auf `WallClock` umschalten und Hinweis zeigen (noch nicht umgesetzt).
 - ~~Tasten-Glow einfarbig~~ → Farbe der Stimme (`live_fill`).
-- ~~Spuren in Melodie/Begleitung aufteilen, Format 0 nach Kanal~~ → Stimmen, siehe *Stimmen & Spurwahl*. Offen: Hände einer Klavierstimme trennen (Backlog).
+- ~~Spuren in Melodie/Begleitung aufteilen, Format 0 nach Kanal~~ → Stimmen, siehe *Stimmen & Spurwahl*. ~~Hände einer Klavierstimme trennen~~ → *Hände trennen*. Offen: mehrere Klavierstimmen ohne Hand-Namen (z. B. Format 0 mit RH/LH auf zwei Kanälen ohne Namen) werden nicht als Hände erkannt.
 - Melodie-Regel (höchste mittlere Tonhöhe) kann an kurzen hohen Effekt-Stimmen scheitern; bisher nicht beobachtet (Bohemian Rhapsody hat ein Klavier, dort greift sie nicht).
 - Spielen zwei sichtbare Stimmen dieselbe Taste gleichzeitig, liegen ihre Balken übereinander (die später gezeichnete Stimme oben).

@@ -30,6 +30,7 @@ fn song(notes: &[(u8, f64, f64, usize, u8)], controls: &[(f64, u8, ControlKind)]
     let voices = notes.iter().map(|n| n.voice).max().map_or(0, |v| v + 1);
     Song {
         info: SongInfo::default(),
+        hands: None,
         voices: (0..voices).map(|i| Voice::for_test(i, 0, 0)).collect(),
         duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
         notes,

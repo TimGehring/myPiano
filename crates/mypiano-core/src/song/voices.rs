@@ -18,6 +18,8 @@ pub struct Voice {
     pub note_count: usize,
     /// Mittlere Tonhöhe (MIDI-Nummer).
     pub mean_pitch: f32,
+    /// Hand, wenn die Stimme eine Hand einer Klavierstimme ist (siehe [`crate::hands`]).
+    pub hand: Option<Hand>,
 }
 
 impl Voice {
@@ -40,6 +42,7 @@ impl Voice {
             program: None,
             note_count,
             mean_pitch: 60.0,
+            hand: None,
         }
     }
 }

@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Trennpunkt der Hände: nur Tasten A0–C8.
+pub const HAND_SPLIT_MIN: u8 = 21;
+pub const HAND_SPLIT_MAX: u8 = 108;
+
 /// Ist die Seitenleiste bei dieser Fensterbreite offen? Ohne Wahl: offen ab
 /// [`style::NARROW_W`], darunter eingeklappt. Eine Wahl per Button gilt, solange das Fenster
 /// auf derselben Seite der Schwelle bleibt; zieht man es darüber, gilt wieder die Automatik
@@ -50,6 +54,48 @@ impl State {
         self.set_mix(mix);
     }
 
+    /// Übemodus wählen (nur mit Händen): wirkt wie ein Preset auf die Hände (siehe
+    /// [`HandMode::apply`]), dazu blasse Hand in der Roll und Warte-Plan nur für die geübte.
+    pub fn set_hand_mode(&mut self, mode: HandMode) {
+        if self.song.hands.is_none() || mode == self.hand_mode {
+            return;
+        }
+        self.hand_mode = mode;
+        let mix = mode.apply(&self.mix, &self.song.voices);
+        self.send_gains(&mix);
+        self.mix = mix;
+        self.rebuild_view_data();
+    }
+
+    /// Manueller Trennpunkt der Hände (`None`: automatisch), falls verstellbar.
+    pub fn hand_split(&self) -> Option<u8> {
+        self.song.hands.and_then(|h| h.split())
+    }
+
+    /// Trennpunkt setzen oder zurück zur Automatik. Nur die Noten wechseln die Hand (Stimmen
+    /// und Auswahl bleiben); Roll und Warte-Plan neu, der Ton startet mit dem neu geteilten
+    /// Song an derselben Stelle neu (wie beim SoundFont-Wechsel).
+    pub fn set_hand_split(&mut self, split: Option<u8>) {
+        let split = split.map(|k| k.clamp(HAND_SPLIT_MIN, HAND_SPLIT_MAX));
+        let mut song = (*self.song).clone();
+        if !song.set_hand_split(split) {
+            return;
+        }
+        self.song = Arc::new(song);
+        self.rebuild_view_data();
+        self.restart_sound();
+    }
+
+    /// −/+ am Trennpunkt: von der Automatik aus erst der passende Punkt
+    /// ([`hands::suggest_split`]), dann um `delta` Halbtöne.
+    pub fn nudge_hand_split(&mut self, delta: i8) {
+        let Some(base) = hands::suggest_split(&self.song) else {
+            return;
+        };
+        let key = base.saturating_add_signed(delta);
+        self.set_hand_split(Some(key));
+    }
+
     pub fn apply_preset(&mut self, preset: Preset) {
         self.set_mix(preset.mix(&self.song.voices));
     }
@@ -58,11 +104,7 @@ impl State {
     /// Sichtbar: Roll, Timeline und Live-Ziele neu, die Uhr bleibt unberührt (Position und
     /// Play/Pause bleiben, auch während der Wiedergabe).
     pub(crate) fn set_mix(&mut self, mix: Vec<VoiceMix>) {
-        for (voice, (old, new)) in self.mix.iter().zip(&mix).enumerate() {
-            if old.audible != new.audible {
-                self.clock.set_voice_gain(voice, new.gain());
-            }
-        }
+        self.send_gains(&mix);
         let visible_changed = self
             .mix
             .iter()
@@ -74,10 +116,20 @@ impl State {
         }
     }
 
+    /// Gains für die Stimmen, deren Hören sich gegenüber `self.mix` ändert.
+    fn send_gains(&self, mix: &[VoiceMix]) {
+        for (voice, (old, new)) in self.mix.iter().zip(mix).enumerate() {
+            if old.audible != new.audible {
+                self.clock.set_voice_gain(voice, new.gain());
+            }
+        }
+    }
+
     /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.
     pub(crate) fn rebuild_view_data(&mut self) {
-        let (timeline, notes) = build_view_data(&self.song, &self.mix, &self.chords);
-        let live = LiveTargets::new(&timeline);
+        let (timeline, notes, looks) =
+            build_view_data(&self.song, &self.mix, &self.chords, self.hand_mode);
+        let live = live_targets(&timeline, &looks);
         // Sofort auf die aktuelle Position, bevor die View die neuen Werte bindet: sonst stünde
         // die Roll einen Frame lang bei 0.
         live.show(

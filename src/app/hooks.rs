@@ -38,6 +38,9 @@ pub(crate) fn load_song(path: &str) -> song::Song {
     match song::Song::load(path) {
         Ok(song) => {
             eprint!("{path}: {}", song.voice_summary());
+            if has_flag("--hands") {
+                eprint!("{}", hands::report(&song));
+            }
             song
         }
         Err(e) => {

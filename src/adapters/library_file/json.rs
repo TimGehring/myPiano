@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use rune_json::Value;
 
+use crate::hands::{Hand, HandMode};
 use crate::library::*;
 use crate::playback::LoopSpan;
 use crate::song::mix::VoiceMix;
@@ -90,16 +91,26 @@ fn entry_json(e: &SongEntry) -> Value {
         if let Some(name) = &s.midi_out {
             fields.push(("midi_out", Value::String(name.clone())));
         }
+        if let Some(hand) = s.hand_mode.hand() {
+            fields.push(("hands", Value::String(hand.key().into())));
+        }
+        if let Some(key) = s.hand_split {
+            fields.push(("hand_split", Value::Uint(u64::from(key))));
+        }
         let voices = s
             .voices
             .iter()
             .map(|(id, m)| {
-                obj(vec![
+                let mut voice = vec![
                     ("track", Value::Uint(id.track as u64)),
                     ("channel", Value::Uint(u64::from(id.channel))),
-                    ("visible", Value::Bool(m.visible)),
-                    ("audible", Value::Bool(m.audible)),
-                ])
+                ];
+                if let Some(hand) = id.hand {
+                    voice.push(("hand", Value::String(hand.key().into())));
+                }
+                voice.push(("visible", Value::Bool(m.visible)));
+                voice.push(("audible", Value::Bool(m.audible)));
+                obj(voice)
             })
             .collect();
         fields.push(("voices", Value::Array(voices)));
@@ -212,8 +223,17 @@ fn sidebar_from(v: Option<&Value>) -> Option<SidebarChoice> {
 fn voice_from(v: &Value) -> Option<(VoiceId, VoiceMix)> {
     let track = usize::try_from(v.get("track")?.as_u64()?).ok()?;
     let channel = u8::try_from(v.get("channel")?.as_u64()?).ok()?;
+    // Fehlt (vor Schritt 13) oder unbekannt: die ganze Stimme.
+    let hand = v
+        .get("hand")
+        .and_then(Value::as_str)
+        .and_then(Hand::from_key);
     Some((
-        VoiceId { track, channel },
+        VoiceId {
+            track,
+            channel,
+            hand,
+        },
         VoiceMix {
             visible: get_bool(v, "visible", false),
             audible: get_bool(v, "audible", true),
@@ -241,6 +261,17 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
         position_s: get_f64(v, "position_s").unwrap_or(0.0).max(0.0),
         soundfont: get_name(v, "soundfont"),
         midi_out: get_text(v, "midi_out"),
+        hand_mode: HandMode::of(
+            v.get("hands")
+                .and_then(Value::as_str)
+                .and_then(Hand::from_key),
+        ),
+        // Nur Tasten A0–C8.
+        hand_split: v
+            .get("hand_split")
+            .and_then(Value::as_u64)
+            .and_then(|k| u8::try_from(k).ok())
+            .filter(|k| (21..=108).contains(k)),
     })
 }
 
@@ -433,7 +464,8 @@ mod tests {
             vec![(
                 VoiceId {
                     track: 2,
-                    channel: 1
+                    channel: 1,
+                    hand: None,
                 },
                 VoiceMix::HEARD
             )]

@@ -35,6 +35,8 @@ pub(crate) struct Persisted {
     out_song: Option<String>,
     latency_ms: Vec<(String, f64)>,
     keyboard: Option<String>,
+    hand_mode: HandMode,
+    hand_split: Option<u8>,
 }
 
 impl Persisted {
@@ -54,6 +56,8 @@ impl Persisted {
             && self.out_song == s.fonts.song_out
             && self.latency_ms == s.fonts.latency_ms
             && self.keyboard == s.input.chosen
+            && self.hand_mode == s.hand_mode
+            && self.hand_split == s.hand_split()
             && (s.clock.is_playing() || self.position_s == s.clock.position())
     }
 
@@ -72,6 +76,8 @@ impl Persisted {
         self.out_song.clone_from(&s.fonts.song_out);
         self.latency_ms.clone_from(&s.fonts.latency_ms);
         self.keyboard.clone_from(&s.input.chosen);
+        self.hand_mode = s.hand_mode;
+        self.hand_split = s.hand_split();
         if !s.clock.is_playing() {
             self.position_s = s.clock.position();
         }
@@ -127,6 +133,8 @@ impl State {
             position_s,
             soundfont: self.fonts.song.clone(),
             midi_out: self.fonts.song_out.clone(),
+            hand_mode: self.hand_mode,
+            hand_split: self.hand_split(),
         }
     }
 
@@ -255,6 +263,18 @@ impl State {
     pub(crate) fn apply_settings(&mut self, saved: &SongSettings) {
         self.fonts.song = saved.soundfont.clone();
         self.fonts.song_out = saved.midi_out.clone();
+        // Erst trennen (andere Noten je Hand), dann die Auswahl der Stimmen.
+        if saved.hand_split.is_some() {
+            let mut song = (*self.song).clone();
+            if song.set_hand_split(saved.hand_split) {
+                self.song = Arc::new(song);
+            }
+        }
+        self.hand_mode = if self.song.hands.is_some() {
+            saved.hand_mode
+        } else {
+            HandMode::Both
+        };
         self.mix = library::restore_mix(&self.song.voices, &saved.voices);
         self.speed_pct = saved.speed_pct.clamp(25.0, 100.0);
         self.clock.set_speed(f64::from(self.speed_pct) / 100.0);

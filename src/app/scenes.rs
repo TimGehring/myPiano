@@ -20,6 +20,12 @@ pub const SCENES: &[Scene] = &[
         s.seek(2.0)
     }),
     ("playing", |s| s.toggle_play()),
+    // Übemodus „Rechte Hand“ (mit `--song` einer Datei mit Klavier, z. B. „bohemian rhapsody
+    // piano solo.mid“): linke Hand blass, Position 20 s.
+    ("hands", |s| {
+        s.set_hand_mode(hands::HandMode::Right);
+        s.seek(20.0)
+    }),
     // Loop über Takt 3–4 von test.mid (bei 120 BPM 4/4: 4–8 s), Position darin.
     ("loop", |s| {
         s.seek(5.0);

@@ -13,13 +13,16 @@ use rune::{
     canvas, col, el, icon, row, text,
 };
 
+use crate::hands::HandMode;
 use crate::icons;
 use crate::keys::{KeyLayout, is_black};
 use crate::song::mix::Preset;
 use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
 use crate::theory::{note_label, note_name};
-use crate::{DROP_EXTENSIONS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, State};
+use crate::{
+    DROP_EXTENSIONS, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State, voice_looks,
+};
 
 // Bausteine der View nach Bereichen; `view` unten setzt sie zusammen.
 mod keyboard;

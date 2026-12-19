@@ -104,21 +104,32 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         let height = (note.duration * pps).max(4.0);
         let width = keys.key_w(note.midi) - inset * 2.0;
         let top = layer_h - note.start * pps - height;
-        let fill = st::bar_rgb(note.voice, is_black(note.midi));
+        let fill = st::look_bar_rgb(note.look, is_black(note.midi));
         let mut bar = el()
             .size(width, height)
             .absolute(keys.key_x(note.midi) + inset, top)
             .radius(st::RADIUS_BAR.min(width * 0.5).min(height * 0.5))
             .fill(rgb(fill));
-        if st::is_striped(note.voice) {
+        if st::is_striped(note.look.slot) {
             bar = bar.child(stripes(width, height).absolute(0.0, 0.0));
         }
-        if s.show_note_names && st::note_name_fits(width, height) {
-            bar = bar.justify_center().items_end().pb(4.0).child(
-                text(note_name(note.midi))
-                    .font(st::NOTE_NAME)
-                    .color(rgb(st::note_label_rgb(fill))),
+        let (bottom, top_label) = bar_labels(s.show_note_names, note, width, height);
+        let color = rgb(st::note_label_rgb(fill));
+        if let Some(label) = top_label {
+            bar = bar.child(
+                row()
+                    .w(width)
+                    .absolute(0.0, 4.0)
+                    .justify_center()
+                    .child(text(label).font(st::NOTE_NAME).color(color)),
             );
+        }
+        if let Some(label) = bottom {
+            bar = bar
+                .justify_center()
+                .items_end()
+                .pb(4.0)
+                .child(text(label).font(st::NOTE_NAME).color(color));
         }
         layer = layer.child(bar);
     }
@@ -127,6 +138,30 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         roll.child(sync_latency(s, keys.width(), roll_h))
     } else {
         roll
+    }
+}
+
+/// Beschriftung eines Balkens: (unten, oben). Wie gehabt nur ab 22 × 24 pt. Notenname unten,
+/// wenn Notennamen an sind; Hand-Balken tragen „R“/„L“: ohne Notennamen unten, mit Notennamen
+/// oben, aber nur, wenn der Balken für beide hoch genug ist. Blasse Balken (die mitspielende
+/// Hand) bleiben ohne Beschriftung.
+pub fn bar_labels(
+    names: bool,
+    note: &RollNote,
+    width: f32,
+    height: f32,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if note.look.faded || !st::note_name_fits(width, height) {
+        return (None, None);
+    }
+    let name = names.then(|| note_name(note.midi));
+    let hand = note.look.hand.map(|h| h.letter());
+    match (name, hand) {
+        (Some(name), Some(hand)) if st::note_name_fits(width, height / 2.0) => {
+            (Some(name), Some(hand))
+        }
+        (Some(name), _) => (Some(name), None),
+        (None, hand) => (hand, None),
     }
 }
 
@@ -211,6 +246,37 @@ mod tests {
             .sum::<f32>()
             .abs()
             / 2.0
+    }
+
+    /// „R“/„L“ wie Notennamen ab 22 × 24 pt; mit Notennamen oben nur bei doppelter Höhe;
+    /// blasse Balken und Stimmen ohne Hand ohne Buchstaben.
+    #[test]
+    fn hand_letters_follow_the_label_rule() {
+        let note = |hand, faded| RollNote {
+            midi: 60,
+            start: 0.0,
+            duration: 1.0,
+            voice: 0,
+            look: st::VoiceLook {
+                slot: 0,
+                hand,
+                faded,
+            },
+        };
+        let r = note(Some(crate::hands::Hand::Right), false);
+        assert_eq!(bar_labels(false, &r, 22.0, 24.0), (Some("R"), None));
+        assert_eq!(
+            bar_labels(false, &r, 21.0, 100.0),
+            (None, None),
+            "zu schmal"
+        );
+        assert_eq!(bar_labels(true, &r, 22.0, 40.0), (Some("C"), None));
+        assert_eq!(bar_labels(true, &r, 22.0, 48.0), (Some("C"), Some("R")));
+        let l = note(Some(crate::hands::Hand::Left), true);
+        assert_eq!(bar_labels(false, &l, 40.0, 100.0), (None, None), "blass");
+        let plain = note(None, false);
+        assert_eq!(bar_labels(false, &plain, 40.0, 100.0), (None, None));
+        assert_eq!(bar_labels(true, &plain, 40.0, 100.0), (Some("C"), None));
     }
 
     /// Streifen bleiben im Balken und decken etwa Breite/Periode der Fläche.

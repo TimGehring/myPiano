@@ -5,6 +5,7 @@
 
 pub mod bars;
 pub mod engine;
+pub mod hands;
 pub mod input;
 pub mod keys;
 pub mod library;

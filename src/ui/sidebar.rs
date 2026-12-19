@@ -4,17 +4,183 @@ use super::*;
 
 // ─────────── Seitenleiste ───────────
 
-/// Farbpunkt einer Stimme (gestreift ab Stimme 17, blass, wenn ausgeblendet).
-pub(super) fn voice_dot(voice: usize, visible: bool) -> El {
+/// Farbpunkt einer Stimme (gestreift ab Farbplatz 17, Hände abgestuft, blass, wenn
+/// ausgeblendet).
+pub(super) fn voice_dot(look: st::VoiceLook, visible: bool) -> El {
     let alpha = if visible { 1.0 } else { st::HIDDEN_DOT_ALPHA };
     let mut dot = el()
         .size(st::VOICE_DOT, st::VOICE_DOT)
         .radius(3.0)
-        .fill(rgba(st::voice_rgb(voice), alpha));
-    if st::is_striped(voice) {
+        .fill(rgba(st::look_rgb(look), alpha));
+    if st::is_striped(look.slot) {
         dot = dot.child(stripes(st::VOICE_DOT, st::VOICE_DOT).absolute(0.0, 0.0));
     }
     dot
+}
+
+/// Ein Segment: Schlüssel, Beschriftung, gewählt, Aktion (mit dem Index `arg`).
+struct Segment {
+    key: &'static str,
+    label: &'static str,
+    selected: bool,
+    action: fn(&mut State, usize),
+    arg: usize,
+}
+
+/// Segment-Control (Rolle `radiogroup`).
+fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
+    let mut group = row()
+        .key(key)
+        .role("radiogroup")
+        .label(label)
+        .h(st::SEGMENT_H)
+        .padding(2.0)
+        .gap(2.0)
+        .radius(st::RADIUS_CONTROL)
+        .fill(rgb(st::BG))
+        .border(1.0, rgb(st::CONTROL_BORDER));
+    for Segment {
+        key,
+        label,
+        selected,
+        action,
+        arg,
+    } in items
+    {
+        let mut seg = el()
+            .key(key)
+            .role("radio")
+            .label(label)
+            .checked(selected)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .radius(st::RADIUS_SEGMENT)
+            .center()
+            .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+            .on_press(move |s: &mut State| action(s, arg))
+            .child(
+                text(label)
+                    .font(st::BODY_MEDIUM)
+                    .color(rgb(if selected { st::TEXT } else { st::TEXT_2 }))
+                    .truncate(),
+            );
+        if selected {
+            seg = seg.fill(rgb(st::SURFACE_2));
+        }
+        group = group.child(seg);
+    }
+    group
+}
+
+/// Kleiner Text-Button (Trennpunkt −/+, „Auto“).
+fn text_button(key: &str, label: &str, help: &str, caption: &str) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(help)
+        .focusable(true)
+        .min_w(st::HAND_BTN)
+        .h(st::HAND_BTN)
+        .px(6.0)
+        .radius(st::RADIUS_SEGMENT)
+        .center()
+        .fill(rgb(st::SURFACE_2))
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .child(text(caption).font(st::BODY_MEDIUM).color(rgb(st::TEXT_2)))
+}
+
+/// Üben (nur mit Händen): Übemodus als Segment-Control, bei einer geteilten Klavierstimme
+/// darunter der Trennpunkt (−/+, „Auto“).
+pub(super) fn hand_panel(s: &State) -> Option<El> {
+    let hands = s.song.hands?;
+    let modes = HandMode::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &mode)| {
+            let pick: fn(&mut State, usize) = |s, i| s.set_hand_mode(HandMode::ALL[i]);
+            Segment {
+                key: mode.key(),
+                label: mode.label(),
+                selected: mode == s.hand_mode,
+                action: pick,
+                arg: i,
+            }
+        })
+        .collect();
+    let mut panel = col()
+        .key("hands")
+        .mx(16.0)
+        .mt(14.0)
+        .gap(6.0)
+        .child(text("Üben").font(st::SMALL).color(rgb(st::TEXT_3)))
+        .child(segments("hand-modes", "Übemodus", modes));
+    if hands.adjustable() {
+        let split = hands.split();
+        let value = split.map_or_else(|| "Auto".to_string(), note_label);
+        let help = match split {
+            Some(k) => format!("Ab {} spielt die rechte Hand", note_label(k)),
+            None => "Automatisch getrennt".to_string(),
+        };
+        let mut line = row()
+            .key("hand-split")
+            .w_full()
+            .h(st::HAND_BTN)
+            .gap(4.0)
+            .items_center()
+            .child(
+                text("Trennpunkt")
+                    .font(st::SMALL)
+                    .color(rgb(st::TEXT_3))
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                text_button(
+                    "hand-split-down",
+                    "Trennpunkt tiefer",
+                    "Trennpunkt einen Halbton tiefer",
+                    "−",
+                )
+                .on_press(|s: &mut State| s.nudge_hand_split(-1)),
+            )
+            .child(
+                el().key("hand-split-value")
+                    .role("text")
+                    .label(value.as_str())
+                    .help(help.as_str())
+                    .min_w(40.0)
+                    .center()
+                    .child(
+                        text(value.as_str())
+                            .font(st::BODY_MEDIUM)
+                            .color(rgb(st::TEXT)),
+                    ),
+            )
+            .child(
+                text_button(
+                    "hand-split-up",
+                    "Trennpunkt höher",
+                    "Trennpunkt einen Halbton höher",
+                    "+",
+                )
+                .on_press(|s: &mut State| s.nudge_hand_split(1)),
+            );
+        if split.is_some() {
+            line = line.child(
+                text_button(
+                    "hand-split-auto",
+                    "Trennpunkt automatisch",
+                    "Wieder automatisch trennen",
+                    "Auto",
+                )
+                .on_press(|s: &mut State| s.set_hand_split(None)),
+            );
+        }
+        panel = panel.child(line);
+    }
+    Some(panel)
 }
 
 /// Seitenleiste: Kopf mit Zählern, Presets als Segment-Control, scrollende Stimmenliste mit
@@ -35,43 +201,27 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
                 .color(rgb(st::TEXT_3)),
         );
 
-    let mut presets = row()
-        .key("presets")
-        .role("radiogroup")
-        .label("Vorauswahl")
-        .h(st::SEGMENT_H)
-        .mx(16.0)
-        .padding(2.0)
-        .gap(2.0)
-        .radius(st::RADIUS_CONTROL)
-        .fill(rgb(st::BG))
-        .border(1.0, rgb(st::CONTROL_BORDER));
-    for preset in Preset::ALL {
-        let selected = preset.mix(&s.song.voices) == s.mix;
-        let mut seg = el()
-            .key(preset.key())
-            .role("radio")
-            .label(preset.label())
-            .checked(selected)
-            .focusable(true)
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .radius(st::RADIUS_SEGMENT)
-            .center()
-            .hover(rgba(st::WHITE, st::HOVER_ALPHA))
-            .on_press(move |s: &mut State| s.apply_preset(preset))
-            .child(
-                text(preset.label())
-                    .font(st::BODY_MEDIUM)
-                    .color(rgb(if selected { st::TEXT } else { st::TEXT_2 }))
-                    .truncate(),
-            );
-        if selected {
-            seg = seg.fill(rgb(st::SURFACE_2));
-        }
-        presets = presets.child(seg);
-    }
+    let presets = segments(
+        "presets",
+        "Vorauswahl",
+        Preset::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &preset)| {
+                let pick: fn(&mut State, usize) = |s, i| s.apply_preset(Preset::ALL[i]);
+                let selected = preset.mix(&s.song.voices) == s.mix;
+                Segment {
+                    key: preset.key(),
+                    label: preset.label(),
+                    selected,
+                    action: pick,
+                    arg: i,
+                }
+            })
+            .collect(),
+    )
+    .mx(16.0);
+    let looks = voice_looks(&s.song, HandMode::Both);
 
     let mut list = col().key("voice-list").w_full().px(8.0).py(8.0).gap(2.0);
     for (i, voice) in s.song.voices.iter().enumerate() {
@@ -104,7 +254,7 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
             .gap(10.0)
             .items_center()
             .radius(st::RADIUS_CONTROL)
-            .child(voice_dot(i, mix.visible))
+            .child(voice_dot(looks[i], mix.visible))
             .child(names)
             .child(
                 icon_toggle(
@@ -153,6 +303,9 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
     // Ohne Song passte die leere Auswahl auf jedes Preset, alle sähen gewählt aus.
     if !s.start_screen {
         panel = panel.child(presets);
+        if let Some(hands) = hand_panel(s) {
+            panel = panel.child(hands);
+        }
     }
     panel.child(
         col()
@@ -170,6 +323,7 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
 /// (Tooltip mit Name).
 pub(super) fn voice_rail(s: &State, m: &Metrics) -> El {
     let window_w = m.window_w;
+    let looks = voice_looks(&s.song, HandMode::Both);
     let mut dots = col().w_full().items_center().gap(4.0);
     for (i, voice) in s.song.voices.iter().enumerate() {
         if !s.mix[i].visible {
@@ -182,7 +336,7 @@ pub(super) fn voice_rail(s: &State, m: &Metrics) -> El {
                 .help(voice.name.as_str())
                 .size(28.0, 24.0)
                 .center()
-                .child(voice_dot(i, true)),
+                .child(voice_dot(looks[i], true)),
         );
     }
     col()

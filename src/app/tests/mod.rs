@@ -9,6 +9,7 @@ use rune::{Env, Runtime};
 mod basics;
 mod device_out;
 mod fonts;
+mod hands;
 mod keyboard;
 mod persist;
 mod progress_loop;

@@ -181,6 +181,7 @@ mod tests {
                 program,
                 note_count,
                 mean_pitch,
+                hand: None,
             })
             .collect()
     }
@@ -264,6 +265,7 @@ mod tests {
         };
         let song = Song {
             info: SongInfo::default(),
+            hands: None,
             voices: voices(&[(0, None, 70.0, 2), (1, None, 36.0, 1)]),
             notes: vec![note(62, 0), note(79, 0), note(30, 1)],
             controls: Vec::new(),

@@ -25,6 +25,7 @@ use std::fmt;
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
+use crate::hands::{Hand, Hands};
 use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
 
 /// MIDI-Standard, wenn eine Datei kein Tempo setzt: 120 BPM.
@@ -84,6 +85,8 @@ pub struct Song {
     pub duration_s: f64,
     /// Taktart und Tempo am Songanfang, für die Infozeile unter dem Titel.
     pub info: SongInfo,
+    /// Die beiden Hand-Stimmen, falls erkannt bzw. gebildet (siehe [`crate::hands`]).
+    pub hands: Option<Hands>,
 }
 
 /// Taktart und Tempo am Songanfang (Tick 0), nur zur Anzeige. Spätere Wechsel zählen nicht.
@@ -179,6 +182,7 @@ impl Song {
             controls: Vec::new(),
             beats: Vec::new(),
             duration_s: 0.0,
+            hands: None,
         }
     }
 
@@ -207,7 +211,9 @@ impl Song {
                 program: Some(WOODBLOCK),
                 note_count: notes.len(),
                 mean_pitch: 80.0,
+                hand: None,
             }],
+            hands: None,
             beats: Beat::regular(1.0, 4, duration_s),
             duration_s,
             notes,
@@ -229,8 +235,11 @@ impl Song {
         );
         for (i, v) in self.voices.iter().enumerate() {
             let program = v.program.map_or("–".to_string(), |p| p.to_string());
+            let hand = v
+                .hand
+                .map_or(String::new(), |h| format!(", Hand {}", h.letter()));
             out.push_str(&format!(
-                "  [{i}] {}: {} Noten, Spur {}, Kanal {}, Programm {program}, Mittel {:.1}\n",
+                "  [{i}] {}: {} Noten, Spur {}, Kanal {}, Programm {program}, Mittel {:.1}{hand}\n",
                 v.name,
                 v.note_count,
                 v.track,

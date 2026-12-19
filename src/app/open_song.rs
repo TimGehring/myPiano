@@ -61,6 +61,9 @@ impl State {
             }
         };
         eprint!("{}: {}", path.display(), song.voice_summary());
+        if has_flag("--hands") {
+            eprint!("{}", hands::report(&song));
+        }
         // Der alte Song mit seiner Position (auch mitten in der Wiedergabe).
         self.commit(self.clock.position());
         let title = title_of(path);
@@ -89,6 +92,7 @@ impl State {
         self.song_title = title;
         self.song_notice = None;
         self.mix = mix::suggest_mix(&self.song.voices);
+        self.hand_mode = HandMode::Both;
         self.chords = Arc::new(song_chords(&self.song));
         self.bars = Arc::new(Bars::of(&self.song));
         self.loop_range = None;

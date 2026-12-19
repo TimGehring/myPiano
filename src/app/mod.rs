@@ -24,6 +24,7 @@ use crate::adapters::{
 };
 use crate::bars::Bars;
 use crate::display::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown};
+use crate::hands::HandMode;
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
 use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
@@ -31,7 +32,7 @@ use crate::ports::{KeyboardWatcher, LibraryStore};
 use crate::song::mix::{self, Preset, VoiceMix};
 use crate::theory::chords::ChordTimeline;
 use crate::timeline::Timeline;
-use crate::{engine, input, library, menu, practice, song, soundfonts, style};
+use crate::{engine, hands, input, library, menu, practice, song, soundfonts, style};
 
 pub(crate) use hooks::*;
 pub use keyboard::*;
@@ -63,6 +64,31 @@ pub struct RollNote {
     pub start: f32,
     pub duration: f32,
     pub voice: usize,
+    /// Farbe, Hand und blass (aus [`voice_looks`]).
+    pub look: style::VoiceLook,
+}
+
+/// Aussehen pro Stimme: Farbplatz (beide Hände teilen einen), Hand, blass im Übemodus.
+pub fn voice_looks(song: &song::Song, mode: HandMode) -> Vec<style::VoiceLook> {
+    hands::color_slots(&song.voices)
+        .into_iter()
+        .zip(&song.voices)
+        .map(|(slot, v)| style::VoiceLook {
+            slot,
+            hand: v.hand,
+            faded: mode.accompanies(v),
+        })
+        .collect()
+}
+
+/// Live-Ziele für eine Timeline, mit dem Glow in der Farbe jeder Stimme.
+fn live_targets(timeline: &Timeline, looks: &[style::VoiceLook]) -> LiveTargets {
+    LiveTargets::new(timeline).with_voice_colors(
+        looks
+            .iter()
+            .map(|&l| style::rgb(style::look_rgb(l)))
+            .collect(),
+    )
 }
 
 /// Woher die Position kommt.
@@ -83,6 +109,8 @@ pub struct State {
     pub song_title: String,
     /// Pro Stimme: sichtbar und hörbar (Index = `song.voices`).
     pub mix: Vec<VoiceMix>,
+    /// Übemodus: welche Hand geübt wird (nur mit `song.hands`, sonst `Both`).
+    pub hand_mode: HandMode,
     /// Akkord-Zeitleiste des Songs, einmal beim Laden berechnet (unabhängig von `mix`).
     pub chords: Arc<ChordTimeline>,
     /// Noten der sichtbaren Stimmen, wie die Roll sie zeichnet.
@@ -164,9 +192,12 @@ fn build_view_data(
     song: &song::Song,
     mix: &[VoiceMix],
     chords: &Arc<ChordTimeline>,
-) -> (Arc<Timeline>, Arc<Vec<RollNote>>) {
+    mode: HandMode,
+) -> (Arc<Timeline>, Arc<Vec<RollNote>>, Vec<style::VoiceLook>) {
     let range = mix::visible_range(song, mix);
-    let timeline = Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND);
+    let timeline =
+        Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND).practicing(song, mode);
+    let looks = voice_looks(song, mode);
     let visible = |n: &&song::Note| mix.get(n.voice).is_some_and(|m| m.visible);
     // Nur, was jenseits von A0–C8 liegt, hat keine Taste (z. B. 1 von 5925 Noten in
     // Bohemian Rhapsody); alles andere liegt im Bereich, weil er aus den Noten folgt.
@@ -189,9 +220,13 @@ fn build_view_data(
             start: n.start_s as f32,
             duration: n.duration_s as f32,
             voice: n.voice,
+            look: looks
+                .get(n.voice)
+                .copied()
+                .unwrap_or(style::VoiceLook::plain(n.voice)),
         })
         .collect();
-    (Arc::new(timeline), Arc::new(notes))
+    (Arc::new(timeline), Arc::new(notes), looks)
 }
 
 impl State {
@@ -201,7 +236,7 @@ impl State {
         let song = Arc::new(song);
         let mix = mix::suggest_mix(&song.voices);
         let chords = Arc::new(song_chords(&song));
-        let (timeline, notes) = build_view_data(&song, &mix, &chords);
+        let (timeline, notes, looks) = build_view_data(&song, &mix, &chords, HandMode::Both);
         let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
             let clock = Arc::new(VirtualClock::new());
             (clock.clone(), Driver::Virtual(clock), None)
@@ -218,9 +253,10 @@ impl State {
             song,
             song_title: title,
             mix,
+            hand_mode: HandMode::Both,
             chords,
             notes,
-            live: LiveTargets::new(&timeline),
+            live: live_targets(&timeline, &looks),
             timeline,
             clock,
             driver,

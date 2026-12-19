@@ -51,6 +51,7 @@ pub(crate) fn song() -> Song {
     }];
     Song {
         info: SongInfo::default(),
+        hands: None,
         voices: vec![Voice::for_test(0, 0, 1)],
         duration_s: 2.0,
         notes,

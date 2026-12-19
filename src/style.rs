@@ -7,6 +7,8 @@
 
 use rune::{Color, TextStyle};
 
+use crate::hands::Hand;
+
 // ─────────── Farben ───────────
 
 /// Fenster.
@@ -140,6 +142,98 @@ pub fn bar_rgb(voice: usize, black_key: bool) -> u32 {
     }
 }
 
+// ─────────── Hände (Schritt 13) ───────────
+
+/// Wie eine Stimme aussieht: Platz in der Palette (beide Hände teilen einen, siehe
+/// `hands::color_slots`), Hand (Abstufung) und ob sie blass ist (die mitspielende Hand im
+/// Übemodus, nur in der Roll).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceLook {
+    pub slot: usize,
+    pub hand: Option<Hand>,
+    pub faded: bool,
+}
+
+impl VoiceLook {
+    /// Eine Stimme ohne Hand auf Platz `slot`.
+    pub fn plain(slot: usize) -> VoiceLook {
+        VoiceLook {
+            slot,
+            hand: None,
+            faded: false,
+        }
+    }
+}
+
+/// Rechte Hand: so viel Weiß dazu.
+pub const RIGHT_HAND_LIGHTEN: f64 = 0.30;
+/// Linke Hand: Faktor je Kanal.
+pub const LEFT_HAND_DARKEN: f64 = 0.78;
+/// Balken einer Hand auf schwarzen Tasten: zusätzlich (wie [`BLACK_KEY_PALETTE`]).
+pub const HAND_BLACK_KEY_DARKEN: f64 = 0.65;
+/// Blasse Balken: so viel Stimmfarbe über der Roll-Fläche.
+pub const FADED_MIX: f64 = 0.35;
+/// Kleinster Kontrast für Beschriftungen auf Balken (WCAG AA, Text).
+pub const LABEL_MIN_CONTRAST: f64 = 4.5;
+
+fn channels(c: u32) -> [f64; 3] {
+    [16, 8, 0].map(|s| f64::from((c >> s) & 0xff))
+}
+
+fn from_channels(ch: [f64; 3]) -> u32 {
+    ch.iter()
+        .fold(0, |acc, &x| (acc << 8) | x.round().clamp(0.0, 255.0) as u32)
+}
+
+/// `a × (1 − t) + b × t` je Kanal.
+pub fn mix_rgb(a: u32, b: u32, t: f64) -> u32 {
+    let (a, b) = (channels(a), channels(b));
+    from_channels([0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t))
+}
+
+pub fn scale_rgb(c: u32, f: f64) -> u32 {
+    from_channels(channels(c).map(|x| x * f))
+}
+
+/// Dunkelt `c` in kleinen Schritten nach, bis eine Beschriftung ([`note_label_rgb`]) mindestens
+/// [`LABEL_MIN_CONTRAST`] erreicht (Farben in der Mitte schaffen es weder mit Weiß noch mit
+/// Dunkel).
+pub fn readable(mut c: u32) -> u32 {
+    for _ in 0..60 {
+        if contrast(note_label_rgb(c), c) >= LABEL_MIN_CONTRAST {
+            break;
+        }
+        c = scale_rgb(c, 0.97);
+    }
+    c
+}
+
+/// Farbe einer Stimme für Farbpunkt und Glow: Palette, bei Händen abgestuft (rechts heller,
+/// links dunkler). Nie blass.
+pub fn look_rgb(look: VoiceLook) -> u32 {
+    let base = voice_rgb(look.slot);
+    match look.hand {
+        None => base,
+        Some(Hand::Right) => mix_rgb(base, WHITE, RIGHT_HAND_LIGHTEN),
+        Some(Hand::Left) => scale_rgb(base, LEFT_HAND_DARKEN),
+    }
+}
+
+/// Balkenfarbe: wie [`bar_rgb`], bei Händen abgestuft und lesbar ([`readable`]), blass über der
+/// Roll-Fläche (ohne Beschriftung).
+pub fn look_bar_rgb(look: VoiceLook, black_key: bool) -> u32 {
+    let fill = match look.hand {
+        None => bar_rgb(look.slot, black_key),
+        Some(_) if black_key => readable(scale_rgb(look_rgb(look), HAND_BLACK_KEY_DARKEN)),
+        Some(_) => readable(look_rgb(look)),
+    };
+    if look.faded {
+        mix_rgb(SURFACE, fill, FADED_MIX)
+    } else {
+        fill
+    }
+}
+
 /// Schriftfarbe für einen Notennamen auf `fill`: [`NOTE_LABEL`], außer [`NOTE_LABEL_LIGHT`]
 /// hat mehr Kontrast (nur auf den dunkleren Balken schwarzer Tasten).
 pub fn note_label_rgb(fill: u32) -> u32 {
@@ -263,6 +357,8 @@ pub const SIDEBAR_COLLAPSED_W: f32 = 56.0;
 pub const VOICE_ROW_H: f32 = 44.0;
 pub const VOICE_DOT: f32 = 10.0;
 pub const SEGMENT_H: f32 = 28.0;
+/// Buttons am Trennpunkt der Hände (Höhe, Mindestbreite).
+pub const HAND_BTN: f32 = 24.0;
 
 /// Startbildschirm (Liste „Zuletzt geöffnet“ im Roll-Bereich): Breite der Spalte, Zeilenhöhe
 /// wie die Stimmenzeilen plus Luft für zwei Zeilen Text.
@@ -416,5 +512,44 @@ mod tests {
         assert!(!is_narrow(1100.0));
         assert!(!is_narrow(1440.0));
         const { assert!(HIDE_TOTAL_W < HIDE_INFO_W && HIDE_INFO_W < NARROW_W) };
+    }
+
+    /// Hände: rechts heller als links, Beschriftung („R“/„L“, Notenname) auf jeder Abstufung
+    /// ≥ 4,5 : 1, auf weißen und schwarzen Tasten, für alle 16 Farben. Blass: deutlich näher
+    /// an der Roll-Fläche.
+    #[test]
+    fn hand_shades_stay_readable() {
+        for slot in 0..VOICE_PALETTE.len() {
+            let look = |hand, faded| VoiceLook {
+                slot,
+                hand: Some(hand),
+                faded,
+            };
+            for black in [false, true] {
+                let right = look_bar_rgb(look(Hand::Right, false), black);
+                let left = look_bar_rgb(look(Hand::Left, false), black);
+                assert!(
+                    luminance(right) > luminance(left),
+                    "Farbe {slot}, schwarz {black}: {right:06x} nicht heller als {left:06x}"
+                );
+                for fill in [right, left] {
+                    let c = contrast(note_label_rgb(fill), fill);
+                    assert!(c >= 4.5, "Farbe {slot}, schwarz {black}: {fill:06x} {c:.2}");
+                }
+                let faded = look_bar_rgb(look(Hand::Left, true), black);
+                assert!(contrast(faded, SURFACE) < contrast(left, SURFACE));
+            }
+            assert_ne!(
+                look_rgb(look(Hand::Right, false)),
+                look_rgb(look(Hand::Left, false))
+            );
+            assert_eq!(
+                look_rgb(look(Hand::Right, true)),
+                look_rgb(look(Hand::Right, false))
+            );
+        }
+        // Ohne Hand: wie bisher.
+        assert_eq!(look_bar_rgb(VoiceLook::plain(3), true), bar_rgb(3, true));
+        assert_eq!(look_rgb(VoiceLook::plain(20)), voice_rgb(4));
     }
 }

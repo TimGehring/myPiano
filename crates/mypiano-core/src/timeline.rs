@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use crate::hands::HandMode;
 use crate::keys::KeyRange;
 use crate::playback::Clock;
 use crate::practice::WaitPlan;
@@ -104,6 +105,18 @@ impl Timeline {
         }
     }
 
+    /// Übemodus: Feedback und Warte-Plan nur für die Noten, auf die `mode` wartet (die geübte
+    /// Hand; bei beiden Händen alle sichtbaren Stimmen, wie ohne Aufruf).
+    pub fn practicing(mut self, song: &Song, mode: HandMode) -> Timeline {
+        self.onsets = self
+            .notes
+            .iter()
+            .filter(|n| song.voices.get(n.voice).is_none_or(|v| mode.waits_for(v)))
+            .map(|n| (n.start, n.midi))
+            .collect();
+        self
+    }
+
     /// Haltepunkte des Warte-Modus für die sichtbaren Stimmen.
     pub fn wait_plan(&self) -> WaitPlan {
         WaitPlan::build(self.onsets.iter().copied())
@@ -191,6 +204,7 @@ pub mod tests {
             .collect();
         Song {
             info: SongInfo::default(),
+            hands: None,
             voices: vec![Voice::for_test(0, 0, notes.len())],
             duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
             notes,
@@ -266,6 +280,28 @@ pub mod tests {
         let c4 = t.range.index(60).unwrap();
         assert_eq!(t.frame(0.2).key_voice[c4], Some(0));
         assert_eq!(t.frame(1.0).key_voice[c4], Some(1), "spätere Note gewinnt");
+    }
+
+    /// Übemodus: Feedback und Warte-Plan nur für die geübte Hand, gezeigt wird weiter alles.
+    #[test]
+    fn practicing_one_hand_keeps_only_its_onsets() {
+        use crate::hands::{Hand, HandMode};
+        let mut s = song(&[(48, 0.0, 1.0), (72, 0.0, 1.0), (76, 1.0, 1.0)]);
+        s.voices = (0..2).map(|i| Voice::for_test(i, 0, 1)).collect();
+        s.voices[0].hand = Some(Hand::Right);
+        s.voices[1].hand = Some(Hand::Left);
+        s.notes[0].voice = 1;
+        let range = KeyRange::for_notes([48, 76]);
+        let all = Timeline::new(&s, &[], Arc::default(), range, 100.0);
+        let right = all.clone().practicing(&s, HandMode::Right);
+        assert_eq!(right.onsets, [(0.0, 72), (1.0, 76)]);
+        assert_eq!(lit(&right, 0.5), [48, 72], "die linke Hand leuchtet weiter");
+        let left = all.clone().practicing(&s, HandMode::Left);
+        assert_eq!(left.onsets, [(0.0, 48)]);
+        assert_eq!(
+            all.clone().practicing(&s, HandMode::Both).onsets,
+            all.onsets
+        );
     }
 
     #[test]

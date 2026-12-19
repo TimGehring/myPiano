@@ -93,6 +93,7 @@ impl Song {
                     program: programs.get(&channel).copied(),
                     note_count: paired.len(),
                     mean_pitch: mean_pitch as f32,
+                    hand: None,
                 });
                 voice_tracks.push((name.clone(), in_track));
                 notes.extend(paired.into_iter().map(|n| {
@@ -159,14 +160,22 @@ impl Song {
             Timing::Metrical(_) => Some(60_000_000.0 / f64::from(tempo.us_per_beat_at_start())),
             Timing::Timecode(..) => None,
         };
-        Song {
+        // Spurnamen nur für Spuren mit genau einer Stimme (wie beim Namen der Stimme).
+        let track_names: Vec<Option<&str>> = voice_tracks
+            .iter()
+            .map(|(name, in_track)| name.as_deref().filter(|_| *in_track == 1))
+            .collect();
+        let mut song = Song {
             voices,
             notes,
             controls,
             beats,
             duration_s,
             info: SongInfo { meter, bpm },
-        }
+            hands: None,
+        };
+        crate::hands::separate(&mut song, &track_names);
+        song
     }
 }
 

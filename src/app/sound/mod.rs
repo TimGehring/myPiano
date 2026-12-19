@@ -298,6 +298,21 @@ impl State {
         self.reload_font_if_needed();
     }
 
+    /// Den Ton mit dem aktuellen Song neu starten (andere Noten, z. B. neuer Trennpunkt der
+    /// Hände), gleiche Klangquelle. Wie ein SoundFont-Wechsel: Der alte Stream spielt, bis der
+    /// neue läuft, dann übernimmt er an derselben Stelle. Nur im Fenster.
+    pub(crate) fn restart_sound(&mut self) {
+        if !matches!(self.driver, Driver::Threaded { .. }) || self.wake.is_none() {
+            return;
+        }
+        self.fonts.load_kind = if self.audio_live {
+            LoadKind::Switch
+        } else {
+            LoadKind::Start
+        };
+        self.start_audio_loading(self.wake.clone());
+    }
+
     /// Lädt neu, wenn die gewünschte Klangquelle (SoundFont oder MIDI-Ausgang) nicht die
     /// spielende ist.
     pub(crate) fn reload_font_if_needed(&mut self) {

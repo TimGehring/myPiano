@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::hands::{Hand, HandMode};
 use crate::playback::LoopSpan;
 use crate::song::Voice;
 use crate::song::mix::{VoiceMix, suggest_mix};
@@ -40,11 +41,13 @@ impl SongKey {
 }
 
 /// Stimme über Songs hinweg: Spur und Kanal, so wie der Import Stimmen bildet (nicht der Index
-/// und nicht der Name, beide verschieben sich leichter).
+/// und nicht der Name, beide verschieben sich leichter), dazu die Hand einer geteilten
+/// Klavierstimme. Einträge von vor Schritt 13 haben keine Hand (siehe [`restore_mix`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VoiceId {
     pub track: usize,
     pub channel: u8,
+    pub hand: Option<Hand>,
 }
 
 impl VoiceId {
@@ -52,7 +55,13 @@ impl VoiceId {
         VoiceId {
             track: voice.track,
             channel: voice.channel,
+            hand: voice.hand,
         }
+    }
+
+    /// Dieselbe Spur und derselbe Kanal, ohne Hand (so hieß die Stimme vor der Trennung).
+    pub fn whole(self) -> VoiceId {
+        VoiceId { hand: None, ..self }
     }
 }
 
@@ -69,6 +78,11 @@ pub struct SongSettings {
     /// Eigene Klangquelle MIDI-Ausgang (Portname) für diesen Song. Gilt vor `soundfont`, die
     /// dann der Rückfall ist, wenn das Gerät fehlt.
     pub midi_out: Option<String>,
+    /// Übemodus (welche Hand geübt wird).
+    pub hand_mode: HandMode,
+    /// Manueller Trennpunkt der Hände (MIDI-Nummer, ab der die rechte Hand spielt), sonst
+    /// automatisch.
+    pub hand_split: Option<u8>,
 }
 
 impl Default for SongSettings {
@@ -81,6 +95,8 @@ impl Default for SongSettings {
             position_s: 0.0,
             soundfont: None,
             midi_out: None,
+            hand_mode: HandMode::Both,
+            hand_split: None,
         }
     }
 }
@@ -244,12 +260,17 @@ impl Library {
 
 /// Auswahl für die Stimmen eines Songs: zuerst der Vorschlag, darüber die gespeicherten
 /// Stimmen per ID. Unbekannte Stimmen behalten den Vorschlag, gespeicherte ohne passende Stimme
-/// fallen weg.
+/// fallen weg. **Migration:** Eine Hand ohne eigenen Eintrag bekommt den Eintrag ihrer
+/// Klavierstimme von vor der Trennung (gleiche Spur und gleicher Kanal, ohne Hand).
 pub fn restore_mix(voices: &[Voice], saved: &[(VoiceId, VoiceMix)]) -> Vec<VoiceMix> {
     let mut mix = suggest_mix(voices);
     for (m, voice) in mix.iter_mut().zip(voices) {
         let id = VoiceId::of(voice);
-        if let Some((_, s)) = saved.iter().find(|(i, _)| *i == id) {
+        let found = saved.iter().find(|(i, _)| *i == id).or_else(|| {
+            id.hand
+                .and_then(|_| saved.iter().find(|(i, _)| *i == id.whole()))
+        });
+        if let Some((_, s)) = found {
             *m = *s;
         }
     }
@@ -377,6 +398,7 @@ pub mod tests {
                     VoiceId {
                         track: 1,
                         channel: 0,
+                        hand: None,
                     },
                     VoiceMix::OFF,
                 ),
@@ -384,6 +406,7 @@ pub mod tests {
                     VoiceId {
                         track: 2,
                         channel: 9,
+                        hand: None,
                     },
                     VoiceMix::SHOWN,
                 ),
@@ -394,6 +417,8 @@ pub mod tests {
             position_s: 5.25,
             soundfont: Some("Klavier.sf2".into()),
             midi_out: Some("MB PRO.DX".into()),
+            hand_mode: HandMode::Right,
+            hand_split: Some(62),
         }
     }
 
@@ -502,6 +527,7 @@ pub mod tests {
                 VoiceId {
                     track: 99,
                     channel: 3,
+                    hand: None,
                 },
                 VoiceMix::SHOWN,
             ),

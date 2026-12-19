@@ -58,6 +58,9 @@ pub struct LiveTargets {
     pub key_feedback_label: Vec<Live<Color>>,
     /// Glow-Farbe pro Stimme (`style::voice_rgb` wiederholt seine Palette), einmal berechnet.
     glow_palette: Arc<[Color]>,
+    /// Glow-Farbe pro Stimme (Index = `Song::voices`), wenn gesetzt (Hände abgestuft, siehe
+    /// [`Self::with_voice_colors`]); sonst die Palette nach Index.
+    voice_colors: Arc<[Color]>,
 }
 
 /// Was [`LiveTargets::show`] zuletzt gesetzt hat, damit Texte nur bei Änderungen neu gesetzt
@@ -111,14 +114,24 @@ impl LiveTargets {
                 .iter()
                 .map(|&c| style::rgb(c))
                 .collect(),
+            voice_colors: Arc::from([]),
         }
+    }
+
+    /// Glow pro Stimme in diesen Farben (Index = `Song::voices`).
+    pub fn with_voice_colors(mut self, colors: Arc<[Color]>) -> LiveTargets {
+        self.voice_colors = colors;
+        self
     }
 
     /// Glow-Farbe einer Taste: Farbe ihrer Stimme (wie `style::voice_rgb`), [`DEFAULT_GLOW`],
     /// solange sie nie geleuchtet hat.
     fn glow_color(&self, voice: Option<usize>) -> Color {
         voice.map_or(DEFAULT_GLOW, |v| {
-            self.glow_palette[v % self.glow_palette.len()]
+            self.voice_colors
+                .get(v)
+                .copied()
+                .unwrap_or(self.glow_palette[v % self.glow_palette.len()])
         })
     }
 
