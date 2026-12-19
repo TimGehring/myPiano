@@ -12,7 +12,7 @@ Die Logik war schon weitgehend frei von Rune, cpal und midir (Leitidee 3 in [[ar
 - **`State` bleibt in der App** und hält `Option<Box<dyn LibraryStore>>` und `Box<dyn KeyboardWatcher>`. Den echten Speicherort der Bibliothek bestimmt nur `main()` (Test `library_location_is_only_decided_in_main`).
 - **Pfade bleiben:** `src/main.rs` re-exportiert die Kern-Module (`pub use mypiano_core::{song, playback, …}`), `crate::song::Song` gilt in der App weiter.
 - **Test-Helfer** des Kerns (`Song::load`, `Voice::for_test`, `FakeKeyboard::up`, Helfer-Module von `library` und `timeline`) stehen hinter dem Feature `test-support`. Die App schaltet es nur in `[dev-dependencies]` ein. `cfg(test)` gilt ja nur im jeweils getesteten Crate.
-- Die Clippy-Lints `new_without_default` und `len_without_is_empty` sind im Kern abgeschaltet. Sie prüfen nur öffentliche Bibliotheks-API, galten in der Binary nicht, und der Umzug sollte keinen Code ändern.
+- Clippy prüft im Kern auch die Lints für öffentliche Bibliotheks-API, die in der Binary nicht griffen. Dafür bekamen `WallClock` und `VirtualClock` ein `Default` (wie `new()`) und `KeyRange` ein `is_empty()` (immer `false`). Lints werden nicht abgeschaltet.
 
 ## Alternativen
 - **App nach `crates/mypiano-app`:** symmetrischer, aber mehr Risiko für `rune bundle` und Pfade, ohne Nutzen. Später ein eigener kleiner Schritt.

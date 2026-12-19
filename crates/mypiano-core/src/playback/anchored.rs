@@ -163,10 +163,22 @@ impl WallClock {
     }
 }
 
+impl Default for WallClock {
+    fn default() -> WallClock {
+        WallClock::new()
+    }
+}
+
 /// Uhr mit von außen gesetzter Zeit (`set_time`), für Runes virtuelle Zeit und Tests.
 pub struct VirtualClock {
     inner: AnchoredClock<Box<dyn Fn() -> f64 + Send + Sync>>,
     time: std::sync::Arc<Mutex<f64>>,
+}
+
+impl Default for VirtualClock {
+    fn default() -> VirtualClock {
+        VirtualClock::new()
+    }
 }
 
 impl VirtualClock {

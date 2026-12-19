@@ -52,6 +52,11 @@ impl KeyRange {
         usize::from(self.last - self.first) + 1
     }
 
+    /// Immer `false`: `first..=last` enthält mindestens eine Taste.
+    pub fn is_empty(&self) -> bool {
+        self.last < self.first
+    }
+
     /// Index of `midi` inside this range (for per-key arrays).
     pub fn index(&self, midi: u8) -> Option<usize> {
         self.contains(midi).then(|| usize::from(midi - self.first))

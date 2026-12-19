@@ -20,6 +20,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - Notennamen in der UI deutsch (H statt B).
 - Kein `unsafe` (`#![forbid(unsafe_code)]`).
 - `cargo fmt` und `cargo clippy` vor jedem Commit.
+- Lints/Checks nie abschalten ohne Rückfrage; kleine Fixes ok.
 - **Kern-Regel:** `crates/mypiano-core` hängt nur an `std`, `midly`, `rtrb`, `triple_buffer`; nie Rune, cpal, midir, rustysynth oder Dateizugriff. Neue Domänenlogik gehört dorthin, Geräte, Dateien und UI in die App (`src/adapters/`, `src/app/`, `src/ui/`), angebunden über `mypiano_core::ports` ([[0015-ports-und-adapters]]).
 
 ## Arbeit prüfen
