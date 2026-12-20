@@ -87,6 +87,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rune-${{ env.RUNE_REV }}
+          # Auch nach einem Fehlschlag speichern: sonst baut der nächste Lauf wieder alles (~11 min).
+          cache-on-failure: true
 
       - name: Formatierung
         run: cargo fmt --all --check
@@ -98,7 +100,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Tests (headless)
-        run: cargo test --workspace --locked
+        # --no-fail-fast: alle Fehler beider Crates in einem Lauf.
+        run: cargo test --workspace --locked --no-fail-fast
 
   # Windows-Paket wie auf dem PC: rune-cli in der gepinnten rev, `scripts/install.ps1` baut den
   # portablen Ordner (`rune bundle --format win-dir`), installiert ihn ins Profil des Runners,
@@ -124,6 +127,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package-rune-${{ env.RUNE_REV }}
+          cache-on-failure: true
 
       - name: install.ps1 parsen (PowerShell 5.1 und 7)
         shell: pwsh

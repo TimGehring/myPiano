@@ -414,9 +414,22 @@ fn an_external_device_gets_timestamped_events_and_the_display_waits_for_it() {
         set_now(&nanos, t);
         engine.process(&mut data, t + latency, latency);
         assert!(data.iter().all(|&x| x == 0.0), "still");
-        // Der Sende-Thread holt ab, was fällig ist (er schaut mindestens jede ms).
-        std::thread::sleep(std::time::Duration::from_millis(4));
-        let sent = log.lock().unwrap().clone();
+        // Der Sende-Thread holt ab, was fällig ist (er schaut mindestens jede ms). Ist die Note
+        // fällig, warten, bis sie abgeholt ist: Unter Windows weckt `park_timeout` nur im
+        // Raster des System-Timers (~15,6 ms), 4 ms reichten dort nicht (CI, Schritt 19).
+        let due = t + 1e-9 >= 1.12;
+        let start = std::time::Instant::now();
+        let sent = loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let sent = log.lock().unwrap().clone();
+            let noted = sent.iter().any(|(_, b)| b[0] == 0x90);
+            let waited = start.elapsed();
+            if (noted || !due) && waited >= std::time::Duration::from_millis(4)
+                || waited >= std::time::Duration::from_millis(200)
+            {
+                break sent;
+            }
+        };
         if let Some((at, _)) = sent.iter().find(|(_, b)| b[0] == 0x90) {
             note_at.get_or_insert(*at);
         }
