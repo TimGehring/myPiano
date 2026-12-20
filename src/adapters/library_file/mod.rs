@@ -212,7 +212,9 @@ pub fn stamp(unix: u64) -> String {
 
 /// Ordner von myPiano im Datenordner des Systems (Schritt 19, [[windows-port]]): macOS aus
 /// `HOME`, Windows aus `APPDATA` (Roaming), sonst `XDG_DATA_HOME` bzw. `~/.local/share`.
-#[cfg(target_os = "macos")]
+/// iOS/iPadOS (Schritt 20, [[ipad-port]]): wie macOS, `HOME` ist dort der Container der App
+/// (Sandbox), `Library/Application Support` darin ist privat und wird gesichert.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn app_data_dir() -> Option<PathBuf> {
     mac_data_dir(std::env::var_os("HOME"))
 }
@@ -222,7 +224,7 @@ fn app_data_dir() -> Option<PathBuf> {
     windows_data_dir(std::env::var_os("APPDATA"))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
 fn app_data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
@@ -236,14 +238,20 @@ fn app_data_dir() -> Option<PathBuf> {
 /// Name des Ordners im Datenordner.
 const APP_DIR: &str = "myPiano";
 
-#[cfg_attr(not(any(test, not(target_os = "macos"))), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, not(any(target_os = "macos", target_os = "ios")))),
+    allow(dead_code)
+)]
 fn non_empty(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
     v.filter(|v| !v.is_empty())
 }
 
 /// macOS: `$HOME/Library/Application Support/myPiano` (wie vor Schritt 19, ohne Filter für
 /// ein leeres `HOME`).
-#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(test, target_os = "macos", target_os = "ios")),
+    allow(dead_code)
+)]
 fn mac_data_dir(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
     let home = home?;
     Some(
