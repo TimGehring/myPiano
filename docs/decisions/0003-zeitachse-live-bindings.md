@@ -39,3 +39,5 @@ Daher gilt jetzt:
 - **Bildrate:** Die abspielende Roll läuft mit 60 Hz (`App::ambient_fps(60.0)`) statt mit der vollen Rate des Displays; Eingaben (Ziehen) heben die Grenze auf. Der Display-Clock-Thread rechnet weiter mit ~120 Hz (kostet ~0,1 %).
 
 *Alternative verworfen:* Abschnitte als eigene Knoten gruppieren und alle mounten (kein Effekt, siehe oben); `memo` pro Abschnitt (spart View-Arbeit, die ohnehin nicht läuft, nicht die Paint-Arbeit).
+
+*Später möglich:* Rune hat für genau diesen Fall `El::virtual_items` ([#997](https://github.com/anomalyco/rune/issues/997)): Der Ausschnitt wechselt dann ohne `view`-Lauf, nur eintretende Noten werden gebaut (Backlog in [[roadmap]]).

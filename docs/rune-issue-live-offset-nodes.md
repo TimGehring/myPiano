@@ -1,6 +1,8 @@
-# Rune-Issue (vorbereitet, NICHT abgeschickt)
+# Rune-Issue (Entwurf, nicht eingereicht)
 
-Entwurf für einen Issue bei [anomalyco/rune](https://github.com/anomalyco/rune). Abschicken nur nach Rückfrage. Hintergrund: Schritt 17 Teil 2, [[performance]], [[rune-notes]] („Paint läuft über alle Knoten“). Minimalbeispiel: `tools/rune-issue/live_offset_nodes.rs` (`cargo run --release --example live-offset-nodes`). Der Text unten ist auf Englisch, wie die Issues bei Rune.
+**Status (2026-12-20): nicht eingereicht.** Vor dem Einreichen gesucht: [#997](https://github.com/anomalyco/rune/issues/997) („2D virtual windows: canvases and wide tables mount only what's in view, without re-running `view`“, geschlossen 2026-11-25) beschreibt denselben Fall (viele positionierte Elemente unter `live_offset`, die App fenstert) und hat dafür `El::virtual_items` gebracht, das in unserer rev `98390fe` schon steckt ([[rune-notes]]). Die Frage am Ende des Entwurfs ist damit beantwortet. Der Entwurf bleibt als Messprotokoll.
+
+Entwurf für einen Issue bei [anomalyco/rune](https://github.com/anomalyco/rune). Hintergrund: Schritt 17 Teil 2, [[performance]], [[rune-notes]] („Paint läuft über alle Knoten“). Minimalbeispiel: `tools/rune-issue/live_offset_nodes.rs` (`cargo run --release --example live-offset-nodes`). Der Text unten ist auf Englisch, wie die Issues bei Rune.
 
 ---
 
