@@ -103,15 +103,26 @@ fn same_content(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Ordner im Finder zeigen (legt ihn vorher an). Startet `open`, wartet nicht.
+/// Ordner im Dateimanager zeigen (legt ihn vorher an): macOS `open` (Finder), Windows
+/// `explorer`, sonst `xdg-open`. Startet das Programm, wartet nicht.
 pub fn reveal(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    std::process::Command::new("open")
+    std::process::Command::new(REVEAL_PROGRAM)
         .arg(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Finder: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::platform::FILE_MANAGER))
 }
+
+/// Programm für [`reveal`]. `explorer.exe` meldet auch bei Erfolg Exit-Code 1; darauf wartet
+/// `reveal` ohnehin nicht.
+const REVEAL_PROGRAM: &str = if cfg!(target_os = "macos") {
+    "open"
+} else if cfg!(target_os = "windows") {
+    "explorer"
+} else {
+    "xdg-open"
+};
 
 #[cfg(test)]
 mod tests {

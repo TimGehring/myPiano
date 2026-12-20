@@ -530,6 +530,9 @@ mod key_tests {
     /// Ohne Angabe geschätzt (Ergebnis im Bericht zu Schritt 16 Teil 2).
     #[test]
     fn keys_are_estimated_without_a_signature() {
+        if crate::skip_private_midi(BOHEMIAN) || crate::skip_private_midi(BOHEMIAN_SOLO) {
+            return;
+        }
         for (path, expected) in [
             (TEST_MID, "C-Dur"),
             (BOHEMIAN, "B-Dur"),
@@ -553,6 +556,9 @@ mod key_tests {
     /// B-Dur geschätzt: b-Schreibweise auf den Balken und in den Akkorden der Queen-Datei.
     #[test]
     fn bohemian_is_spelled_with_flats() {
+        if crate::skip_private_midi(BOHEMIAN) {
+            return;
+        }
         let song = Song::load(BOHEMIAN).expect("lesbar");
         let names: std::collections::BTreeSet<&str> =
             song.notes.iter().map(|n| song.note_name(n)).collect();

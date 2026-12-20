@@ -5,6 +5,7 @@
 - [[architecture-refactoring|Architektur-Refactoring (Schritt 12, Plan)]]
 - [[rune-notes|Rune-Notizen]]
 - [[performance|Performance (Schritt 17)]]
+- [[windows-port|Windows-Port (Schritt 19)]]
 - [[rune-issue-live-offset-nodes|Rune-Issue-Entwurf: Paint über alle Knoten (nicht eingereicht, siehe #997)]]
 - Entscheidungen:
   - [[0001-midi-statt-audio]]
@@ -23,4 +24,5 @@
   - [[0014-soundfont-auswahl]]
   - [[0015-ports-und-adapters]]
   - [[0021-messpunkte-und-budgets]]
+  - [[0023-windows-port]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

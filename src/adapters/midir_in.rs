@@ -32,9 +32,10 @@ pub fn spawn_watcher(
     slot: Arc<StatusSlot>,
     changed: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), String> {
-    let scanner = midir::MidiInput::new("myPiano").map_err(|e| format!("CoreMIDI: {e}"))?;
-    let out_scanner =
-        midir::MidiOutput::new("myPiano Ausgänge").map_err(|e| format!("CoreMIDI: {e}"))?;
+    let scanner = midir::MidiInput::new("myPiano")
+        .map_err(|e| format!("{}: {e}", crate::platform::MIDI_API))?;
+    let out_scanner = midir::MidiOutput::new("myPiano Ausgänge")
+        .map_err(|e| format!("{}: {e}", crate::platform::MIDI_API))?;
     let watch = slot.clone();
     let handle = thread::Builder::new()
         .name("midi-watcher".into())

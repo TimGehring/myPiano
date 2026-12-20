@@ -24,6 +24,31 @@ pub(crate) fn on_open_files(s: &mut State, files: &[PathBuf], _: &mut Tx) {
     }
 }
 
+/// `App::on_open_args` (Windows, Linux): Ein zweiter Start (Doppelklick im Explorer, während
+/// myPiano läuft) reicht seine Argumente über `rune::single_instance` hierher. Relative Pfade
+/// gelten zum Arbeitsordner des zweiten Prozesses. Weiter wie [`on_open_files`]; ohne Datei
+/// (zweiter Start ohne Argument) nichts, Rune holt das Fenster dann selbst nach vorn.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn on_open_args(s: &mut State, launch: rune::LaunchArgs, tx: &mut Tx) {
+    let files = launch_files(&launch);
+    if !files.is_empty() {
+        on_open_files(s, &files, tx);
+    }
+}
+
+/// Die Argumente eines zweiten Starts als Pfade, relative zum Arbeitsordner aufgelöst.
+fn launch_files(launch: &rune::LaunchArgs) -> Vec<PathBuf> {
+    launch
+        .args
+        .iter()
+        .filter(|a| !a.to_string_lossy().starts_with('-'))
+        .map(|a| match &launch.cwd {
+            Some(cwd) => cwd.join(a),
+            None => PathBuf::from(a),
+        })
+        .collect()
+}
+
 /// Erste Datei mit Endung `.mid`/`.midi` (ohne Groß-/Kleinschreibung).
 pub(crate) fn first_midi(files: &[PathBuf]) -> Option<&Path> {
     files.iter().map(PathBuf::as_path).find(|p| {
@@ -83,7 +108,15 @@ pub(crate) fn initial_state(
     if sync_test {
         return s;
     }
-    let song = arg_value("--song").or_else(|| headless.then(|| DEFAULT_SONG.to_string()));
+    // Windows: Doppelklick im Explorer startet `mypiano.exe PFAD` (`platform::FILE_ARGS`).
+    let file = || {
+        crate::platform::FILE_ARGS
+            .then(|| crate::cli::file_arg(rune::extra_args()).map(str::to_string))
+            .flatten()
+    };
+    let song = arg_value("--song")
+        .or_else(file)
+        .or_else(|| headless.then(|| DEFAULT_SONG.to_string()));
     if let Some(path) = song {
         s.open_song(Path::new(&path));
     }
@@ -184,7 +217,7 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if ev.key == Key::Escape && plain && s.escape() {
         return true;
     }
-    let shortcut = shortcut_for(ev, true);
+    let shortcut = shortcut_for(ev, true, s.native_menu);
     // Über der Übersicht wirkt nur ? (schließen); alles andere bleibt dahinter liegen.
     if s.shortcuts_open {
         if shortcut.is_some_and(|sc| sc.action == Action::Shortcuts) && !tx.key_repeat() {
@@ -208,7 +241,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() {
         return false;
     }
-    let Some(shortcut) = shortcut_for(ev, false) else {
+    let Some(shortcut) = shortcut_for(ev, false, s.native_menu) else {
         return false;
     };
     if shortcut.repeat || !tx.key_repeat() {

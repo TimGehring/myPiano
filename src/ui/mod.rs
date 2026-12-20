@@ -16,6 +16,7 @@ use rune::{
 use crate::hands::HandMode;
 use crate::icons;
 use crate::keys::{KeyLayout, is_black};
+use crate::platform;
 use crate::song::mix::Preset;
 use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
@@ -60,6 +61,15 @@ struct Metrics {
     window_w: f32,
     /// Freiraum links in der Bedienleiste für die Ampel (0 im Vollbild und ohne Ampel).
     traffic_lights: f32,
+    /// Freiraum rechts für die Fensterknöpfe, die Rune auf Windows über die Leiste zeichnet
+    /// (`chrome_insets().trailing`, abzüglich des Innenabstands der Leiste; auf macOS 0).
+    caption_buttons: f32,
+    /// Breite, nach der die Bedienleiste entscheidet, was wegfällt (`style::HIDE_*`, schmal):
+    /// das Fenster abzüglich der Fensterknöpfe, doppelt, weil die Wiedergabe-Gruppe in der
+    /// Mitte bleibt und die rechte Hälfte allein sie trägt. Auf macOS = `window_w`.
+    toolbar_w: f32,
+    /// Schmale Bedienleiste (`style::is_narrow(toolbar_w)`), auf macOS = `narrow`.
+    toolbar_narrow: bool,
     narrow: bool,
     sidebar_open: bool,
     /// Höhe unter Bedien- und Fortschrittsleiste.
@@ -72,8 +82,13 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn of(s: &State, (w, h): (f32, f32), traffic_lights: f32) -> Metrics {
+    fn of(s: &State, (w, h): (f32, f32), traffic_lights: f32, caption_buttons: f32) -> Metrics {
         let narrow = st::is_narrow(w);
+        let toolbar_w = if caption_buttons > 0.0 {
+            w - 2.0 * (caption_buttons + st::CAPTION_BUTTONS_GAP)
+        } else {
+            w
+        };
         let open = s.sidebar_open_at(w);
         let sidebar_w = if open {
             st::SIDEBAR_W
@@ -99,6 +114,9 @@ impl Metrics {
         Metrics {
             window_w: w,
             traffic_lights,
+            caption_buttons,
+            toolbar_w,
+            toolbar_narrow: st::is_narrow(toolbar_w),
             narrow,
             sidebar_open: open,
             body_h,
@@ -127,8 +145,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // ein (`top` > 0, die View läuft dann von selbst neu). Den Inhalt darunter schieben, statt
     // die Bedienleiste zu verdecken.
     let top = insets.top;
+    // Windows: Rune zeichnet Minimieren/Maximieren/Schließen rechts über die Leiste und meldet
+    // ihre Breite in `trailing` (macOS: 0).
+    let caption_buttons = (insets.trailing - st::TOOLBAR_PX).max(0.0);
     let (w, h) = cx.window_size();
-    let m = Metrics::of(s, (w, h - top), traffic_lights);
+    let m = Metrics::of(s, (w, h - top), traffic_lights, caption_buttons);
     // Erster Start: Willkommen statt Seitenleiste und Startbildschirm (Fortschrittsleiste und
     // Klaviatur hätten ohne Song nichts zu zeigen).
     let body = if s.welcome_shown() {

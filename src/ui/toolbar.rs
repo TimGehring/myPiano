@@ -49,14 +49,22 @@ pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
             .px(10.0)
             .child(text(label).font(st::BODY_MEDIUM).color(rgb(st::TEXT))),
     };
-    hinted(open, s, key, Hint::short("Song öffnen (⌘O)"))
+    hinted(
+        open,
+        s,
+        key,
+        Hint::short(format!("Song öffnen ({})", platform::OPEN_KEYS)),
+    )
 }
 
 /// Tooltip ausgegrauter Wiedergabe-Knöpfe, solange kein Song offen ist.
 fn no_song_hint() -> Hint {
     Hint::new(
         "Kein Song geöffnet",
-        "Öffne zuerst einen Song (⌘O) oder zieh eine MIDI-Datei ins Fenster.",
+        format!(
+            "Öffne zuerst einen Song ({}) oder zieh eine MIDI-Datei ins Fenster.",
+            platform::OPEN_KEYS
+        ),
     )
 }
 
@@ -65,19 +73,54 @@ fn grayed(el: El) -> El {
     el.disabled(true).opacity(0.6)
 }
 
+/// Menü-Knopf ganz links, nur ohne natives Menü ([`State::native_menu`], Windows): Öffnen,
+/// Zuletzt geöffnet, Erste Schritte, Tastenkürzel ([`super::menus::app_menu`]).
+fn app_menu_button(s: &State) -> El {
+    let button = el()
+        .key("app-menu")
+        .role("button")
+        .label("Menü")
+        .focusable(true)
+        .size(st::SMALL_BTN, st::SMALL_BTN)
+        .radius(st::RADIUS_CONTROL)
+        .center()
+        .hover(rgba(st::WHITE, st::HOVER_ALPHA))
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.popup_menu(
+                super::menus::app_menu(s),
+                "app-menu",
+                |s: &mut State, picked, tx| {
+                    if let Some(id) = picked {
+                        super::menus::pick_app_menu(s, id, tx);
+                    }
+                },
+            );
+        })
+        .child(icon(&icons::MENU, st::ICON).color(rgb(st::TEXT_2)));
+    hinted(
+        button,
+        s,
+        "app-menu",
+        Hint::new(
+            "Menü",
+            "Zuletzt geöffnete Songs, Erste Schritte und Tastenkürzel.",
+        ),
+    )
+}
+
 pub(super) fn file_group(s: &State, m: &Metrics) -> El {
-    let open = open_button(s, "open", (!m.narrow).then_some("Öffnen"));
+    let open = open_button(s, "open", (!m.toolbar_narrow).then_some("Öffnen"));
     let mut title = text(s.song_title.as_str())
         .key("song-title")
         .font(st::BODY_BOLD)
         .color(rgb(st::TEXT))
         .truncate()
         .help_when_truncated(s.song_title.as_str());
-    if m.narrow {
+    if m.toolbar_narrow {
         title = title.max_w(st::TITLE_MAX_W_NARROW);
     }
     let mut names = col().shrink().min_w(0.0).gap(1.0).child(title);
-    if m.window_w >= st::HIDE_INFO_W && !s.start_screen {
+    if m.toolbar_w >= st::HIDE_INFO_W && !s.start_screen {
         let mut info = row().min_w(0.0).child(
             text(song_info(s))
                 .key("song-info")
@@ -100,16 +143,20 @@ pub(super) fn file_group(s: &State, m: &Metrics) -> El {
     // Der Ampel-Freiraum sitzt in einer inneren Zeile: Als Padding der wachsenden Gruppe
     // zählte er zu ihrer Grundgröße (flex-basis 0 + Padding), und die Mitte rückte um die Hälfte
     // nach rechts.
-    row().key("file-group").grow(1.0).min_w(0.0).child(
-        row()
-            .shrink()
-            .min_w(0.0)
-            .pl(m.traffic_lights)
-            .gap(10.0)
-            .items_center()
-            .child(open)
-            .child(names),
-    )
+    let mut inner = row()
+        .shrink()
+        .min_w(0.0)
+        .pl(m.traffic_lights)
+        .gap(10.0)
+        .items_center();
+    if !s.native_menu {
+        inner = inner.child(app_menu_button(s));
+    }
+    row()
+        .key("file-group")
+        .grow(1.0)
+        .min_w(0.0)
+        .child(inner.child(open).child(names))
 }
 
 /// „15 Stimmen · 4/4 · 120 BPM“ (Taktart und Tempo am Songanfang).
@@ -221,7 +268,7 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
             .instant_changes()
             .live_text_reflow(&s.live.time),
     );
-    if m.window_w >= st::HIDE_TOTAL_W {
+    if m.toolbar_w >= st::HIDE_TOTAL_W {
         time = time.child(
             text(format!("/ {}", s.live.total))
                 .key("total-time")
@@ -301,7 +348,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         .justify_end()
         .gap(8.0)
         .items_center();
-    if !m.narrow {
+    if !m.toolbar_narrow {
         group = group.child(text("Tempo").font(st::BODY).color(rgb(st::TEXT_2)));
     }
     // „Aa“: kleines Menü für Beschriftungen (Notennamen, Akkorde in der Roll). Hervorgehoben,
@@ -349,7 +396,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         ),
     );
     let window_w = m.window_w;
-    let tight = window_w < st::HIDE_TOTAL_W;
+    let tight = m.toolbar_w < st::HIDE_TOTAL_W;
     let group = group
         .child(
             rune_kit::Slider::new("speed", s.speed_pct)
@@ -360,7 +407,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
                 .value_text(format!("{:.0} %", s.speed_pct))
                 .width(if tight {
                     st::SPEED_SLIDER_W_TIGHT
-                } else if m.narrow {
+                } else if m.toolbar_narrow {
                     st::SPEED_SLIDER_W_NARROW
                 } else {
                     st::SPEED_SLIDER_W
@@ -377,7 +424,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         )
         .child(device_chip(s, m));
     let group = if tight { group } else { group.child(divider()) };
-    group.child(names).child(
+    let group = group.child(names).child(
         icon_toggle(
             s,
             "voices-toggle",
@@ -387,5 +434,17 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
             st::TEXT_2,
         )
         .on_press(move |s: &mut State| s.toggle_sidebar(window_w)),
-    )
+    );
+    // Platz für die Fensterknöpfe (Windows) als eigenes Kind, nicht als Padding: Padding zählte
+    // zur Grundgröße der wachsenden Gruppe, und die Mitte rückte (wie bei der Ampel links).
+    if m.caption_buttons > 0.0 {
+        group.child(
+            el().key("caption-room")
+                .w(m.caption_buttons)
+                .min_w(m.caption_buttons)
+                .h(1.0),
+        )
+    } else {
+        group
+    }
 }

@@ -1,0 +1,169 @@
+# Prüft myPiano auf Windows (MSVC) und macOS: Build, Tests (headless), Clippy ohne Warnungen,
+# Formatierung; dazu ein Windows-Paket-Job. Toolchain aus rust-toolchain.toml, Rune-rev aus
+# Cargo.toml/Cargo.lock (Git-Abhängigkeit, `--locked`). Siehe docs/windows-port.md.
+#
+# Sparsam (privates Repo, macOS zählt 10×, Windows 2× Minuten):
+# - push auf main: nur der Windows-Job, und nur bei Änderungen an Code, Abhängigkeiten,
+#   Toolchain oder Workflow (paths).
+# - Von Hand (workflow_dispatch), Jobs einzeln wählbar:
+#     gh workflow run ci.yml                       macOS (Standard)
+#     gh workflow run ci.yml -f macos=false -f windows=true
+#     gh workflow run ci.yml -f macos=false -f package=true
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "macOS-Job (10× Minuten)"
+        type: boolean
+        default: true
+      windows:
+        description: "Windows-Job"
+        type: boolean
+        default: false
+      package:
+        description: "Windows-Paket-Job (rune-cli, install.ps1)"
+        type: boolean
+        default: false
+
+# Pro Auslöser eine Gruppe: Ein neuer Push bricht den alten Lauf ab, ein manueller Lauf aber nicht
+# den vom Push (und umgekehrt).
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Rune ist eine große Git-Abhängigkeit: das git-CLI holt sie schneller und robuster als libgit2.
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # Tests, die private MIDI-Dateien brauchen (nicht im Repo, siehe .gitignore), überspringen.
+  MYPIANO_SKIP_PRIVATE_MIDI: "1"
+
+jobs:
+  # push (paths): nur Windows. Von Hand: macOS (macos, Standard) und/oder Windows (windows).
+  # Die Matrix entsteht aus dem Auslöser; job-weite `if` sehen `matrix` nicht.
+  check:
+    name: ${{ matrix.os }}
+    if: github.event_name == 'push' || inputs.macos || inputs.windows
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || format('[{0}{1}{2}]',
+          inputs.macos && '"macos-latest"' || '',
+          inputs.macos && inputs.windows && ',' || '',
+          inputs.windows && '"windows-latest"' || '')) }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain aus rust-toolchain.toml
+        run: |
+          rustup toolchain install || rustup show
+          rustc --version
+          cargo --version
+          cargo clippy --version
+
+      - name: Rune-rev aus Cargo.toml
+        run: |
+          rev=$(sed -n 's/^rune = {.*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          test -n "$rev"
+          echo "Rune $rev"
+          echo "RUNE_REV=$rev" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rune-${{ env.RUNE_REV }}
+
+      - name: Formatierung
+        run: cargo fmt --all --check
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests (headless)
+        run: cargo test --workspace --locked
+
+  # Windows-Paket wie auf dem PC: rune-cli in der gepinnten rev, `scripts/install.ps1` baut den
+  # portablen Ordner (`rune bundle --format win-dir`), installiert ihn ins Profil des Runners,
+  # startet die installierte Binary (`--version`, ohne Fenster) und deinstalliert wieder.
+  windows-package:
+    name: windows-latest (Paket)
+    if: github.event_name == 'workflow_dispatch' && inputs.package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain aus rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install || rustup show
+
+      - name: Rune-rev aus Cargo.toml
+        shell: bash
+        run: |
+          rev=$(sed -n 's/^rune = {.*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          test -n "$rev"
+          echo "RUNE_REV=$rev" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-rune-${{ env.RUNE_REV }}
+
+      - name: install.ps1 parsen (PowerShell 5.1 und 7)
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { $_.ToString() }; exit 1 }
+          powershell -NoProfile -Command "`$e = `$null; [System.Management.Automation.Language.Parser]::ParseFile('$PWD\scripts\install.ps1', [ref]`$null, [ref]`$e) | Out-Null; if (`$e) { `$e; exit 1 }"
+
+      - name: Bauen und installieren (install.ps1 -Yes)
+        shell: powershell
+        run: .\scripts\install.ps1 -Yes
+
+      - name: Installierte App startet
+        shell: pwsh
+        run: |
+          $exe = "$env:LOCALAPPDATA\Programs\myPiano\mypiano.exe"
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\myPiano" -Recurse | Select-Object FullName, Length
+          # Release ist ein GUI-Programm (windows_subsystem): keine Ausgabe, nur Exit-Codes.
+          # Eigener Bibliotheksordner, nie die echte (CLAUDE.md).
+          $env:MYPIANO_LIBRARY_DIR = "$env:RUNNER_TEMP\mypiano-lib"
+          $ok = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru
+          Write-Host "--version: $($ok.ExitCode)"
+          $bad = Start-Process -FilePath $exe -ArgumentList '--bogus' -Wait -PassThru
+          Write-Host "--bogus: $($bad.ExitCode)"
+          if ($ok.ExitCode -ne 0 -or $bad.ExitCode -ne 2) { exit 1 }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\myPiano.lnk")) { exit 1 }
+          $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\myPiano.mid\shell\open\command').'(default)'
+          Write-Host $cmd
+          if ($cmd -notmatch 'mypiano\.exe" "%1"$') { exit 1 }
+
+      - name: Deinstallieren (install.ps1 -Uninstall)
+        shell: powershell
+        run: |
+          .\scripts\install.ps1 -Uninstall -Yes
+          if (Test-Path "$env:LOCALAPPDATA\Programs\myPiano") { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mypiano-windows
+          path: target/bundle/mypiano-windows-*
+          if-no-files-found: ignore

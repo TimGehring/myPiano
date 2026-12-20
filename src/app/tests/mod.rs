@@ -17,6 +17,7 @@ mod keyboard;
 mod persist;
 mod polish;
 mod progress_loop;
+mod windows;
 
 const FORMAT0_SONG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/midi/test-format0.mid");
 

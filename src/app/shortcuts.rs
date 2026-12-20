@@ -142,7 +142,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Cmd("o")],
-        caps: &["⌘ O"],
+        caps: &[crate::platform::OPEN_CAP],
         what: "Song öffnen",
         group: Group::File,
         action: Action::Open,
@@ -161,8 +161,15 @@ pub const SHORTCUTS: &[Shortcut] = &[
 ];
 
 impl Keys {
-    /// Passt das Ereignis zu dieser Taste? ⌘-Tasten nie (die nimmt das Menü).
-    fn matches(self, ev: &KeyEvent) -> bool {
+    /// Passt das Ereignis zu dieser Taste? ⌘-Tasten nur ohne natives Menü (`native_menu`,
+    /// sonst nimmt sie das Menü): dann ⌘ bzw. Strg (Runes `Mods::cmd`) + Zeichen.
+    fn matches(self, ev: &KeyEvent, native_menu: bool) -> bool {
+        if let Keys::Cmd(want) = self {
+            return !native_menu
+                && ev.mods.cmd
+                && !ev.mods.alt
+                && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case(want));
+        }
         if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
             return false;
         }
@@ -183,12 +190,13 @@ impl Keys {
     }
 }
 
-/// Die Zeile für dieses Ereignis in dieser Phase (`capture` = vor dem Fokus).
-pub fn shortcut_for(ev: &KeyEvent, capture: bool) -> Option<&'static Shortcut> {
+/// Die Zeile für dieses Ereignis in dieser Phase (`capture` = vor dem Fokus). `native_menu`:
+/// siehe [`State::native_menu`].
+pub fn shortcut_for(ev: &KeyEvent, capture: bool, native_menu: bool) -> Option<&'static Shortcut> {
     SHORTCUTS
         .iter()
         .filter(|s| s.capture == capture)
-        .find(|s| s.keys.iter().any(|k| k.matches(ev)))
+        .find(|s| s.keys.iter().any(|k| k.matches(ev, native_menu)))
 }
 
 /// Die Taste einer Aktion fürs Menü (`"cmd+o"`).

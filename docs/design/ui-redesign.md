@@ -22,7 +22,7 @@ Dunkel, ruhig, Mac-App-artig. Ein zurückhaltender Akzent (Blau) **nur** für UI
 | Weiße Taste | `#f4f2ee`, Rand `#c9c6bf` | |
 | Schwarze Taste | `#1b1c20` | |
 | Radius | 8 px Controls, 6 px Segmente, 5 px Notenbalken | |
-| Schrift | Systemschrift (SF Pro), 13 px Standard, 11 px klein, Zahlen tabellarisch | |
+| Schrift | Runes Inter (nicht SF Pro, siehe [[0023-windows-port]]), Windows: Segoe UI, 13 px Standard, 11 px klein, Zahlen tabellarisch | |
 
 ### Stimmenpalette (16, Reihenfolge = Zuweisung)
 `#5b9bff #ff9f43 #2ec4b6 #ff6b9a #f7d154 #a78bfa #6bcb77 #ff7a6b #4fd1e8 #c4e05a #e36bff #ffc08a #8ab4ff #7fe0c2 #ffa3c7 #d4b8ff`

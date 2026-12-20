@@ -126,6 +126,9 @@ fn volumes_are_saved_per_song() {
 /// mitspielende linke Hand spielt mit 50 %, die rechte mit 100 %.
 #[test]
 fn an_old_entry_gets_standard_volumes() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let dir = TempDir::new("volume-migrate");
     let song = copy_song(&dir, PIANO_SOLO, "Alt.mid");
     let key = library_file::song_key(&std::fs::read(&song).unwrap());
@@ -248,6 +251,9 @@ fn the_aa_menu_switches_labels_and_saves_them_globally() {
 /// über Abschnittsgrenzen; die Markierungen wechseln mit dem Ausschnitt.
 #[test]
 fn chord_marks_never_rebuild_the_view() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let mut rt = piano_runtime();
     change(&mut rt, |s| {
         s.show_chord_marks = true;
@@ -271,6 +277,9 @@ fn chord_marks_never_rebuild_the_view() {
 /// test.mid hat keine Tonart: geschätzt C-Dur, mit „?“ und Tooltip; neutrale Schreibweise.
 #[test]
 fn an_estimated_key_shows_with_a_question_mark_and_a_tooltip() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let mut rt = runtime();
     assert_eq!(element(&rt, "song-key").text.as_deref(), Some(" · C-Dur?"));
     let r = rect(&rt, "song-key");

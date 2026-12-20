@@ -137,6 +137,10 @@ pub struct State {
     pub show_note_names: bool,
     /// Akkord-Markierungen in der Roll (Menü „Aa“).
     pub show_chord_marks: bool,
+    /// Gibt es das native Menü (Ablage, Hilfe)? Startwert [`crate::platform::NATIVE_MENU`]
+    /// (nur macOS). Ohne zeigt die Bedienleiste den Menü-Knopf, und ⌘-Kürzel (Strg) laufen über
+    /// `on_key`. Ein Feld statt `cfg`, damit die Tests beide Wege auf jedem System prüfen.
+    pub native_menu: bool,
     /// Stimmenzeile unter der Maus: In der schmalen Seitenleiste zeigt nur sie ihren
     /// Lautstärke-Regler.
     pub voice_hover: Option<usize>,
@@ -300,6 +304,7 @@ impl State {
             driver,
             show_note_names: true,
             show_chord_marks: true,
+            native_menu: crate::platform::NATIVE_MENU,
             voice_hover: None,
             sidebar_choice: Cell::new(None),
             speed_pct: 100.0,

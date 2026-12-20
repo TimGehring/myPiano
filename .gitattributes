@@ -1,0 +1,3 @@
+# PowerShell-Skripte: UTF-8 mit BOM und CRLF unverändert lassen (Windows PowerShell 5.1 liest
+# ohne BOM ANSI), siehe scripts/install.ps1.
+*.ps1 -text

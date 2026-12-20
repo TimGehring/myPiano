@@ -12,11 +12,10 @@ pub const SCENES: &[Scene] = &[
     ("chords", |s| s.seek(17.0)),
     // Wie ohne SoundFont (headless gibt es nie Audio, nur der Hinweis ist zu sehen).
     ("no-audio", |s| {
-        s.audio_notice = Some(
-            "Ohne Ton: keine SoundFont (*.sf2) in ~/Library/Application Support/\
-                 myPiano/soundfonts. SoundFont per --soundfont PFAD angeben."
-                .into(),
-        );
+        s.audio_notice = Some(format!(
+            "Ohne Ton: keine SoundFont (*.sf2) in {}. SoundFont per --soundfont PFAD angeben.",
+            crate::platform::SOUNDFONT_DIR_TEXT
+        ));
         s.seek(2.0)
     }),
     ("playing", |s| s.toggle_play()),

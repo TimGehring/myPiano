@@ -146,6 +146,8 @@ fn toolbar_leaves_room_for_the_traffic_lights() {
         let r = rect(rt, "transport");
         r[0] + r[2] * 0.5
     };
+    // macOS-Layout (natives Menü, kein Menü-Knopf), auf jedem System.
+    rt.state.native_menu = true;
     // Wie macOS sie in einer 52-pt-Leiste meldet: rechte Kante des Zoom-Knopfs.
     rt.set_chrome_insets(rune::ChromeInsets::new(70.0, 0.0, style::TOOLBAR_H));
     rt.frame(0.0);
@@ -313,6 +315,9 @@ fn playback_never_rebuilds_the_view() {
 /// pausiert, und das Tempo ändert daran nichts. Nichts davon baut `view` neu.
 #[test]
 fn the_roll_mounts_only_the_notes_near_the_position() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     // Das Klavier-Solo: lang genug für mehrere Abschnitte (test.mid zeigt nur bis 12,5 s).
     let mut rt = super::hands::piano_runtime();
     // Die erste Note ab `at`.
@@ -362,6 +367,9 @@ fn the_roll_mounts_only_the_notes_near_the_position() {
 /// neuen Stelle sind im selben Frame da.
 #[test]
 fn a_seek_during_playback_mounts_the_new_place_at_once() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let mut rt = super::hands::piano_runtime();
     rt.state.toggle_play();
     rt.frame(1.0 / 60.0);

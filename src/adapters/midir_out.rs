@@ -13,7 +13,8 @@ impl MidiPort for MidirPort {
 
 /// Öffnet den MIDI-Ausgang mit diesem Namen.
 pub fn open_port(name: &str) -> Result<Box<dyn MidiPort>, String> {
-    let out = midir::MidiOutput::new("myPiano").map_err(|e| format!("CoreMIDI: {e}"))?;
+    let out = midir::MidiOutput::new("myPiano")
+        .map_err(|e| format!("{}: {e}", crate::platform::MIDI_API))?;
     let port = out
         .ports()
         .into_iter()

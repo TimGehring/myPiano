@@ -77,6 +77,9 @@ fn tooltips_appear_after_a_rest_and_go_on_leave() {
 /// denen etwas ausgegraut sein kann (Audit-Liste in `ux-pass-2.md`).
 #[test]
 fn every_grayed_out_control_explains_itself() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     fn check(rt: &mut Runtime<State>, situation: &str) -> usize {
         let disabled: Vec<String> = rt
             .elements()
@@ -276,6 +279,9 @@ fn a_lost_midi_output_turns_the_chip_red_and_offers_to_reconnect() {
 /// Kontext-Satz je Modus, mit und ohne Warte-Modus (Texte aus der Spezifikation).
 #[test]
 fn the_context_sentence_follows_the_practice_mode() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     use ui::{plain_text, practice_context};
     let cases = [
         (
@@ -337,6 +343,9 @@ fn the_context_sentence_follows_the_practice_mode() {
 /// „i“ öffnet die Info-Box direkt darunter, erneuter Klick oder Esc schließt.
 #[test]
 fn info_buttons_open_and_close_their_box() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let mut rt = piano_runtime();
     assert!(rt.find("info-practice-box").is_none());
     click(&mut rt, "info-practice");
@@ -362,6 +371,9 @@ fn info_buttons_open_and_close_their_box() {
 /// ohne Hand ohne Etikett.
 #[test]
 fn hands_carry_role_tags() {
+    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
+        return;
+    }
     let mut rt = piano_runtime();
     let hands = rt.state.song.hands.unwrap();
     let (r, l) = (hands.voice(Hand::Right), hands.voice(Hand::Left));
@@ -501,7 +513,8 @@ fn every_bound_key_is_listed_in_the_shortcut_overview() {
             // ? öffnet die Übersicht, die dann alle Tasten nimmt: wieder zu.
             s.shortcuts_open = false;
         });
-        let bound = shortcut_for(&ev, true).or_else(|| shortcut_for(&ev, false));
+        let native = rt.state.native_menu;
+        let bound = shortcut_for(&ev, true, native).or_else(|| shortcut_for(&ev, false, native));
         assert_eq!(
             taken,
             bound.is_some(),
@@ -530,7 +543,7 @@ fn question_mark_opens_the_shortcut_overview() {
         "HILFE",
         "Leertaste",
         "Play / Pause",
-        "⌘ O",
+        crate::platform::OPEN_CAP,
         "Warte-Modus an / aus",
     ] {
         assert!(text.contains(want), "{want} fehlt: {text}");

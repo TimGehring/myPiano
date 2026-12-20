@@ -47,8 +47,15 @@ pub fn early(raw: &[String]) -> Option<Cli> {
     }
 }
 
-/// Prüft, was Rune nicht kannte (`rune::extra_args()`).
+/// Prüft, was Rune nicht kannte (`rune::extra_args()`). Bloße MIDI-Dateien nur, wo Dateien als
+/// Startargumente kommen ([`crate::platform::FILE_ARGS`], Windows).
 pub fn check(extra: &[String]) -> Cli {
+    check_with(extra, crate::platform::FILE_ARGS)
+}
+
+/// [`check`] mit `file_args`: bloße Pfade auf `.mid`/`.midi` erlaubt (Doppelklick im Explorer
+/// startet `mypiano.exe PFAD`).
+pub fn check_with(extra: &[String], file_args: bool) -> Cli {
     let mut args = extra.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_str();
@@ -60,6 +67,8 @@ pub fn check(extra: &[String]) -> Cli {
         } else if FLAGS.iter().any(|(name, _)| *name == arg) || ["-h", "-V"].contains(&arg) {
         } else if arg.starts_with("-psn_") {
             // macOS hängt beim Start aus dem Finder manchmal eine Prozessnummer an.
+        } else if file_args && is_midi_path(arg) {
+            // Windows: Datei per Doppelklick oder „Öffnen mit“.
         } else {
             let what = if arg.starts_with('-') {
                 "Unbekannter Schalter"
@@ -72,11 +81,37 @@ pub fn check(extra: &[String]) -> Cli {
     Cli::Run
 }
 
+/// Endet auf `.mid`/`.midi` (ohne Groß-/Kleinschreibung) und ist kein Schalter.
+fn is_midi_path(arg: &str) -> bool {
+    !arg.starts_with('-')
+        && std::path::Path::new(arg).extension().is_some_and(|ext| {
+            crate::MIDI_EXTENSIONS
+                .iter()
+                .any(|m| ext.eq_ignore_ascii_case(m))
+        })
+}
+
+/// Erste bloße MIDI-Datei unter den Argumenten (nicht der Wert eines Schalters wie `--song`).
+pub fn file_arg(extra: &[String]) -> Option<&str> {
+    let mut args = extra.iter();
+    while let Some(arg) = args.next() {
+        if WITH_VALUE.iter().any(|(name, _)| *name == arg) {
+            args.next();
+        } else if is_midi_path(arg) {
+            return Some(arg);
+        }
+    }
+    None
+}
+
 /// Liste der gültigen Schalter.
 pub fn usage() -> String {
     let mut out = String::from("Aufruf: mypiano [SCHALTER]\n\nSchalter:\n");
     for (name, help) in WITH_VALUE.iter().chain(&FLAGS) {
         out.push_str(&format!("  {name} {help}\n"));
+    }
+    if crate::platform::FILE_ARGS {
+        out.push_str("\nAußerdem: mypiano DATEI.mid öffnet diese MIDI-Datei.\n");
     }
     out.push_str(
         "\nIn Builds mit Runes Werkzeugen (Debug, --features rune/tooling) zusätzlich Runes \
@@ -117,7 +152,8 @@ mod tests {
             &["--song", "--chords"],
             &["datei.mid"],
         ] {
-            let Cli::Invalid(msg) = check(&args(bad)) else {
+            // Wie auf macOS: keine bloßen Dateien.
+            let Cli::Invalid(msg) = check_with(&args(bad), false) else {
                 panic!("{bad:?} gilt als gültig");
             };
             for (name, _) in WITH_VALUE.iter().chain(&FLAGS) {
@@ -135,5 +171,31 @@ mod tests {
         assert_eq!(early(&args(&["--bogus", "--help"])), Some(Cli::Help));
         assert_eq!(early(&args(&["-V"])), Some(Cli::Version));
         assert_eq!(early(&args(&["--song", "a.mid"])), None);
+    }
+
+    /// Windows (Schritt 19): Der Explorer startet `mypiano.exe PFAD`. Bloße MIDI-Dateien gelten
+    /// dann, andere Argumente weiter nicht; die erste Datei (nicht der Wert von `--song`) wird
+    /// geöffnet.
+    #[test]
+    fn file_arguments_are_accepted_where_files_come_as_arguments() {
+        let file = r"C:\Users\x\Noten\Für Elise.MID";
+        assert_eq!(check_with(&args(&[file]), true), Cli::Run);
+        assert_eq!(check_with(&args(&["b.midi", "--chords"]), true), Cli::Run);
+        assert!(matches!(
+            check_with(&args(&["notes.txt"]), true),
+            Cli::Invalid(_)
+        ));
+        assert!(matches!(
+            check_with(&args(&["-x.mid"]), true),
+            Cli::Invalid(_)
+        ));
+        assert!(matches!(check_with(&args(&[file]), false), Cli::Invalid(_)));
+        assert_eq!(file_arg(&args(&[file])), Some(file));
+        assert_eq!(
+            file_arg(&args(&["--song", "a.mid", "b.mid"])),
+            Some("b.mid")
+        );
+        assert_eq!(file_arg(&args(&["--song", "a.mid"])), None);
+        assert_eq!(file_arg(&args(&["--chords"])), None);
     }
 }

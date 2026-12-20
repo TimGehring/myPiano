@@ -817,6 +817,9 @@ fn rock_part_of_bohemian_rhapsody_with_its_own_split() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../assets/midi/Queen - Bohemian Rhapsody.mid"
     );
+    if crate::skip_private_midi(path) {
+        return;
+    }
     let auto = Song::from_bytes(&std::fs::read(path).unwrap()).unwrap();
     let bars = crate::bars::Bars::of(&auto);
     let span = bars.span_around(210.0, 270.0).unwrap();

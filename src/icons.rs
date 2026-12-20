@@ -23,6 +23,13 @@ stroke_icon!(
     r#"<path d="M2 4.75C2 3.92 2.67 3.25 3.5 3.25H6.2L7.7 4.75H12.5C13.33 4.75 14 5.42 14 6.25V11.25C14 12.08 13.33 12.75 12.5 12.75H3.5C2.67 12.75 2 12.08 2 11.25Z"/>"#
 );
 
+// Menü-Knopf ohne natives Menü (Windows): drei Striche.
+stroke_icon!(
+    MENU,
+    "mypiano-menu",
+    r#"<path d="M2.75 4.25H13.25 M2.75 8H13.25 M2.75 11.75H13.25"/>"#
+);
+
 /// Zum Anfang: Strich links, Dreieck nach links.
 pub static SKIP_BACK: Icon = Icon {
     name: "mypiano-skip-back",

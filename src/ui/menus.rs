@@ -76,7 +76,7 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
         .focusable(true)
         .h(st::SMALL_BTN)
         .gap(6.0)
-        .px(if m.narrow { 8.0 } else { 10.0 })
+        .px(if m.toolbar_narrow { 8.0 } else { 10.0 })
         .items_center()
         .radius(st::RADIUS_CONTROL)
         .fill(rgb(look.bg))
@@ -90,7 +90,7 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
                 }
             });
         });
-    if m.narrow {
+    if m.toolbar_narrow {
         // Schmal: nur das Keyboard-Icon in der Farbe des Zustands (Fläche und Rand wie breit),
         // der Text steht im Tooltip.
         chip = chip.child(
@@ -139,6 +139,52 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
 /// „Latenz-Ausgleich“ (`latency:MS`, `latency-minus`, `latency-plus`); `font-add`,
 /// `font-folder`, `font-song` („Nur für diesen Song“).
 /// Menü „Aa“: Beschriftungen, beide global gespeichert.
+/// Menü-Knopf ohne natives Menü (Windows, [`State::native_menu`]): dieselben Funktionen und
+/// Ids wie Ablage und Hilfe in `crate::menu` (Öffnen, Zuletzt geöffnet, Liste leeren, Erste
+/// Schritte, Tastenkürzel). Fehlende Dateien stehen deaktiviert in der Liste.
+pub fn app_menu(s: &State) -> PopupMenu {
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new(
+            "file-open",
+            format!("Öffnen… ({})", platform::OPEN_KEYS),
+        ))
+        .separator()
+        .item(PopupItem::new("recent-header", crate::menu::RECENT_MENU).enabled(false));
+    if s.recent.is_empty() {
+        menu = menu.item(PopupItem::new("recent-none", "Keine Einträge").enabled(false));
+    }
+    for (i, r) in s.recent.iter().enumerate() {
+        let title = if r.missing {
+            format!("{} (nicht gefunden)", r.title)
+        } else {
+            r.title.clone()
+        };
+        menu = menu.item(PopupItem::new(format!("recent-{i}"), title).enabled(!r.missing));
+    }
+    menu.item(PopupItem::new("recent-clear", "Liste leeren").enabled(!s.recent.is_empty()))
+        .separator()
+        .item(PopupItem::new("help-welcome", "Erste Schritte"))
+        .item(PopupItem::new("help-shortcuts", "Tastenkürzel… (?)"))
+}
+
+/// Wahl im Menü-Knopf (Ids siehe [`app_menu`]).
+pub fn pick_app_menu(s: &mut State, id: &str, tx: &mut Tx) {
+    match id {
+        "file-open" => open_dialog(s, tx),
+        "recent-clear" => s.clear_recent(),
+        "help-welcome" => s.show_welcome(),
+        "help-shortcuts" => s.toggle_shortcuts(),
+        _ => {
+            let recent = id
+                .strip_prefix("recent-")
+                .and_then(|i| i.parse::<usize>().ok());
+            if let Some(path) = recent.and_then(|i| s.recent.get(i)).map(|r| r.path.clone()) {
+                s.open_song(&path);
+            }
+        }
+    }
+}
+
 pub fn view_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(PopupItem::new("note-names", "Notennamen").checked(s.show_note_names))
@@ -248,9 +294,9 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
             PopupItem::new(
                 "font-folder",
                 if fonts.dir.is_some() {
-                    "Ordner im Finder zeigen"
+                    format!("Ordner im {} zeigen", platform::FILE_MANAGER)
                 } else {
-                    "Ordner im Finder zeigen (kein Ordner)"
+                    format!("Ordner im {} zeigen (kein Ordner)", platform::FILE_MANAGER)
                 },
             )
             .enabled(fonts.dir.is_some()),

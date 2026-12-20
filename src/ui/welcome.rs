@@ -13,14 +13,22 @@ pub struct Step {
     pub done: bool,
 }
 
+/// Text der ersten Karte: Der Doppelklick geht im Dateimanager des Systems.
+const OPEN_STEP: &str = if cfg!(target_os = "windows") {
+    "Eine MIDI-Datei (.mid) hier hineinziehen oder „Öffnen“ wählen. \
+     Doppelklick im Explorer geht auch."
+} else {
+    "Eine MIDI-Datei (.mid) hier hineinziehen oder „Öffnen“ wählen. \
+     Doppelklick im Finder geht auch."
+};
+
 /// Die drei Schritte; ist schon ein Keyboard verbunden, zeigt Karte 3 ✓ „verbunden“.
 pub fn welcome_steps(keyboard_connected: bool) -> [Step; 3] {
     [
         Step {
             title: "Song öffnen",
             tag: "jetzt",
-            text: "Eine MIDI-Datei (.mid) hier hineinziehen oder „Öffnen“ wählen. \
-                   Doppelklick im Finder geht auch.",
+            text: OPEN_STEP,
             current: true,
             done: false,
         },

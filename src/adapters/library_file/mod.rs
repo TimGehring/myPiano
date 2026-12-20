@@ -60,26 +60,21 @@ impl Store {
     }
 
     /// `$MYPIANO_LIBRARY_DIR`, wenn gesetzt (Prüfläufe im Fenster und im Bundle, nie gegen
-    /// die echte Bibliothek), sonst `~/Library/Application Support/myPiano/`, `None` ohne
-    /// `HOME`. **Nur `main` ruft das auf** und reicht den Store hinein; Tests bauen immer einen
-    /// eigenen (`test_support::TempDir`). Das prüft der Test
+    /// die echte Bibliothek), sonst der Datenordner des Systems ([`app_data_dir`]):
+    /// macOS `~/Library/Application Support/myPiano/`, Windows `%APPDATA%\myPiano\`. `None`,
+    /// wenn die Umgebung keinen hergibt. **Nur `main` ruft das auf** und reicht den Store hinein;
+    /// Tests bauen immer einen eigenen (`test_support::TempDir`). Das prüft der Test
     /// `library_location_is_only_decided_in_main`.
     pub fn default_location() -> Option<Store> {
-        Store::location_from(std::env::var_os(LIBRARY_DIR_ENV), std::env::var_os("HOME"))
+        Store::location_from(std::env::var_os(LIBRARY_DIR_ENV), app_data_dir())
     }
 
-    /// Ordner aus `MYPIANO_LIBRARY_DIR` (nicht leer), sonst aus `HOME`.
-    fn location_from(
-        dir: Option<std::ffi::OsString>,
-        home: Option<std::ffi::OsString>,
-    ) -> Option<Store> {
+    /// Ordner aus `MYPIANO_LIBRARY_DIR` (nicht leer), sonst `data_dir`.
+    fn location_from(dir: Option<std::ffi::OsString>, data_dir: Option<PathBuf>) -> Option<Store> {
         if let Some(dir) = dir.filter(|d| !d.is_empty()) {
             return Some(Store::new(dir));
         }
-        let home = home?;
-        Some(Store::new(
-            Path::new(&home).join("Library/Application Support/myPiano"),
-        ))
+        data_dir.map(Store::new)
     }
 
     pub fn file(&self) -> PathBuf {
@@ -215,6 +210,57 @@ pub fn stamp(unix: u64) -> String {
     )
 }
 
+/// Ordner von myPiano im Datenordner des Systems (Schritt 19, [[windows-port]]): macOS aus
+/// `HOME`, Windows aus `APPDATA` (Roaming), sonst `XDG_DATA_HOME` bzw. `~/.local/share`.
+#[cfg(target_os = "macos")]
+fn app_data_dir() -> Option<PathBuf> {
+    mac_data_dir(std::env::var_os("HOME"))
+}
+
+#[cfg(target_os = "windows")]
+fn app_data_dir() -> Option<PathBuf> {
+    windows_data_dir(std::env::var_os("APPDATA"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn app_data_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            non_empty(std::env::var_os("HOME")).map(|h| Path::new(&h).join(".local/share"))
+        })?;
+    Some(base.join(APP_DIR))
+}
+
+/// Name des Ordners im Datenordner.
+const APP_DIR: &str = "myPiano";
+
+#[cfg_attr(not(any(test, not(target_os = "macos"))), allow(dead_code))]
+fn non_empty(v: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    v.filter(|v| !v.is_empty())
+}
+
+/// macOS: `$HOME/Library/Application Support/myPiano` (wie vor Schritt 19, ohne Filter für
+/// ein leeres `HOME`).
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
+fn mac_data_dir(home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let home = home?;
+    Some(
+        Path::new(&home)
+            .join("Library/Application Support")
+            .join(APP_DIR),
+    )
+}
+
+/// Windows: `%APPDATA%\myPiano` (Roaming, wie die meisten Desktop-Apps; `LOCALAPPDATA` wäre
+/// pro Rechner, die Bibliothek soll aber mit dem Profil wandern).
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+fn windows_data_dir(appdata: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let appdata = non_empty(appdata)?;
+    Some(Path::new(&appdata).join(APP_DIR))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,15 +390,35 @@ mod tests {
 
     #[test]
     fn the_library_dir_can_be_overridden() {
-        let home = Some("/Users/x".into());
+        let data = mac_data_dir(Some("/Users/x".into()));
         assert_eq!(
-            Store::location_from(Some("/tmp/pruef".into()), home.clone()),
+            Store::location_from(Some("/tmp/pruef".into()), data.clone()),
             Some(Store::new("/tmp/pruef"))
         );
         let default = Some(Store::new("/Users/x/Library/Application Support/myPiano"));
-        assert_eq!(Store::location_from(Some("".into()), home.clone()), default);
-        assert_eq!(Store::location_from(None, home), default);
+        assert_eq!(Store::location_from(Some("".into()), data.clone()), default);
+        assert_eq!(Store::location_from(None, data), default);
         assert_eq!(Store::location_from(None, None), None);
+    }
+
+    /// Schritt 19: macOS unverändert, Windows `%APPDATA%\myPiano`; ein leeres `APPDATA`
+    /// zählt nicht.
+    #[test]
+    fn the_data_dir_follows_the_platform() {
+        assert_eq!(
+            mac_data_dir(Some("/Users/x".into())),
+            Some(PathBuf::from(
+                "/Users/x/Library/Application Support/myPiano"
+            ))
+        );
+        assert_eq!(mac_data_dir(None), None);
+        let appdata = r"C:\Users\x\AppData\Roaming";
+        assert_eq!(
+            windows_data_dir(Some(appdata.into())),
+            Some(Path::new(appdata).join("myPiano"))
+        );
+        assert_eq!(windows_data_dir(Some("".into())), None);
+        assert_eq!(windows_data_dir(None), None);
     }
 
     #[test]

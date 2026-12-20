@@ -429,7 +429,12 @@ pub const RADIUS_SEGMENT: f32 = 6.0;
 pub const RADIUS_BAR: f32 = 5.0;
 
 // ─────────── Schrift ───────────
-// Systemschrift (SF Pro, Runes Standard), 13 pt Standard, 11 pt klein, Zahlen tabellarisch.
+// Runes eingebaute Schrift Inter (`AppSpec::families`, Standard `("Inter", …)`), auf Windows
+// Segoe UI ([`WINDOWS_SANS`]). 13 pt Standard, 11 pt klein, Zahlen tabellarisch.
+
+/// Schriftfamilien auf Windows (CSS-Liste, `AppSpec::families`): Systemschrift, sonst Inter.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const WINDOWS_SANS: &str = "Segoe UI, Inter";
 
 pub const FONT: f32 = 13.0;
 pub const FONT_SMALL: f32 = 11.0;
@@ -472,8 +477,17 @@ pub const NARROW_W: f32 = 1100.0;
 /// `the_toolbar_fits_with_a_keyboard_at_every_width` prüft jede Breite.
 pub const HIDE_INFO_W: f32 = 860.0;
 pub const HIDE_TOTAL_W: f32 = 820.0;
-/// Kleinstes Fenster, bis zu dem die Bedienleiste noch ohne Umbruch passt.
-pub const MIN_WINDOW: (f32, f32) = (720.0, 560.0);
+/// Kleinstes Fenster, bis zu dem die Bedienleiste noch ohne Umbruch passt. Auf Windows
+/// [`MIN_WINDOW_WITH_CAPTIONS`].
+pub const MIN_WINDOW: (f32, f32) = if cfg!(target_os = "windows") {
+    MIN_WINDOW_WITH_CAPTIONS
+} else {
+    (720.0, 560.0)
+};
+/// Kleinstes Fenster mit Fensterknöpfen rechts in der Leiste (Windows, 3 × 46 pt) und
+/// Menü-Knopf links: Die rechte Hälfte der Leiste trägt die Knöpfe allein, darunter überlappen
+/// Wiedergabe-Gruppe und Tempo-Regler (Test `the_toolbar_leaves_room_for_the_caption_buttons`).
+pub const MIN_WINDOW_WITH_CAPTIONS: (f32, f32) = (960.0, 560.0);
 
 pub fn is_narrow(window_w: f32) -> bool {
     window_w < NARROW_W
@@ -485,6 +499,8 @@ pub const TOOLBAR_PX: f32 = 16.0;
 /// Abstand zwischen Ampel und „Öffnen“. Die Ampel selbst meldet Rune
 /// (`Cx::chrome_insets().leading`, rechte Kante des Zoom-Knopfs, im Vollbild 0).
 pub const TRAFFIC_LIGHT_GAP: f32 = 14.0;
+/// Abstand vor den Fensterknöpfen auf Windows (= Abstand der Ansichtsgruppe).
+pub const CAPTION_BUTTONS_GAP: f32 = 8.0;
 pub const TITLE_MAX_W_NARROW: f32 = 150.0;
 pub const ICON_BTN: f32 = 36.0;
 pub const PLAY_BTN: f32 = 40.0;

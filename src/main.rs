@@ -38,6 +38,10 @@
 //!   echte Bibliothek
 
 #![forbid(unsafe_code)]
+// Windows, Release (Paket): GUI-Programm ohne Konsolenfenster beim Doppelklick. Dann gibt es
+// auch keine Ausgabe für `--version`/`--help` (an die Konsole des Aufrufers hängen bräuchte
+// `unsafe`); Debug (`cargo run`) behält die Konsole für Logs. Siehe docs/windows-port.md.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
@@ -53,6 +57,7 @@ mod display;
 mod icons;
 mod menu;
 mod perf;
+mod platform;
 mod style;
 #[cfg(test)]
 mod test_support;
@@ -106,6 +111,13 @@ fn main() {
             ui::view,
         )
     };
+    // Windows: Systemschrift Segoe UI statt Runes eingebautem Inter (fehlt sie, bleibt Inter).
+    // macOS behält Inter (Runes Standard, wie vor Schritt 19).
+    #[cfg(target_os = "windows")]
+    let spec = AppSpec {
+        families: (style::WINDOWS_SANS, "ui-monospace"),
+        ..spec
+    };
     menu::set_german_labels();
     let app = menu::items(&[])
         .into_iter()
@@ -121,6 +133,15 @@ fn main() {
         // Tastatur steuern (Ziehen auf der Leiste), läuft weiter mit voller Rate
         // (siehe docs/performance.md, Schritt 17 Teil 2).
         .ambient_fps(PLAYBACK_FPS);
+    // Windows, Linux: Dateien kommen als Startargumente. Ein zweiter Start gibt sie an den
+    // laufenden Prozess (`on_open_args`) und endet ohne Fenster. Headless nie.
+    #[cfg(not(target_os = "macos"))]
+    let app = {
+        if !rune::is_headless() && !rune::single_instance(platform::INSTANCE_ID) {
+            return;
+        }
+        app.on_open_args(app::on_open_args)
+    };
     let app = if perf::on() {
         app.on_frame_encoded(perf::frame)
     } else {
