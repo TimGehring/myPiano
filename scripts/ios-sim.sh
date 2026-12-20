@@ -6,6 +6,7 @@
 #   scripts/ios-sim.sh            # bauen, Gerät anlegen/booten, installieren, mit test.mid starten
 #   scripts/ios-sim.sh --release  # Release statt Debug (ohne Inspect-Socket)
 #   scripts/ios-sim.sh --salamander  # zusätzlich Salamander als --soundfont (Speicher messen)
+#   scripts/ios-sim.sh --show     # danach das Simulator-Fenster öffnen (DeviceHub, Xcode 27)
 #
 # Voraussetzungen: Xcode unter /Applications/Xcode.app (xcode-select darf auf die Command Line
 # Tools zeigen, wir setzen DEVELOPER_DIR), `rustup target add aarch64-apple-ios-sim`.
@@ -19,10 +20,12 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 
 PROFILE=--debug
 SALAMANDER=0
+SHOW=0
 for a in "$@"; do
   case "$a" in
     --release) PROFILE=--release ;;
     --salamander) SALAMANDER=1 ;;
+    --show) SHOW=1 ;;
     *) echo "unbekannt: $a" >&2; exit 2 ;;
   esac
 done
@@ -70,3 +73,9 @@ SIMCTL_CHILD_RUNE_INSPECT_SOCKET=127.0.0.1:47123 xcrun simctl launch --terminate
   --stderr="$LOG" "$UDID" "$BUNDLE_ID" "${ARGS[@]+"${ARGS[@]}"}" "$DATA/Documents/test.mid"
 echo "Gerät $UDID, Daten: $DATA"
 echo "Log: $LOG; Bild: xcrun simctl io $UDID screenshot target/ios/shot.png"
+if [ "$SHOW" -eq 1 ]; then
+  # Xcode 27 hat keine Simulator.app mehr, das Fenster zeigt DeviceHub.
+  HUB="$(dirname "$(dirname "$DEVELOPER_DIR")")/Contents/Applications/DeviceHub.app"
+  [ -d "$HUB" ] || HUB="$(dirname "$DEVELOPER_DIR")/Applications/DeviceHub.app"
+  if [ -d "$HUB" ]; then open "$HUB"; else open -a Simulator; fi
+fi
