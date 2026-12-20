@@ -10,8 +10,13 @@
 # Doppelklick im Finder; „Öffnen mit“ geht auch ohne).
 set -eu
 
-RUNE_REV=4434ae9f6e82bdee833be66cec7bae3db52e33b3
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Einzige Quelle der Rune-rev: die `rune`-Abhängigkeit in Cargo.toml (beim Bump nichts hier ändern).
+RUNE_REV=$(sed -n 's/^rune = {.*rev = "\([0-9a-f]\{40\}\)".*/\1/p' "$root/Cargo.toml")
+if [ -z "$RUNE_REV" ]; then
+  echo "Rune-rev nicht in $root/Cargo.toml gefunden (Zeile 'rune = { … rev = \"…\" … }')." >&2
+  exit 1
+fi
 built="$root/target/bundle/myPiano.app"
 dest_dir="$HOME/Applications"
 dest="$dest_dir/myPiano.app"
