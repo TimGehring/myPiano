@@ -268,7 +268,8 @@ fn practice_aids_are_saved_per_song() {
     assert!(!rt.state.aids.ramp.settings.on);
 }
 
-/// Auch mit Vorzähler und Loop: während der Wiedergabe kein View-Rebuild (ohne Steigern).
+/// Auch mit Vorzähler und Loop: während der Wiedergabe kein View-Rebuild außer an
+/// Abschnittsgrenzen der Roll (hier keine: Loop 0–2 s liegt im ersten Abschnitt).
 #[test]
 fn count_in_playback_does_not_rebuild_the_view() {
     let mut rt = runtime();
@@ -279,14 +280,7 @@ fn count_in_playback_does_not_rebuild_the_view() {
         s.toggle_play();
     });
     rt.frame(1.0 / 120.0);
-    let builds = rt.state.view_builds.get();
-    for _ in 0..(120 * 6) {
-        rt.frame(1.0 / 120.0);
-    }
+    let changes = frames_rebuilding_only_at_sections(&mut rt, 120 * 6, 1.0 / 120.0);
     assert!(rt.state.clock.loop_passes() >= 1);
-    assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "view ran during playback"
-    );
+    assert_eq!(changes, 0, "Vorzähler und Loop bleiben im Abschnitt");
 }

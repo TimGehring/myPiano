@@ -93,6 +93,10 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         );
     }
     let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
+    // Nur der Ausschnitt um die Position (siehe `app::roll_window`): Rune läuft jeden Frame über
+    // alle Knoten, auch die unsichtbaren.
+    let window = s.roll_window_now(f64::from(roll_h / pps));
+    s.roll_window.set(window);
     let mut layer = el()
         .key("roll-layer")
         .size(keys.width(), layer_h)
@@ -105,6 +109,9 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         Vec::new()
     };
     for (i, mark) in marks.iter().enumerate() {
+        if !window.mounts(mark.time, mark.time) {
+            continue;
+        }
         layer = layer.child(
             el().key(format!("chord-line-{i}"))
                 .size(keys.width(), 1.0)
@@ -114,12 +121,19 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
     }
     let inset = (keys.black_w * 0.08).clamp(1.0, 3.0);
     // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
-    for note in s.notes.iter().filter(|n| keys.range.contains(n.midi)) {
+    let mounted = s.notes.iter().enumerate().filter(|(_, n)| {
+        keys.range.contains(n.midi)
+            && window.mounts(f64::from(n.start), f64::from(n.start + n.duration))
+    });
+    for (i, note) in mounted {
         let height = (note.duration * pps).max(4.0);
         let width = keys.key_w(note.midi) - inset * 2.0;
         let top = layer_h - note.start * pps - height;
         let fill = st::look_bar_rgb(note.look, is_black(note.midi));
+        // Key: Knoten bleiben über Neubauten an Abschnittsgrenzen dieselben (und sind im Test
+        // auffindbar).
         let mut bar = el()
+            .key(format!("note-{i}"))
             .size(width, height)
             .absolute(keys.key_x(note.midi) + inset, top)
             .radius(st::RADIUS_BAR.min(width * 0.5).min(height * 0.5))
@@ -147,7 +161,11 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         }
         layer = layer.child(bar);
     }
-    for (i, mark) in marks.iter().enumerate().filter(|(_, m)| m.labeled) {
+    for (i, mark) in marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.labeled && window.mounts(m.time, m.time))
+    {
         layer = layer.child(
             chord_label(mark, layer_h - mark.time as f32 * pps).key(format!("chord-label-{i}")),
         );

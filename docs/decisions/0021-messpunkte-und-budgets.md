@@ -17,3 +17,9 @@ Für das Performance-Audit (Schritt 17) und jeden künftigen Rune-Bump braucht e
 - **Cargo-Feature `perf`:** null Kosten ohne Feature, aber eigene Builds für jede Messung und ein Bundle, das sich nie messen lässt. Verworfen, die Kosten ohne Variable sind vernachlässigbar.
 - **Externer Profiler (Instruments, `sample`):** gut zum Suchen, aber nicht wiederholbar als Tabelle und ohne Wissen über Puffer-Budget und Song-Phasen. Bleibt Werkzeug für Teil 2.
 - **Messung in der Test-Runtime:** kein echtes Fenster, kein Audio. Nur für Logik-Zeiten tauglich.
+
+## Nachtrag (2026-12-20, Schritt 17 Teil 2)
+- **Budget „CPU beim Abspielen“ von < 25 % auf < 30 % gehoben.** Ein fester Preis pro Bild liegt in Rune und macOS: Mit fast leerer Roll kostet die Wiedergabe bei 60 Hz schon ~21 % eines Kerns (~1,1 ms `update` plus Präsentieren/Rendern pro Bild), dazu ~3 % Audio. Erreicht nach Teil 2: 25–27 %. Weiter nach unten nur mit Rune ([[rune-issue-live-offset-nodes]]) oder niedrigerer Bildrate.
+- **Neues Budget „Frame mit View-Neubau“ < 16,7 ms** (ein Bild bei 60 Hz): Seit die Roll nur ihren Ausschnitt mountet ([[0003-zeitachse-live-bindings]]), baut die View alle paar Sekunden neu. Diese Frames misst das Skript getrennt; dafür zählt `perf::view_built` die `view`-Aufrufe bis zum nächsten gezeichneten Frame (`vb` im Frame-Ereignis). Die übrigen Frame-Budgets (p95 < 4 ms, p99 < 8,3 ms) gelten unverändert für alle Frames.
+- Ergebnisse und Begründung: [[performance]].
+

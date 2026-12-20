@@ -27,3 +27,15 @@ Mit echtem Audio (cpal + rustysynth) ging die Entscheidung auf, an vier Stellen 
 `rtrb` und `triple_buffer` funktionieren wie geplant: allokations- und lockfrei im Callback; nur die Leser-Seite des Triple-Buffers teilen sich UI und Display-Clock hinter einem Mutex.
 
 Dazu kommt die Startphase: Die SoundFont lädt im Hintergrund. Bis dahin läuft die App mit der `WallClock`, danach wechselt eine `SwitchClock` an derselben Position auf die `AudioClock`.
+
+## Nachtrag (2026-12-20, Schritt 17 Teil 2): nur der Ausschnitt um die Position, Neubau an Abschnittsgrenzen
+Die Messung im Fenster ([[performance]]) zeigte, dass „Ebene mit allen Noten, einmal gebaut“ bei großen Songs nicht trägt. Rune läuft beim Paint in **jedem Frame über alle Knoten des Baums**, auch über die unsichtbaren (~0,8 µs pro Knoten und Frame, Bohemian Rhapsody mit 5925 Noten: ~3,6 ms `update` pro Bild). Gezeichnet werden zwar nur die sichtbaren Instanzen, aber das Durchlaufen bleibt. Die Roll in Abschnitte zu gruppieren hilft nicht (gemessen); nur weniger Knoten im Baum helfen. Runes neue Spatial-Nodes (`RUNE_SPATIAL_NODES=1`) gelten nur für Scroll-Bereiche ([[rune-notes]]).
+
+Daher gilt jetzt:
+- **Gemountet ist nur der Ausschnitt um die Position** (`app::roll_window::RollWindow`): Abschnitte so lang, wie die Roll gleichzeitig zeigt (Roll-Höhe ÷ px pro s); gemountet sind der aktuelle und der nächste Abschnitt, mit Rand darunter (¼) und darüber (½). Eine Note gehört dazu, wenn ihr Zeitraum den Bereich berührt (lange, noch klingende Noten bleiben). Bei aktivem Loop zusätzlich der Bereich ab dem Loop-Anfang (Rand darunter eine ganze Länge), damit der Sprung zurück nie ein Bild ohne Noten zeigt; ein Vorzähler bis eine Abschnittslänge vor dem Loop-Anfang (oder vor 0) zählt zum Abschnitt des Anfangs, sonst baute jeder Durchlauf zweimal neu.
+- **Neubau nur beim Abschnittswechsel:** `view` merkt sich den gebauten Ausschnitt (`State::roll_window`, ein `Cell` wie `view_builds`), `poll` vergleicht ihn zu Beginn jedes Frames mit dem zur gezeigten Position (Vorschau beim Ziehen, sonst die Uhr) und gibt nur bei einem Unterschied `true` zurück. Seek, Loop-Sprung, Ziehen und Tempo brauchen keinen eigenen Weg: Das Tempo ändert die Song-Position nur langsamer, die Abschnitte liegen in Song-Sekunden.
+- Jede Note hat einen Key (`note-{index}`), damit Rune die Knoten über Neubauten hinweg wiedererkennt.
+- **Leitidee 1 wird damit präzisiert:** Während der Wiedergabe läuft `view` nicht pro Frame, sondern einmal pro Abschnitt (alle paar Sekunden). Der Test dafür (`frames_rebuilding_only_at_sections`) prüft in jedem Frame: Neubau genau dann, wenn der Ausschnitt wechselte, sonst nie.
+- **Bildrate:** Die abspielende Roll läuft mit 60 Hz (`App::ambient_fps(60.0)`) statt mit der vollen Rate des Displays; Eingaben (Ziehen) heben die Grenze auf. Der Display-Clock-Thread rechnet weiter mit ~120 Hz (kostet ~0,1 %).
+
+*Alternative verworfen:* Abschnitte als eigene Knoten gruppieren und alle mounten (kein Effekt, siehe oben); `memo` pro Abschnitt (spart View-Arbeit, die ohnehin nicht läuft, nicht die Paint-Arbeit).

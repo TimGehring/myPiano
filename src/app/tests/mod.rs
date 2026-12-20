@@ -37,6 +37,31 @@ fn runtime() -> Runtime<State> {
     rt
 }
 
+/// Spielt `frames` Frames zu je `dt` und prüft dabei die Regel aus [[0003-zeitachse-live-bindings]]:
+/// `view` läuft genau dann (einmal), wenn die Roll ihren Ausschnitt wechselt, sonst nie.
+/// Gibt die Zahl der Wechsel zurück.
+fn frames_rebuilding_only_at_sections(rt: &mut Runtime<State>, frames: usize, dt: f64) -> u32 {
+    let mut changes = 0;
+    for i in 0..frames {
+        let window = rt.state.roll_window.get();
+        let builds = rt.state.view_builds.get();
+        rt.frame(dt);
+        let built = rt.state.view_builds.get() - builds;
+        if rt.state.roll_window.get() == window {
+            assert_eq!(
+                built,
+                0,
+                "view lief in Frame {i} ohne Abschnittswechsel (Position {:.3})",
+                rt.state.clock.position()
+            );
+        } else {
+            assert_eq!(built, 1, "Abschnittswechsel in Frame {i}: genau ein Neubau");
+            changes += 1;
+        }
+    }
+    changes
+}
+
 fn space() -> KeyEvent {
     KeyEvent {
         key: Key::Text(" ".into()),

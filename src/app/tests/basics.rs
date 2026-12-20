@@ -287,23 +287,117 @@ fn unreadable_file_keeps_the_old_song_with_a_notice() {
     );
 }
 
+/// Wiedergabe baut die View nur an Abschnittsgrenzen der Roll neu (Schritt 17), dazwischen
+/// laufen Roll, Tasten und Zeit über die Live-Bindings.
 #[test]
-fn playback_does_not_rebuild_the_view() {
+fn playback_rebuilds_the_view_only_at_section_boundaries() {
     let mut rt = runtime();
+    let span = rt.state.roll_window.get().span_s;
+    assert!(span > 2.0, "ein Abschnitt = sichtbare Roll ({span} s)");
     rt.state.toggle_play();
     rt.frame(1.0 / 120.0);
-    let builds = rt.state.view_builds.get();
-    for _ in 0..240 {
-        rt.frame(1.0 / 120.0);
-    }
-    assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "view ran during playback"
-    );
+    let changes = frames_rebuilding_only_at_sections(&mut rt, 240, 1.0 / 120.0);
+    assert_eq!(changes, 0, "in den ersten 2 s keine Grenze");
     let pos = rt.state.clock.position();
     assert!((pos - 2.0).abs() < 0.05, "position {pos}");
     assert!(rt.state.live.roll_offset.get()[1] > 200.0);
+    // Fast der ganze Song (bis 23 s von 24; am Ende baut der Play-Button neu): ein Neubau pro
+    // Grenze, nie dazwischen.
+    let changes = frames_rebuilding_only_at_sections(&mut rt, 60 * 21, 1.0 / 60.0);
+    let expected = (rt.state.clock.position() / span).floor() as u32;
+    assert_eq!(changes, expected, "ein Neubau pro Abschnittsgrenze");
+}
+
+/// Gemountet sind nur die Noten um die Position; ein Seek holt die dortigen Noten, auch
+/// pausiert, und das Tempo ändert daran nichts.
+#[test]
+fn the_roll_mounts_only_the_notes_near_the_position() {
+    // Das Klavier-Solo: lang genug für mehrere Abschnitte (test.mid zeigt nur bis 12,5 s).
+    let mut rt = super::hands::piano_runtime();
+    // Die erste Note ab `at`.
+    let near = |rt: &Runtime<State>, at: f32| {
+        rt.state
+            .notes
+            .iter()
+            .position(|n| n.start >= at)
+            .map(|i| format!("note-{i}"))
+            .unwrap()
+    };
+    let span = rt.state.roll_window.get().span_s as f32;
+    let first = near(&rt, 0.5);
+    // Drei Abschnitte weiter: sicher außerhalb (gemountet sind zwei und ein halber).
+    let late_at = 3.0 * span;
+    let late = near(&rt, late_at);
+    assert!(rt.find(&first).is_some());
+    assert!(rt.find(&late).is_none(), "weit weg: nicht im Baum");
+    let all = rt.state.notes.len();
+    let mounted = (0..all)
+        .filter(|i| rt.find(&format!("note-{i}")).is_some())
+        .count();
+    assert!(mounted < all, "{mounted} von {all}");
+    rt.update(|s, _| s.seek(f64::from(late_at)));
+    rt.frame(0.0);
+    assert!(rt.find(&late).is_some(), "nach dem Seek da");
+    assert!(rt.find(&first).is_none());
+    assert_mounted_as_the_window_says(&rt);
+    // Halbes Tempo: weiter nur an Grenzen, die Noten folgen der Song-Zeit.
+    rt.update(|s, _| {
+        s.seek(1.0);
+        s.set_speed_pct(50.0);
+        s.toggle_play();
+    });
+    rt.frame(0.0);
+    let span = rt.state.roll_window.get().span_s;
+    let changes = frames_rebuilding_only_at_sections(&mut rt, 60 * 12, 1.0 / 60.0);
+    let pos = rt.state.clock.position();
+    assert!((pos - 7.0).abs() < 0.1, "halbes Tempo: {pos}");
+    assert_eq!(
+        changes,
+        ((pos / span).floor() - (1.0 / span).floor()) as u32
+    );
+    assert_mounted_as_the_window_says(&rt);
+}
+
+/// Genau die Noten im Baum, die der gebaute Ausschnitt mountet.
+fn assert_mounted_as_the_window_says(rt: &Runtime<State>) {
+    let window = rt.state.roll_window.get();
+    for (i, n) in rt.state.notes.iter().enumerate() {
+        let wanted = window.mounts(f64::from(n.start), f64::from(n.start + n.duration));
+        assert_eq!(
+            rt.find(&format!("note-{i}")).is_some(),
+            wanted,
+            "Note {i} bei {} s, Ausschnitt {window:?}",
+            n.start
+        );
+    }
+}
+
+/// Loop über mehrere Abschnitte: Der Sprung zurück zum Anfang baut einmal neu, und die Noten
+/// am Loop-Anfang sind schon vorher gemountet (kein Bild ohne Noten beim Sprung).
+#[test]
+fn a_loop_jump_rebuilds_once_and_its_start_is_already_mounted() {
+    let mut rt = runtime();
+    let span = rt.state.roll_window.get().span_s;
+    let (a, b) = (1.0, 1.0 + 3.0 * span);
+    rt.update(|s, _| {
+        s.set_loop(LoopSpan::new(a, b), true);
+        s.seek(b - 0.5);
+        s.toggle_play();
+    });
+    rt.frame(0.0);
+    let at_a = rt
+        .state
+        .notes
+        .iter()
+        .position(|n| f64::from(n.start) >= a)
+        .unwrap();
+    assert!(
+        rt.find(&format!("note-{at_a}")).is_some(),
+        "Loop-Anfang vorab gemountet"
+    );
+    let changes = frames_rebuilding_only_at_sections(&mut rt, 60, 1.0 / 60.0);
+    assert!(rt.state.clock.position() < b, "zurückgesprungen");
+    assert_eq!(changes, 1, "ein Neubau beim Sprung");
 }
 
 /// Über einen Akkordwechsel spielen (C → Am bei 18 s in test.mid): Die Texte wechseln über
@@ -327,18 +421,10 @@ fn chords_change_during_playback_without_rebuilding_the_view() {
     assert_eq!(&*rt.state.live.next_chord.get(), "Am");
     rt.state.toggle_play();
     rt.frame(1.0 / 120.0);
-    let builds = rt.state.view_builds.get();
-    for _ in 0..120 {
-        rt.frame(1.0 / 120.0);
-    }
+    frames_rebuilding_only_at_sections(&mut rt, 120, 1.0 / 120.0);
     assert!(rt.state.clock.position() > 18.0);
     assert_eq!(&*rt.state.live.chord.get(), "Am");
     assert_eq!(&*rt.state.live.next_chord.get(), "F");
-    assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "view ran during playback"
-    );
 }
 
 /// Ein Sichtbarkeits-Schalter rechnet die Akkorde nicht neu (geteilt, unabhängig von `mix`).

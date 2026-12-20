@@ -27,6 +27,43 @@ pub struct Engine<S> {
     channels: usize,
     applied: u64,
     callbacks: u64,
+    /// Stille-Wächter für den Song- und den Live-Synth (Ruhe-CPU, siehe [`Quiet`]).
+    song_quiet: Quiet,
+    live_quiet: Quiet,
+}
+
+/// Unter diesem Pegel (−100 dB) gilt ein Sample als Stille.
+const QUIET_LEVEL: f32 = 1e-5;
+/// So lange Stille ohne Befehl, bis ein Synth schlafen darf.
+const QUIET_AFTER_S: f64 = 0.5;
+
+/// Stille-Wächter: Liefert ein Synth [`QUIET_AFTER_S`] lang nur Stille und kam seitdem kein
+/// Befehl, wird er nicht mehr gerendert; die Engine schreibt Nullen. Der nächste Befehl weckt
+/// ihn (er rendert im selben Puffer weiter). Hall und Ausklang laufen also voll aus, und was
+/// eingefroren wird, ist nicht mehr zu hören. Spart im Stand das Rendern zweier Synths pro
+/// Puffer (Ruhe-CPU, Schritt 17).
+#[derive(Default)]
+struct Quiet {
+    /// Frames Stille seit dem letzten hörbaren Sample oder Befehl.
+    silent: usize,
+    asleep: bool,
+}
+
+impl Quiet {
+    fn wake(&mut self) {
+        self.silent = 0;
+        self.asleep = false;
+    }
+
+    /// Nach dem Rendern: Stille zählen; `may_sleep` (Song-Synth: nur im Stand).
+    fn observe(&mut self, left: &[f32], right: &[f32], limit: usize, may_sleep: bool) {
+        if left.iter().chain(right).all(|x| x.abs() < QUIET_LEVEL) {
+            self.silent += left.len();
+        } else {
+            self.silent = 0;
+        }
+        self.asleep = may_sleep && self.silent >= limit;
+    }
 }
 
 impl<S: Synth> Engine<S> {
@@ -52,6 +89,8 @@ impl<S: Synth> Engine<S> {
             channels: channels.max(1),
             applied: 0,
             callbacks: 0,
+            song_quiet: Quiet::default(),
+            live_quiet: Quiet::default(),
         }
     }
 
@@ -107,6 +146,12 @@ impl<S: Synth> Engine<S> {
         self.live.begin_buffer(playback_s, self.sample_rate);
         self.take_plans();
         while let Ok((seq, command)) = self.links.commands.pop() {
+            // Jeder Befehl kann den Song-Synth betreffen (Play, Seek, Lautstärke, Neuanschlag);
+            // der Live-Synth hört nur auf Töne vom Keyboard.
+            self.song_quiet.wake();
+            if matches!(command, Command::NoteInput { .. }) {
+                self.live_quiet.wake();
+            }
             self.play_live(command);
             self.transport.apply(command, &mut self.synth);
             self.applied = seq;
@@ -121,13 +166,29 @@ impl<S: Synth> Engine<S> {
         };
         let floor = self.transport.floor();
         let frames = data.len() / self.channels;
+        let quiet_limit = (QUIET_AFTER_S * self.sample_rate) as usize;
         for chunk in data.chunks_mut(MAX_FRAMES * self.channels) {
             let n = chunk.len() / self.channels;
             let (left, right) = (&mut self.left[..n], &mut self.right[..n]);
-            self.transport
-                .render(self.sample_rate, &mut self.synth, left, right);
+            let playing = self.transport.is_playing();
+            if self.song_quiet.asleep && !playing {
+                // Im Stand rückt `Transport::render` nichts vor, es rendert nur den Synth.
+                left.fill(0.0);
+                right.fill(0.0);
+            } else {
+                self.transport
+                    .render(self.sample_rate, &mut self.synth, left, right);
+                self.song_quiet.observe(left, right, quiet_limit, !playing);
+            }
             let (live_left, live_right) = (&mut self.live_left[..n], &mut self.live_right[..n]);
-            self.live.render(live_left, live_right);
+            if self.live_quiet.asleep {
+                live_left.fill(0.0);
+                live_right.fill(0.0);
+            } else {
+                self.live.render(live_left, live_right);
+                self.live_quiet
+                    .observe(live_left, live_right, quiet_limit, true);
+            }
             for i in 0..n {
                 left[i] += live_left[i];
                 right[i] += live_right[i];

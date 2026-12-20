@@ -6,6 +6,7 @@ mod hooks;
 mod keyboard;
 mod open_song;
 mod persist;
+mod roll_window;
 pub mod scenes;
 mod shortcuts;
 mod sound;
@@ -43,6 +44,7 @@ pub(crate) use hooks::*;
 pub use keyboard::*;
 pub(crate) use open_song::*;
 pub use persist::*;
+pub use roll_window::RollWindow;
 pub use shortcuts::*;
 pub use sound::*;
 pub use transport::*;
@@ -165,8 +167,10 @@ pub struct State {
     wake: Option<Waker>,
     /// `--sync-test`: Messwerte drucken, sobald der Ton läuft.
     pub(crate) sync_test: bool,
-    /// Zählt `view()`-Aufrufe (Test: keine Rebuilds während der Wiedergabe).
+    /// Zählt `view()`-Aufrufe (Test: Rebuilds während der Wiedergabe nur an Abschnittsgrenzen).
     pub view_builds: Cell<u32>,
+    /// Der Ausschnitt der Roll, den `view` zuletzt gebaut hat (siehe `roll_window`).
+    pub roll_window: Cell<RollWindow>,
     /// Taktgrenzen des Songs (Loop-Raster, Sprünge um einen Takt, Taktstriche).
     pub bars: Arc<Bars>,
     /// Loop A–B, auch wenn er aus ist (dann blass auf der Leiste).
@@ -307,6 +311,7 @@ impl State {
             wake: None,
             sync_test: false,
             view_builds: Cell::new(0),
+            roll_window: Cell::new(RollWindow::default()),
             bars,
             loop_range: None,
             loop_on: false,

@@ -135,7 +135,18 @@ pub fn frame(f: &rune::FrameEncoded) {
     if !FIRST_FRAME.swap(true, Ordering::Relaxed) {
         event("first_frame", &[("upd", upd), ("enc", enc)], &[]);
     }
-    event("frame", &[("upd", upd), ("enc", enc)], &[]);
+    let builds = f64::from(VIEW_BUILDS.swap(0, Ordering::Relaxed));
+    event("frame", &[("upd", upd), ("enc", enc), ("vb", builds)], &[]);
+}
+
+static VIEW_BUILDS: AtomicU32 = AtomicU32::new(0);
+
+/// `view` lief (gezählt bis zum nächsten gezeichneten Frame, dort als `vb` im Ereignis): So
+/// sind Frames mit Neubau, etwa am Abschnittswechsel der Roll, von den übrigen zu trennen.
+pub fn view_built() {
+    if on() {
+        VIEW_BUILDS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 // ───────────────────────────── Display-Clock ─────────────────────────────

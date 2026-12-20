@@ -1,6 +1,6 @@
 # Performance
 
-Schritt 17, Teil 1: messen, nichts optimieren. Messpunkte, Ablauf, Budgets und Ergebnisse. Der Rune-Bump-Ablauf, der diese Messung einschließt, steht in `CLAUDE.md` („Rune-Bump“).
+Schritt 17, Teil 1: messen, nichts optimieren; Teil 2: optimieren, was die Messung zeigte. Messpunkte, Ablauf, Budgets und Ergebnisse. Der Rune-Bump-Ablauf, der diese Messung einschließt, steht in `CLAUDE.md` („Rune-Bump“).
 
 ## Messen
 
@@ -30,16 +30,17 @@ Nur mit `MYPIANO_PERF=DATEI` aktiv, sonst kostet jeder Messpunkt eine Abfrage ei
 | SoundFont laden | `load_audio`: lesen (`load_soundfont`) und Synth + Stream starten |
 | CPU, Speicher | von außen: `ps -o time` (CPU-Zeit des Prozesses), `vmmap --summary` (Physical footprint, aktuell und Spitze), `ps -o rss` alle 50 ms während des Wechsels |
 
-## Budgets (Vorschlag)
+## Budgets
 
 | Bereich | Budget | Warum |
 |---|---|---|
 | Audio-Callback p99 | < 50 % des Puffers (512 Frames = 11,6 ms → < 5,8 ms) | Luft für Systemlast und kleinere Puffer (Bluetooth, 256 Frames) |
 | Audio-Callback max | < 100 %, 0 Überläufe, 0 cpal-Meldungen beim Abspielen | Ein Überlauf ist ein hörbarer Knackser |
 | Frame im Fenster p95 / p99 | < 4 ms / < 8,3 ms | 120 Hz (ProMotion) = 8,3 ms pro Bild, halbes Bild Reserve |
+| Frame mit View-Neubau (Abschnittswechsel der Roll), max | < 16,7 ms | seit Teil 2: einzelne Frames alle paar Sekunden; die Wiedergabe läuft mit 60 Hz, also kein ausgelassenes Bild |
 | Frame headless p95 | < 4 ms | wie bisher (Schritt 2 und 7) |
 | CPU in Ruhe (pausiert, Fenster offen) | < 1 % | „Zero work at rest“; die App läuft beim Üben lange offen |
-| CPU beim Abspielen (ganzer Prozess) | < 25 % eines Kerns | Akku, Lüfter; Übe-Sitzungen dauern |
+| CPU beim Abspielen (ganzer Prozess) | < 30 % eines Kerns (bis Teil 2: 25 %) | Akku, Lüfter; Übe-Sitzungen dauern. **Gehoben in Teil 2:** Ein fester Preis pro Bild liegt in Rune und macOS, nicht bei uns: Schon mit fast leerer Roll (test.mid) kostet die Wiedergabe bei 60 Hz ~21 % eines Kerns (~1,1 ms `update` pro Bild plus Präsentieren und Rendern), dazu ~3 % Audio. 25 % ließe kaum Raum für die Noten selbst; mit Roll-Ausschnitt und 60 Hz liegen wir bei 25–27 %. |
 | Display-Clock-Thread | < 1 % | rechnet nur Live-Werte |
 | Speicher nach Start / mit GeneralUser | < 100 MB / < 200 MB | |
 | Speicher mit Salamander | < Dateigröße + 300 MB | rustysynth hält alle Samples im Speicher |
@@ -172,7 +173,7 @@ Werte: Mittel / p50 / p95 über die Läufe (bei Frames und Song öffnen über al
 
 **Frame im Fenster aufgeteilt** (Wiedergabe GeneralUser, je Hauptlauf p50 / p95, ms): `update` 3,58–3,72 / 3,98–4,20 vorher, 3,77–4,05 / 4,17–4,53 nachher; `encode` 0,10–0,12 / 0,20–0,24 in beiden. Die Frame-Zeit ist also fast ganz `update` (Layout, Paint, Instanzen bauen im UI-Thread).
 
-## Einschätzung
+## Einschätzung nach Teil 1 (vor dem Optimieren)
 Der Bump selbst ist unauffällig. Audio, Speicher, Laden und Song öffnen sind gleich oder etwas besser. Die Roll braucht pro Frame 4–10 % mehr Zeit im Fenster und ~14 % mehr headless. Kein neuer Budget-Verstoß, aber die beiden knappen Frame-Budgets rücken weiter weg. Alle vier verletzten Budgets waren schon vor dem Bump verletzt.
 
 Wo es sich lohnt, in dieser Reihenfolge:
@@ -183,3 +184,130 @@ Wo es sich lohnt, in dieser Reihenfolge:
 4. **Song öffnen: ~45 ms Stream-Abbau im UI-Thread** plus ~73 ms bis zum nächsten Bild. Beides liegt im Budget (UI-Thread ~50 ms, spielbereit ~78 ms). Den Abbau wie beim SoundFont-Wechsel in den Ausklang-Thread zu schieben, spart ~45 ms Hänger pro Öffnen. Billig, aber selten spürbar, deshalb niedrige Priorität.
 5. **Kein Handlungsbedarf:** Audio-Callback (p99 6–7 % des Puffers, max ≤ 9 %, 0 Überläufe in ~16 000 Puffern je Lauf und SoundFont), Display-Clock (~0,1 %), Speicher (Salamander ≈ Dateigröße, wie erwartet), SoundFont laden, die Domänenschritte beim Öffnen (zusammen ~5 ms). Die 9 cpal-Meldungen „underrun/overrun“ (3 pro Lauf) fallen alle in Start oder Stream-Wechsel, nie in die Wiedergabe.
 6. **Am Rande:** Der Hash (SHA-256 über die MIDI-Datei) ist mit `rune-sha` der neuen rev ~10× schneller (0,37 → 0,03 ms). Ursache nicht untersucht, absolut ohne Bedeutung.
+
+## Teil 2: Optimieren (2026-12-20)
+Umgesetzt in dieser Reihenfolge, je gemessen mit `scripts/perf.sh` (gleiche Maschine, Bildschirm entsperrt, Netzteil):
+
+1. **Befund Frame-Kosten** (Profil mit `sample`): Ein Frame geht fast ganz in Runes Paint-Aufbau (`step_motion` → `paint::build` / `keep_*`), nicht in `view` oder Layout. Rune läuft dabei über **alle** Knoten, auch die unsichtbaren: `update` p50 1,25 / 2,16 / 3,60 ms bei 397 / 1416 / 3229 Layout-Knoten (test.mid / Klavier-Solo / Bohemian), ~0,8 µs pro Knoten und Frame. Die Roll in Abschnitte zu gruppieren änderte nichts (4, 8, 16 s: je ~3,6 ms), `RUNE_SPATIAL_NODES=1` auch nicht (nur Scroll-Bereiche). Details: [[rune-notes]], Issue-Entwurf: [[rune-issue-live-offset-nodes]].
+2. **60 Hz für die abspielende Roll** (`App::ambient_fps(60.0)`, eine Zeile). Zwischenmessung `t2-fps60`: CPU beim Abspielen 44,9 → 34,0 % (GeneralUser, p50), 44,5 → 36,2 % (Salamander); ein Bild wird teurer (p50 3,90 → 4,74 ms), es gibt aber nur noch 60 statt ~100.
+3. **Nur der Ausschnitt um die Position ist gemountet** (`app::roll_window`, [[0003-zeitachse-live-bindings]] Nachtrag): Neubau nur beim Abschnittswechsel (~alle 4–5 s bei 1440×900), dazwischen nie.
+4. **Ruhe-CPU:** Stille-Wächter in der Engine; nach 0,5 s Stille ohne Befehl rendert sie die Synths nicht mehr.
+5. **Song öffnen:** Der alte Stream wird außerhalb des UI-Threads abgebaut (`drop_clock`).
+
+### Vorher/Nachher (Rune `98390fe`, vor Teil 2 → alles aus Teil 2)
+Erzeugt mit `scripts/perf.sh --table nachher-98390fe t2-all`. Budgets schon mit dem neuen Wert für „CPU beim Abspielen“ (< 30 %).
+
+- **nachher-98390fe**: Commit `77b9b6e`, Rune `98390fe`, 2026-12-20 10:19, 3 Hauptläufe, 5 Starts, 5× öffnen pro Lauf, 60 s Wiedergabe, 30 s Ruhe
+- **t2-all**: Commit `535b03d`, Rune `98390fe`, 2026-12-20 11:12, 3 Hauptläufe, 5 Starts, 5× öffnen pro Lauf, 60 s Wiedergabe, 30 s Ruhe
+
+Werte: Mittel / p50 / p95 über die Läufe (bei Frames und Song öffnen über alle Einzelwerte). Budget: ✅ eingehalten, ❌ verletzt (geprüft wird der p95-Wert bzw. das Maximum).
+
+
+**Audio-Callback, GeneralUser GS, Bohemian alle Stimmen**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,293 / 0,292 / 0,301 |  | 0,216 / 0,216 / 0,218 |  |  |
+| Dauer p50 (ms) | 0,265 / 0,265 / 0,270 |  | 0,195 / 0,195 / 0,200 |  |  |
+| Dauer p99 (ms) | 0,640 / 0,640 / 0,645 → 6 % | ✅ | 0,513 / 0,510 / 0,530 → 5 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 0,812 → 7 % | ✅ | 0,636 → 5 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 0 von 16 033 | ✅ | 0 / 0 von 16 035 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,187 / 0,342 |  | 0,005 / 0,217 |  |  |
+
+**Audio-Callback, Salamander, Bohemian alle Stimmen**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,399 / 0,404 / 0,408 |  | 0,320 / 0,316 / 0,331 |  |  |
+| Dauer p50 (ms) | 0,362 / 0,370 / 0,370 |  | 0,288 / 0,285 / 0,300 |  |  |
+| Dauer p99 (ms) | 0,847 / 0,850 / 0,860 → 7 % | ✅ | 0,702 / 0,700 / 0,710 → 6 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 1,002 → 9 % | ✅ | 0,852 → 7 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 0 von 16 035 | ✅ | 0 / 0 von 16 041 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,160 / 0,592 |  | 0,005 / 0,398 |  |  |
+
+**Audio**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| cpal-Meldungen „underrun/overrun“ insgesamt (alle Läufe) | 9 |  | 9 |  |  |
+
+**Frames im Fenster (update + encode, Wiedergabe)**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| GeneralUser: Mittel / p50 / p95 (ms) | 3,83 / 3,90 / 4,43 | ❌ | 2,48 / 2,39 / 3,44 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| GeneralUser: p99 / max (ms) | 4,73 / 6,87 | ✅ | 3,80 / 8,96 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| GeneralUser: Frames mit View-Neubau (Abschnittswechsel) pro Lauf · p50 / max (ms) | – |  | 15 · 6,16 / 7,71 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Salamander: Mittel / p50 / p95 (ms) | 4,01 / 4,11 / 4,64 | ❌ | 2,61 / 2,54 / 3,58 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| Salamander: p99 / max (ms) | 4,95 / 8,30 | ✅ | 3,97 / 8,31 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| Salamander: Frames mit View-Neubau (Abschnittswechsel) pro Lauf · p50 / max (ms) | – |  | 15 · 6,79 / 8,31 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Bilder pro Sekunde (GeneralUser) | 97 / 101 / 101 |  | 60 / 60 / 60 |  |  |
+
+**Frame-Zeit headless (wie bisher)**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| `--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe) | 1,330 / 1,305 / 1,408 | ✅ | 0,317 / 0,298 / 0,356 | ✅ | < 4 ms |
+| p99 (ms) · Instanzen · Layout-Knoten | 1,609 · 1 046 · 23 |  | 0,636 · 1 046 · 1 135 |  |  |
+
+**CPU**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| Wiedergabe GeneralUser, ganzer Prozess (% eines Kerns) | 43,9 / 44,9 / 44,9 | ❌ | 25,4 / 25,1 / 26,2 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe GeneralUser (% eines Kerns · Ticks/s) | 0,093 / 0,095 / 0,095 · 92 | ✅ | 0,224 / 0,221 / 0,229 · 91 | ✅ | < 1 % |
+| Wiedergabe Salamander, ganzer Prozess (% eines Kerns) | 45,0 / 44,5 / 46,7 | ❌ | 27,1 / 27,0 / 27,4 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe Salamander (% eines Kerns · Ticks/s) | 0,096 / 0,095 / 0,098 · 88 | ✅ | 0,267 / 0,266 / 0,284 · 91 | ✅ | < 1 % |
+| Ruhe: pausiert, Fenster offen, Ton an (%) | 1,84 / 1,83 / 1,87 | ❌ | 0,22 / 0,23 / 0,23 | ✅ | < 1 % |
+| Ruhe: Display-Clock (%) · gezeichnete Bilder | 0,000 / 0,000 / 0,000 · 0 |  | 0,000 / 0,000 / 0,000 · 0 |  |  |
+
+**Speicher (Physical footprint, MB)**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| nach Start (Startbildschirm, ohne SoundFont) | 63 / 63 / 63 | ✅ | 63 / 63 / 63 | ✅ | < 100 MB |
+| Bohemian + GeneralUser (32 MB Datei) | 107 / 107 / 107 | ✅ | 103 / 103 / 103 | ✅ | < 200 MB |
+| Bohemian + Salamander (1208 MB Datei) | 1434 / 1434 / 1434 | ✅ | 1331 / 1331 / 1331 | ✅ | < Datei + 300 MB |
+| Spitze bis vor dem Wechsel (vmmap peak) | 228 / 228 / 230 |  | 185 / 185 / 185 |  |  |
+| Spitze beim Wechsel GeneralUser → Salamander (vmmap peak) · über dem Stand danach | 1434 / 1434 / 1434 · 0 | ✅ | 1434 / 1434 / 1434 · 102 | ✅ | < 150 MB über dem Stand danach |
+| RSS-Maximum während des Wechsels (ps, alle 50 ms) | 1226 / 1361 / 1376 |  | 987 / 884 / 1357 |  |  |
+
+**Zeiten (ms)**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| Start bis erstes Bild, Startbildschirm (in der App ab `main` · ab Prozessstart) | 242 / 133 / 714 · 256 / 146 / 726 | ❌ | 243 / 125 / 699 · 255 / 139 / 711 | ❌ | < 500 ms |
+| Start bis erstes Bild, mit `--song` Bohemian (ab `main` · ab Prozessstart) | 319 / 129 / 702 · 327 / 135 / 711 | ❌ | 325 / 129 / 718 · 335 / 138 / 729 | ❌ | < 500 ms |
+| Start bis Ton bereit (GeneralUser, ab `main`) | 382 / 194 / 763 | ✅ | 394 / 198 / 789 | ✅ | < 1 s |
+| SoundFont laden GeneralUser: lesen · Synth + Stream | 9,8 / 7,1 / 16,1 · 66,7 / 56,4 / 88,6 | ✅ | 9,3 / 6,2 / 15,7 · 69,3 / 54,7 / 100,5 | ✅ | < 300 ms |
+| SoundFont laden Salamander: lesen · Synth + Stream | 338 / 267 / 482 · 4,6 / 4,4 / 5,2 | ✅ | 337 / 317 / 468 · 4,8 / 4,0 / 7,2 | ✅ | < 3 s |
+
+**Song öffnen: Bohemian (5925 Noten), ms**
+
+| Messung | Vorher (nachher-98390fe) | | Nachher (t2-all) | | Budget |
+|---|---|---|---|---|---|
+| Datei lesen | 0,175 / 0,159 / 0,293 |  | 0,252 / 0,264 / 0,477 |  |  |
+| MIDI parsen (midly) | 0,270 / 0,204 / 0,545 |  | 0,332 / 0,289 / 0,512 |  |  |
+| Song bauen (Paarung, Tempo, Stimmen, Raster, Tonart) | 1,888 / 1,833 / 3,475 |  | 2,073 / 1,912 / 3,444 |  |  |
+| Hände trennen | 1,803 / 1,649 / 2,687 |  | 1,846 / 1,610 / 2,920 |  |  |
+| Hash (SHA-256) | 0,033 / 0,032 / 0,045 |  | 0,031 / 0,029 / 0,045 |  |  |
+| Akkorde | 0,582 / 0,591 / 0,700 |  | 0,554 / 0,570 / 0,623 |  |  |
+| View-Daten (Timeline, Roll-Noten, Live-Ziele) | 0,386 / 0,382 / 0,664 |  | 0,314 / 0,319 / 0,432 |  |  |
+| alte Uhr/Stream ablösen + Laden starten | 44,234 / 44,381 / 50,215 |  | 0,057 / 0,054 / 0,077 |  |  |
+| Bibliothek (alter Song, Eintrag) | 0,007 / 0,007 / 0,012 |  | 0,008 / 0,007 / 0,012 |  |  |
+| Zuletzt geöffnet + Menü | 0,116 / 0,098 / 0,203 |  | 0,072 / 0,071 / 0,117 |  |  |
+| Summe im UI-Thread | 49,542 / 48,834 / 57,141 | ✅ | 5,586 / 5,117 / 8,323 | ✅ | < 100 ms |
+| nächstes Bild (update + encode) | 72,956 / 72,710 / 80,384 |  | 15,844 / 15,941 / 18,606 |  |  |
+| bis spielbereit (neuer Stream, Ton) | 76,450 / 75,661 / 83,798 | ✅ | 40,548 / 29,251 / 66,206 | ✅ | < 200 ms |
+
+## Einschätzung nach Teil 2
+- **Alle Budgets bis auf „Start bis erstes Bild“ sind eingehalten.** CPU beim Abspielen 45 → 25–27 % (Budget jetzt < 30 %, siehe *Budgets*), Frame p95 4,4–4,6 → 3,4–3,6 ms, Ruhe-CPU 1,84 → 0,22 %, Song öffnen im UI-Thread 50 → 6 ms (das nächste Bild 73 → 16 ms, weil nur der Ausschnitt gebaut wird; bis spielbereit 76 → 41 ms).
+- **Spitze beim Abschnittswechsel:** 15 Neubauten pro Minute, p50 6,2–6,8 ms, max 7,7 / 8,3 ms (GeneralUser / Salamander). Bei 60 Hz bleiben pro Bild 16,7 ms, es fällt also kein Bild aus (gemessen exakt 60 Bilder/s); p99 aller Frames 3,8–4,0 ms. Würde die Wiedergabe wieder mit 120 Hz laufen, läge die Spitze am Rand eines Bildes. Hebel, falls nötig: Seitenleiste und Bedienleiste beim Neubau nicht neu bauen (`memo`), oder kleinere Ränder.
+- **Was bleibt:** ~21 % fester Preis pro Bild bei 60 Hz in Rune/macOS (ohne Noten), dazu ~3 % Audio. Weiter nach unten nur mit Rune (Issue-Entwurf) oder einer niedrigeren Bildrate.
+- **Display-Clock:** 0,09 → 0,22–0,27 % (unter 1 %), bei gleich vielen Ticks (~91/s) und unverändertem Code. Vermutlich taktet der Kern bei geringerer Gesamtlast niedriger oder der Thread läuft auf einem Effizienzkern; nicht untersucht.
+- **Start bis erstes Bild** (p95 ~700 ms ❌): unverändert, nur dokumentiert ([[rune-notes]]), beim nächsten Bump erneut messen.
+

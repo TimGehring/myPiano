@@ -168,8 +168,8 @@ impl State {
         let t = Instant::now();
         if let Driver::Threaded { switch, .. } = &self.driver {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
-            // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
-            switch.switch_to(Arc::new(WallClock::new()));
+            // alten Song. Sie (und ihr Stream) fällt sofort, aber nicht im UI-Thread.
+            super::sound::drop_clock(switch.switch_to(Arc::new(WallClock::new())));
             self.audio_live = false;
             self.fonts.load_kind = LoadKind::Start;
             // Ohne Waker lief `setup` noch nicht (Datei per Finder beim Start, `on_open_files`

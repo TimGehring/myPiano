@@ -68,6 +68,10 @@ pub use app::{
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
+/// Obergrenze der Bildrate für Bewegung ohne Eingabe (`App::ambient_fps`), also die
+/// abspielende Roll.
+const PLAYBACK_FPS: f32 = 60.0;
+
 fn main() {
     // Messpunkte nur mit `MYPIANO_PERF=DATEI` (`scripts/perf.sh`), sonst ohne Wirkung.
     perf::init();
@@ -111,7 +115,12 @@ fn main() {
         .titlebar(rune::Titlebar::new(style::TOOLBAR_H))
         .on_key_capture(on_key_capture)
         .on_open_files(on_open_files)
-        .on_quit(on_quit);
+        .on_quit(on_quit)
+        // Die abspielende Roll ist Bewegung ohne Eingabe: 60 Hz statt der vollen Rate des
+        // Displays (ProMotion bis 120 Hz). Spart ~11 Punkte CPU beim Abspielen; was Maus und
+        // Tastatur steuern (Ziehen auf der Leiste), läuft weiter mit voller Rate
+        // (siehe docs/performance.md, Schritt 17 Teil 2).
+        .ambient_fps(PLAYBACK_FPS);
     let app = if perf::on() {
         app.on_frame_encoded(perf::frame)
     } else {

@@ -286,6 +286,8 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_gu_dc_cpu"], r["play_gu_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_gu"] = [f["upd"] + f["enc"] for f in frames]
+        # Frames, in denen `view` neu lief (Abschnittswechsel der Roll, Schritt 17 Teil 2)
+        r["rebuild_frames_gu"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) > 0]
         r["frames_gu_hz"] = len(frames) / ((b - a) / 1000)
         r["audio_errors_gu"] = len(ev_between(ev, "audio_error", a, b))
 
@@ -341,6 +343,7 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_sal_dc_cpu"], r["play_sal_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_sal"] = [f["upd"] + f["enc"] for f in frames]
+        r["rebuild_frames_sal"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) > 0]
         r["audio_errors_sal"] = len(ev_between(ev, "audio_error", a, b))
     finally:
         app.quit()
@@ -432,10 +435,15 @@ BUDGETS = {
     "audio_errors": (0, "0"),
     "frame_p95": (4.0, "< 4 ms (½ Frame bei 120 Hz)"),
     "frame_p99": (8.3, "< 8,3 ms (1 Frame bei 120 Hz)"),
+    # Einzelne Frames mit View-Neubau (Abschnittswechsel der Roll), alle paar Sekunden: Die
+    # Wiedergabe läuft mit 60 Hz, ein Bild darf also nicht länger als 16,7 ms dauern.
+    "rebuild_frame": (16.7, "< 16,7 ms (1 Bild bei 60 Hz)"),
     "headless_p95": (4.0, "< 4 ms"),
     "dc_cpu": (1.0, "< 1 %"),
     "rest_cpu": (1.0, "< 1 %"),
-    "play_cpu": (25.0, "< 25 % (¼ Kern)"),
+    # Schritt 17 Teil 2: von 25 auf 30 % gehoben, fester Preis pro Bild in Rune/macOS
+    # (docs/performance.md, „Budgets“).
+    "play_cpu": (30.0, "< 30 %"),
     "mem_start": (100.0, "< 100 MB"),
     "mem_gu": (200.0, "< 200 MB"),
     "mem_sal_over_file": (300.0, "< Datei + 300 MB"),
@@ -476,6 +484,10 @@ def collect(res):
     for name in ("gu", "sal"):
         fr = sorted(x for r in mains for x in r[f"frames_{name}"])
         m[f"frames_{name}_p99"] = pct(fr, 0.99) if fr else None
+        # Ältere Ergebnisse (vor Schritt 17 Teil 2) haben keine Neubau-Frames.
+        rb = [x for r in mains for x in r.get(f"rebuild_frames_{name}", [])]
+        m[f"rebuild_{name}"] = summary(rb) if rb else None
+        m[f"rebuild_{name}_n"] = len(rb) / len(mains) if any(f"rebuild_frames_{name}" in r for r in mains) else None
     m["frames_gu_hz"] = summary([r["frames_gu_hz"] for r in mains])
     m["audio_errors_total"] = sum(r["audio_errors_total"] for r in mains)
     m["rest_cpu"] = summary([r["rest_cpu"] for r in mains])
@@ -546,6 +558,10 @@ def rows(m):
         f = m[f"frames_{name}"]
         out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: Mittel / p50 / p95 (ms)", triple(f), f["p95"] if f else None, "frame_p95"))
         out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: p99 / max (ms)", f"{fmt(m[f'frames_{name}_p99'])} / {fmt(f['max'] if f else None)}", m[f"frames_{name}_p99"], "frame_p99"))
+        rb, rb_n = m.get(f"rebuild_{name}"), m.get(f"rebuild_{name}_n")
+        out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: Frames mit View-Neubau (Abschnittswechsel) pro Lauf · p50 / max (ms)",
+                    f"{fmt(rb_n, 0)} · {fmt(rb['p50'] if rb else None)} / {fmt(rb['max'] if rb else None)}" if rb_n is not None else "–",
+                    rb["max"] if rb else None, "rebuild_frame"))
     out.append(("Frames im Fenster (update + encode, Wiedergabe)", "Bilder pro Sekunde (GeneralUser)", triple(m["frames_gu_hz"], 0), None, None))
     hl = (m["headless_mean"], m["headless_p50"], m["headless_p95"])
     out.append(("Frame-Zeit headless (wie bisher)", "`--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe)",

@@ -11,6 +11,11 @@ path = "src/main.rs"
 
 # Workspace: dieses Paket (die App, Wurzel wegen `rune bundle` und Pfaden) und der Kern.
 # `default-members`, damit `cargo test` auch die Tests des Kerns laufen lässt.
+# Minimalbeispiel für den vorbereiteten Rune-Issue (docs/rune-issue-live-offset-nodes.md).
+[[example]]
+name = "live-offset-nodes"
+path = "tools/rune-issue/live_offset_nodes.rs"
+
 [workspace]
 members = [".", "crates/mypiano-core"]
 default-members = [".", "crates/mypiano-core"]

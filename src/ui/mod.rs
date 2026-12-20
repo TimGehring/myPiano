@@ -13,6 +13,7 @@ use rune::{
     canvas, col, el, icon, row, text,
 };
 
+use crate::app::RollWindow;
 use crate::hands::HandMode;
 use crate::icons;
 use crate::keys::{KeyLayout, is_black};
@@ -113,6 +114,10 @@ impl Metrics {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.view_builds.set(s.view_builds.get() + 1);
+    crate::perf::view_built();
+    // Ohne Roll (Willkommen, Startbildschirm) prüft `poll` keinen Ausschnitt; `note_roll`
+    // setzt ihn.
+    s.roll_window.set(RollWindow::default());
     // Ampel: Rune misst die rechte Kante des Zoom-Knopfs (0 im Vollbild). Davon geht der
     // Innenabstand der Leiste schon ab, der Rest kommt als Freiraum vor „Öffnen“.
     let insets = cx.chrome_insets();

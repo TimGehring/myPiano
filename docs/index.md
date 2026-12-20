@@ -5,6 +5,7 @@
 - [[architecture-refactoring|Architektur-Refactoring (Schritt 12, Plan)]]
 - [[rune-notes|Rune-Notizen]]
 - [[performance|Performance (Schritt 17)]]
+- [[rune-issue-live-offset-nodes|Rune-Issue-Entwurf: Paint über alle Knoten (nicht abgeschickt)]]
 - Entscheidungen:
   - [[0001-midi-statt-audio]]
   - [[0002-rune-gepinnt]]

@@ -159,7 +159,8 @@ fn an_old_entry_gets_standard_volumes() {
     assert_eq!(s.mix[hands.left], VoiceMix::ACCOMPANYING);
 }
 
-/// Markierungen: an jedem Wechsel der geglätteten Akkord-Zeitleiste eine Linie, Etikett mit
+/// Markierungen: an jedem Wechsel der geglätteten Akkord-Zeitleiste (im gemounteten
+/// Ausschnitt) eine Linie, Etikett mit
 /// dem Namen am linken Rand, Unterkante auf der Linie; Abstände wie die Zeiten (auch nach
 /// dem Tempowechsel bei 4 s in test.mid), Wechsel auf Schlägen.
 #[test]
@@ -176,6 +177,9 @@ fn chord_marks_sit_at_the_chord_changes() {
     let marks = s.chords.marks(f64::from(style::CHORD_MARK_GAP / pps));
     assert_eq!(marks.len(), spans.len());
     let beats: Vec<f64> = s.song.beats.iter().map(|b| b.time_s).collect();
+    // Gemountet ist nur der Ausschnitt um die Position (Schritt 17); er reicht über 4 s.
+    let window = s.roll_window.get();
+    assert!(window.mounts(4.5, 4.5));
     for (i, mark) in marks.iter().enumerate() {
         assert_eq!(mark.time, spans[i].start);
         assert!(
@@ -183,6 +187,13 @@ fn chord_marks_sit_at_the_chord_changes() {
             "Wechsel auf einem Schlag: {}",
             mark.time
         );
+        if !window.mounts(mark.time, mark.time) {
+            assert!(
+                rt.find(&format!("chord-line-{i}")).is_none(),
+                "weit weg: nicht im Baum"
+            );
+            continue;
+        }
         let line = rect(&rt, &format!("chord-line-{i}"));
         let first = rect(&rt, "chord-line-0");
         let expected = (mark.time - marks[0].time) as f32 * pps;
@@ -233,9 +244,10 @@ fn the_aa_menu_switches_labels_and_saves_them_globally() {
     assert!(!rt.state.show_chord_marks && !rt.state.show_note_names);
 }
 
-/// Mit Akkord-Markierungen und Lautstärken: 0 View-Rebuilds während der Wiedergabe.
+/// Mit Akkord-Markierungen und Lautstärken: View-Rebuilds während der Wiedergabe nur an
+/// Abschnittsgrenzen der Roll.
 #[test]
-fn chord_marks_do_not_rebuild_the_view_during_playback() {
+fn chord_marks_rebuild_the_view_only_at_section_boundaries() {
     let mut rt = piano_runtime();
     change(&mut rt, |s| {
         s.show_chord_marks = true;
@@ -244,15 +256,7 @@ fn chord_marks_do_not_rebuild_the_view_during_playback() {
     });
     assert!(rt.find("chord-line-0").is_some());
     rt.frame(1.0 / 120.0);
-    let builds = rt.state.view_builds.get();
-    for _ in 0..(120 * 4) {
-        rt.frame(1.0 / 120.0);
-    }
-    assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "view ran during playback"
-    );
+    frames_rebuilding_only_at_sections(&mut rt, 120 * 4, 1.0 / 120.0);
 }
 
 // ─────────── Teil 2: Tonart und Schreibweise ───────────

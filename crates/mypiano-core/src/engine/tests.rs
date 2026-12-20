@@ -16,6 +16,8 @@ pub(crate) struct FakeSynth {
     events: Vec<MidiEvent>,
     /// Rendert Stille (der Live-Synth im Test), sonst konstant ±0,25.
     silent: bool,
+    /// Wie oft `render` lief (Stille-Wächter).
+    renders: usize,
 }
 
 impl FakeSynth {
@@ -32,6 +34,7 @@ impl Synth for FakeSynth {
         self.events.push(event);
     }
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.renders += 1;
         let level = if self.silent { 0.0 } else { 0.25 };
         left.fill(level);
         right.fill(-level);
@@ -800,6 +803,74 @@ fn seeking_while_paused_strikes_nothing_until_play() {
     clock.play();
     engine.process(&mut data, 0.01, 0.0);
     assert!(engine.synth.events.contains(&MidiEvent::NoteOn {
+        channel: 0,
+        key: 60,
+        velocity: 100
+    }));
+}
+
+/// Ruhe-CPU: Im Stand liefert der Song-Synth nach dem Ausklang nur Stille. Nach 0,5 s wird er
+/// nicht mehr gerendert (Nullen), und der nächste Befehl weckt ihn im selben Puffer.
+#[test]
+fn a_silent_paused_synth_sleeps_until_the_next_command() {
+    let (mut engine, clock, _) = setup(2);
+    engine.synth.silent = true;
+    let mut data = vec![1.0; 480 * 2]; // 10 ms
+    for _ in 0..60 {
+        engine.process(&mut data, 0.0, 0.0);
+    }
+    let asleep = engine.synth.renders;
+    for _ in 0..10 {
+        engine.process(&mut data, 0.0, 0.0);
+    }
+    assert_eq!(engine.synth.renders, asleep, "schläft nach 0,5 s Stille");
+    assert!(data.iter().all(|&x| x == 0.0), "schreibt Stille");
+    // Auch ein Befehl ohne Ton (Seek im Stand) weckt ihn: Lautstärke, Reset usw. gehen an den Synth.
+    clock.seek(1.0);
+    engine.process(&mut data, 0.0, 0.0);
+    assert!(engine.synth.renders > asleep, "ein Befehl weckt ihn");
+    clock.play();
+    for _ in 0..100 {
+        let before = engine.synth.renders;
+        engine.process(&mut data, 0.0, 0.0);
+        assert!(
+            engine.synth.renders > before,
+            "während der Wiedergabe schläft er nie, auch bei Stille"
+        );
+    }
+}
+
+/// Ein Ausklang (hörbar) hält den Synth im Stand wach, auch lange nach der Pause.
+#[test]
+fn a_ringing_synth_keeps_rendering_while_paused() {
+    let (mut engine, _clock, _) = setup(2);
+    let mut data = vec![0.0; 512 * 2];
+    for _ in 0..200 {
+        engine.process(&mut data, 0.0, 0.0);
+    }
+    assert_eq!(
+        engine.synth.renders,
+        200 * 512 / 64,
+        "rustysynth-Block (EVENT_BLOCK) je Häppchen"
+    );
+    assert!(data.chunks(2).all(|f| f == [0.25, -0.25]));
+}
+
+/// Der Live-Synth schläft nach 0,5 s Stille, ein Ton vom Keyboard weckt ihn sofort.
+#[test]
+fn the_live_synth_sleeps_until_the_keyboard_plays() {
+    let (mut engine, clock, _) = setup(2);
+    let mut data = vec![0.0; 480 * 2];
+    for _ in 0..60 {
+        engine.process(&mut data, 0.0, 0.0);
+    }
+    let asleep = engine.live.renders;
+    engine.process(&mut data, 0.0, 0.0);
+    assert_eq!(engine.live.renders, asleep);
+    clock.note_input(60, 100, true);
+    engine.process(&mut data, 0.0, 0.0);
+    assert_eq!(engine.live.renders, asleep + 1, "ein Anschlag weckt ihn");
+    assert!(engine.live.events.contains(&MidiEvent::NoteOn {
         channel: 0,
         key: 60,
         velocity: 100

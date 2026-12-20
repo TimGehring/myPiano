@@ -103,13 +103,24 @@ pub(crate) fn load_audio(
 /// Eine abgelöste Uhr: kurz ausklingen lassen (Release der losgelassenen Noten), dann fällt sie
 /// und mit ihr ihr Stream. Eigener Thread, damit der UI-Thread nicht wartet.
 pub(crate) fn retire_clock(old: Arc<dyn Clock>) {
+    drop_clock_after(old, Duration::from_millis(300));
+}
+
+/// Eine abgelöste Uhr ohne Ausklang beenden (neuer Song: der alte soll sofort verstummen),
+/// aber nicht im UI-Thread: Der Abbau des cpal-Streams dauert ~40–50 ms (Schritt 17).
+pub(crate) fn drop_clock(old: Arc<dyn Clock>) {
+    drop_clock_after(old, Duration::ZERO);
+}
+
+fn drop_clock_after(old: Arc<dyn Clock>, delay: Duration) {
     let spawned = std::thread::Builder::new()
         .name("retire-clock".into())
         .spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(delay);
             drop(old);
         });
     if let Err(e) = spawned {
+        // Die Closure ist mit dem Fehler schon gefallen und mit ihr die Uhr.
         eprintln!("Audio: alte Uhr sofort beendet ({e})");
     }
 }

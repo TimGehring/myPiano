@@ -15,15 +15,7 @@ fn progress_marker_follows_playback_without_rebuilds() {
     );
     rt.state.toggle_play();
     rt.frame(1.0 / 120.0);
-    let builds = rt.state.view_builds.get();
-    for _ in 0..240 {
-        rt.frame(1.0 / 120.0);
-    }
-    assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "view ran during playback"
-    );
+    frames_rebuilding_only_at_sections(&mut rt, 240, 1.0 / 120.0);
     let expected = (rt.state.clock.position() / 24.0) as f32 * width;
     assert!(
         (marker_x(&rt) - expected).abs() < 0.5,
@@ -57,10 +49,13 @@ fn dragging_previews_and_seeks_only_on_release() {
     rt.pointer_down(x0, y);
     rt.frame(0.0);
     let builds = rt.state.view_builds.get();
+    let mut changes = 0;
     for i in 1..=10 {
         let x = x0 + (x1 - x0) * i as f32 / 10.0;
         rt.pointer_move(x, y);
+        let window = rt.state.roll_window.get();
         rt.frame(1.0 / 60.0);
+        changes += u32::from(rt.state.roll_window.get() != window);
     }
     let clock_pos = rt.state.clock.position();
     assert!(clock_pos < 1.0, "Uhr noch nicht gesprungen: {clock_pos}");
@@ -70,10 +65,11 @@ fn dragging_previews_and_seeks_only_on_release() {
         (roll - 10.0 * PX_PER_SECOND).abs() < 6.0,
         "Roll folgt: {roll}"
     );
+    assert!(changes >= 1, "4 s → 10 s überquert eine Abschnittsgrenze");
     assert_eq!(
-        rt.state.view_builds.get(),
-        builds,
-        "kein Rebuild beim Ziehen"
+        rt.state.view_builds.get() - builds,
+        changes,
+        "beim Ziehen nur an Abschnittsgrenzen neu gebaut"
     );
     rt.pointer_up(x1, y);
     rt.frame(0.0);
