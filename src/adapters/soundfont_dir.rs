@@ -54,53 +54,7 @@ pub fn import(src: &Path, dir: &Path) -> Result<PathBuf, String> {
     if !is_soundfont(src) {
         return Err(format!("{name}: keine SF2-Datei"));
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if let (Ok(a), Ok(b)) = (src.canonicalize(), dir.canonicalize())
-        && a.parent() == Some(b.as_path())
-    {
-        return Ok(a);
-    }
-    let stem = title_of(name);
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or(EXTENSION);
-    for n in 1.. {
-        let candidate = if n == 1 {
-            dir.join(name)
-        } else {
-            dir.join(format!("{stem} {n}.{ext}"))
-        };
-        if candidate.exists() {
-            if same_content(src, &candidate) {
-                return Ok(candidate);
-            }
-            continue;
-        }
-        let file_name = candidate
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(name);
-        let part = dir.join(format!(".{file_name}.part"));
-        let copied = std::fs::copy(src, &part).and_then(|_| std::fs::rename(&part, &candidate));
-        if let Err(e) = copied {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("{name}: {e}"));
-        }
-        return Ok(candidate);
-    }
-    unreachable!("1.. endet nie")
-}
-
-fn same_content(a: &Path, b: &Path) -> bool {
-    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    if len(a).is_none() || len(a) != len(b) {
-        return false;
-    }
-    match (std::fs::read(a), std::fs::read(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
-    }
+    super::app_files::copy_into(src, dir)
 }
 
 /// Ordner im Dateimanager zeigen (legt ihn vorher an): macOS `open` (Finder), Windows

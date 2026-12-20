@@ -2,23 +2,37 @@
 //! Aufbau; Zustand und Regeln in `app::aids` und im Kern.
 
 use super::hint::{Hint, emphasized, hinted, plain_text};
-use super::sidebar::{Segment, info_box, info_button, segments, text_button};
+use super::sidebar::{Segment, disabled_text_button, info_box, info_button, segments, text_button};
 use super::*;
 
 use crate::aids::{MAX_PCT, MAX_STEP_PCT, MIN_PCT, MIN_STEP_PCT};
 use crate::app::{RampField, aids_context};
 
-/// Schalter als ganze Zeile (Beschriftung links, Pille rechts), Rolle `switch`. Aus
-/// (`enabled == false`): ausgegraut mit Tooltip `why`.
-fn switch_row(
-    s: &State,
-    key: &str,
-    label: &str,
+/// Ein Schalter für [`switch_row`]: Schlüssel, Beschriftung, Zustand, bedienbar, Grund wenn
+/// nicht (Tooltip), Aktion.
+struct Switch<'a> {
+    key: &'a str,
+    label: &'a str,
     on: bool,
     enabled: bool,
     why: Hint,
     action: fn(&mut State),
-) -> El {
+}
+
+/// Schalter als ganze Zeile (Beschriftung links, Pille rechts), Rolle `switch`. Aus
+/// (`enabled == false`): ausgegraut mit Tooltip `why`.
+fn switch_row(c: Ctl, s: &State, sw: Switch) -> El {
+    if c.touch {
+        return touch_switch_row(s, sw);
+    }
+    let Switch {
+        key,
+        label,
+        on,
+        enabled,
+        why,
+        action,
+    } = sw;
     let knob = el()
         .size(st::SWITCH_KNOB, st::SWITCH_KNOB)
         .radius(st::SWITCH_KNOB / 2.0)
@@ -67,8 +81,71 @@ fn switch_row(
     }
 }
 
+/// [`switch_row`] auf Touch: Zeile 44 pt, Pille 44 × 26 pt.
+fn touch_switch_row(s: &State, sw: Switch) -> El {
+    let Switch {
+        key,
+        label,
+        on,
+        enabled,
+        why,
+        action,
+    } = sw;
+    let pad = (st::TOUCH_SWITCH_H - st::TOUCH_SWITCH_KNOB) / 2.0;
+    let knob = el()
+        .size(st::TOUCH_SWITCH_KNOB, st::TOUCH_SWITCH_KNOB)
+        .radius(st::TOUCH_SWITCH_KNOB / 2.0)
+        .fill(rgb(if on {
+            st::SWITCH_KNOB_ON
+        } else {
+            st::SWITCH_KNOB_OFF
+        }));
+    let pill = row()
+        .size(st::TOUCH_SWITCH_W, st::TOUCH_SWITCH_H)
+        .radius(st::TOUCH_SWITCH_H / 2.0)
+        .items_center()
+        .px(pad)
+        .fill(rgb(if on { st::SWITCH_ON } else { st::SWITCH_OFF }))
+        .child(if on {
+            knob.ml(st::TOUCH_SWITCH_W - st::TOUCH_SWITCH_KNOB - 2.0 * pad)
+        } else {
+            knob
+        });
+    let line = row()
+        .key(key)
+        .role("switch")
+        .label(label)
+        .checked(on)
+        .w_full()
+        .h(st::TOUCH_TARGET)
+        .gap(10.0)
+        .items_center()
+        .child(
+            text(label)
+                .font(st::TOUCH_LABEL)
+                .color(rgb(st::TEXT_2))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(pill);
+    if enabled {
+        line.focusable(true)
+            .on_press(move |s: &mut State| action(s))
+    } else {
+        hinted_disabled(line.disabled(true).opacity(0.6), s, key, why)
+    }
+}
+
 /// Stepper „− Wert +“ mit Beschriftung; an den Grenzen ausgegraut mit Tooltip.
-fn stepper(s: &State, field: RampField, value: u32, (min, max): (u32, u32), unit: u32) -> El {
+fn stepper(
+    c: Ctl,
+    s: &State,
+    field: RampField,
+    value: u32,
+    (min, max): (u32, u32),
+    unit: u32,
+) -> El {
     let (key, label) = match field {
         RampField::Start => ("ramp-start", "Start"),
         RampField::Target => ("ramp-target", "Ziel"),
@@ -82,7 +159,8 @@ fn stepper(s: &State, field: RampField, value: u32, (min, max): (u32, u32), unit
         if at_bound {
             let edge = if up { "Höchster" } else { "Tiefster" };
             let limit = if up { max } else { min };
-            text_button(
+            disabled_text_button(
+                c,
                 s,
                 &key,
                 &name,
@@ -92,11 +170,10 @@ fn stepper(s: &State, field: RampField, value: u32, (min, max): (u32, u32), unit
                 ),
                 caption,
             )
-            .disabled(true)
-            .opacity(0.6)
         } else {
             let by = if up { 1 } else { -1 };
             text_button(
+                c,
                 s,
                 &key,
                 &name,
@@ -110,15 +187,26 @@ fn stepper(s: &State, field: RampField, value: u32, (min, max): (u32, u32), unit
         }
     };
     let shown = format!("{value} %");
+    let (row_h, gap, label_font, value_w, value_font) = if c.touch {
+        (
+            st::TOUCH_TARGET,
+            8.0,
+            st::TOUCH_LABEL,
+            60.0,
+            st::TOUCH_BODY_MEDIUM,
+        )
+    } else {
+        (st::HAND_BTN, 4.0, st::SMALL, 44.0, st::BODY_MEDIUM)
+    };
     row()
         .key(key)
         .w_full()
-        .h(st::HAND_BTN)
-        .gap(4.0)
+        .h(row_h)
+        .gap(gap)
         .items_center()
         .child(
             text(label)
-                .font(st::SMALL)
+                .font(label_font)
                 .color(rgb(st::TEXT_3))
                 .grow(1.0)
                 .min_w(0.0),
@@ -128,33 +216,29 @@ fn stepper(s: &State, field: RampField, value: u32, (min, max): (u32, u32), unit
             el().key(format!("{key}-value"))
                 .role("text")
                 .label(shown.as_str())
-                .min_w(44.0)
+                .min_w(value_w)
                 .center()
-                .child(
-                    text(shown.as_str())
-                        .font(st::BODY_MEDIUM)
-                        .color(rgb(st::TEXT)),
-                ),
+                .child(text(shown.as_str()).font(value_font).color(rgb(st::TEXT))),
         )
         .child(button(true))
 }
 
 /// Übe-Hilfen: Kopf mit „i“, Vorzähler (Segment, „vor jedem Loop-Durchlauf“), Tempo steigern
 /// (Schalter, Stepper, „nur wenn fehlerfrei“), Kontext-Satz.
-pub(super) fn aids_panel(s: &State) -> El {
+pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
     let heading = row()
         .w_full()
         .items_center()
         .child(
             text("Übe-Hilfen")
-                .font(st::SMALL)
+                .font(if c.touch { st::TOUCH_LABEL } else { st::SMALL })
                 .color(rgb(st::TEXT_3))
                 .grow(1.0),
         )
-        .child(info_button(s, InfoTopic::Aids));
-    let mut panel = col().key("aids").mx(16.0).mt(14.0).gap(6.0).child(heading);
+        .child(info_button(c, s, InfoTopic::Aids));
+    let mut panel = col().key("aids").mx(c.mx).mt(c.mt).gap(6.0).child(heading);
     if s.info == Some(InfoTopic::Aids) {
-        panel = panel.child(info_box(InfoTopic::Aids));
+        panel = panel.child(info_box(s, InfoTopic::Aids));
     }
 
     // Vorzähler
@@ -166,6 +250,7 @@ pub(super) fn aids_panel(s: &State) -> El {
         ("count-in-2", "2 Takte"),
     ];
     let count_in = segments(
+        c,
         "count-in",
         "Vorzähler",
         options
@@ -189,43 +274,114 @@ pub(super) fn aids_panel(s: &State) -> El {
             .items_center()
             .child(
                 text("Vorzähler")
-                    .font(st::SMALL)
+                    .font(if c.touch { st::TOUCH_LABEL } else { st::SMALL })
                     .color(rgb(st::TEXT_3))
-                    .w(st::AIDS_LABEL_W),
+                    .w(if c.touch { 80.0 } else { st::AIDS_LABEL_W }),
             )
             .child(count_in),
     );
     if s.aids.count_in.on() {
         let each = s.aids.count_in.each_pass;
         panel = panel.child(switch_row(
+            c,
             s,
-            "count-in-each",
-            "vor jedem Loop-Durchlauf",
-            each,
-            true,
-            Hint::short(""),
-            |s| s.set_count_in_each_pass(!s.aids.count_in.each_pass),
+            Switch {
+                key: "count-in-each",
+                label: "vor jedem Loop-Durchlauf",
+                on: each,
+                enabled: true,
+                why: Hint::short(""),
+                action: |s| s.set_count_in_each_pass(!s.aids.count_in.each_pass),
+            },
         ));
     }
 
-    // Tempo steigern
+    let ramp = s.aids.ramp.settings;
+    panel = ramp_rows(c, s, panel);
+
+    if let Some(context) = aids_context(s.aids.count_in, ramp.on, s.ramp_status(), s.keys_known()) {
+        panel = panel.child(context_box(c, "aids-context", &context));
+    }
+    panel
+}
+
+/// Kontext-Satz in einer Fläche (mit `**fett**`).
+fn context_box(c: Ctl, key: &str, context: &str) -> El {
+    col()
+        .key(key)
+        .role("text")
+        .label(plain_text(context))
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .radius(if c.touch {
+            st::TOUCH_RADIUS
+        } else {
+            st::RADIUS_CONTROL
+        })
+        .fill(rgb(if c.touch {
+            st::PANEL_CONTEXT_BG
+        } else {
+            st::CONTEXT_BG
+        }))
+        .child(emphasized(
+            context,
+            if c.touch {
+                st::TOUCH_CONTEXT
+            } else {
+                st::HINT_BODY
+            },
+            st::TEXT_2,
+            st::TEXT,
+        ))
+}
+
+/// Tempo steigern ohne Vorzähler (Touch: im Tempo-Popover), mit eigenem Kontext-Satz.
+pub(super) fn ramp_section(s: &State) -> El {
+    let c = Ctl::TOUCH;
+    let ramp = s.aids.ramp.settings;
+    let mut section = ramp_rows(c, s, col().key("ramp-section").w_full().gap(6.0));
+    let no_count_in = crate::playback::CountInSettings {
+        bars: 0,
+        ..s.aids.count_in
+    };
+    if let Some(context) = aids_context(no_count_in, ramp.on, s.ramp_status(), s.keys_known()) {
+        section = section.child(context_box(c, "ramp-context", &context));
+    }
+    section
+}
+
+/// Tempo steigern: Schalter, bei an Start/Ziel/Schritt und „nur wenn fehlerfrei“.
+fn ramp_rows(c: Ctl, s: &State, mut panel: El) -> El {
     let ramp = s.aids.ramp.settings;
     panel = panel.child(switch_row(
+        c,
         s,
-        "ramp",
-        "Tempo steigern",
-        ramp.on,
-        ramp.on || s.ramp_available(),
-        Hint::new(
-            "Setze einen Loop mit A und B",
-            "Tempo steigern macht jeden Loop-Durchlauf etwas schneller. Ohne Loop gibt es keine \
-             Durchläufe.",
-        ),
-        State::toggle_ramp,
+        Switch {
+            key: "ramp",
+            label: "Tempo steigern",
+            on: ramp.on,
+            enabled: ramp.on || s.ramp_available(),
+            why: if s.keys_known() {
+                Hint::new(
+                    "Setze einen Loop mit A und B",
+                    "Tempo steigern macht jeden Loop-Durchlauf etwas schneller. Ohne Loop gibt es \
+                     keine Durchläufe.",
+                )
+            } else {
+                Hint::new(
+                    "Setze zuerst einen Loop",
+                    "Halte die Fortschrittsleiste gedrückt, dann zieh die Griffe A und B. Ohne Loop \
+                     gibt es keine Durchläufe.",
+                )
+            },
+            action: State::toggle_ramp,
+        },
     ));
     if ramp.on {
         panel = panel
             .child(stepper(
+                c,
                 s,
                 RampField::Start,
                 ramp.start_pct,
@@ -233,6 +389,7 @@ pub(super) fn aids_panel(s: &State) -> El {
                 crate::aids::PCT_STEP,
             ))
             .child(stepper(
+                c,
                 s,
                 RampField::Target,
                 ramp.target_pct,
@@ -240,6 +397,7 @@ pub(super) fn aids_panel(s: &State) -> El {
                 crate::aids::PCT_STEP,
             ))
             .child(stepper(
+                c,
                 s,
                 RampField::Step,
                 ramp.step_pct,
@@ -247,33 +405,21 @@ pub(super) fn aids_panel(s: &State) -> El {
                 1,
             ))
             .child(switch_row(
+                c,
                 s,
-                "ramp-clean",
-                "nur wenn fehlerfrei",
-                ramp.clean_only,
-                s.ramp_clean_available(),
-                Hint::new(
-                    "Braucht ein MIDI-Keyboard",
-                    "Nur mit Keyboard weiß myPiano, ob ein Durchlauf fehlerfrei war. Ohne \
-                     steigt das Tempo nach jedem Durchlauf.",
-                ),
-                State::toggle_ramp_clean,
+                Switch {
+                    key: "ramp-clean",
+                    label: "nur wenn fehlerfrei",
+                    on: ramp.clean_only,
+                    enabled: s.ramp_clean_available(),
+                    why: Hint::new(
+                        "Braucht ein MIDI-Keyboard",
+                        "Nur mit Keyboard weiß myPiano, ob ein Durchlauf fehlerfrei war. Ohne \
+                         steigt das Tempo nach jedem Durchlauf.",
+                    ),
+                    action: State::toggle_ramp_clean,
+                },
             ));
-    }
-
-    if let Some(context) = aids_context(s.aids.count_in, ramp.on, s.ramp_status()) {
-        panel = panel.child(
-            col()
-                .key("aids-context")
-                .role("text")
-                .label(plain_text(&context))
-                .w_full()
-                .px(12.0)
-                .py(10.0)
-                .radius(st::RADIUS_CONTROL)
-                .fill(rgb(st::CONTEXT_BG))
-                .child(emphasized(&context, st::HINT_BODY, st::TEXT_2, st::TEXT)),
-        );
     }
     panel
 }

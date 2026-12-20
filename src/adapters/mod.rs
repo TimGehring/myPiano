@@ -1,5 +1,8 @@
 //! Adapter: verbinden die reine Logik mit echter Technik (Audiogerät, Synthesizer, …).
 
+pub mod app_files;
+#[cfg(target_os = "ios")]
+pub mod audio_session;
 pub mod cpal_output;
 pub mod library_file;
 pub mod midir_in;

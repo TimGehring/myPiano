@@ -42,6 +42,7 @@ RUNE="$(ls -d "$HOME"/.cargo/git/checkouts/rune-*/"${REV:0:7}" | head -1)"
 CARGO_TARGET_DIR="$ROOT/target/ios-build" "$RUNE/scripts/ios-app" \
   --manifest-path "$ROOT/Cargo.toml" -p my-piano --bin mypiano \
   --name myPiano --bundle-id "$BUNDLE_ID" --target sim $PROFILE \
+  --info-plist "$ROOT/ios/Info.plist" \
   --out "$ROOT/target/ios/sim"
 
 # Ein Gerät, dessen Laufzeit gerade fehlt („unavailable“), überspringen und neu anlegen.
@@ -56,7 +57,9 @@ xcrun simctl bootstatus "$UDID" -b >/dev/null
 xcrun simctl install "$UDID" "$ROOT/target/ios/sim/myPiano.app"
 
 DATA="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data)"
-FONTS="$DATA/Library/Application Support/myPiano/soundfonts"
+# SoundFonts liegen auf iOS in Documents/SoundFonts (Dateien-App), Songs werden beim Öffnen
+# nach Documents/Songs kopiert (Schritt 20 Teil 2).
+FONTS="$DATA/Documents/SoundFonts"
 mkdir -p "$FONTS" "$DATA/Documents"
 cp -n target/pruef-library/soundfonts/GeneralUser-GS.sf2 "$FONTS/" 2>/dev/null || true
 cp assets/midi/test.mid "$DATA/Documents/"

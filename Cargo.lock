@@ -438,6 +438,7 @@ dependencies = [
  "rune",
  "rune-json",
  "rune-kit",
+ "rune-objc",
  "rune-sha",
  "rustysynth",
  "triple_buffer",

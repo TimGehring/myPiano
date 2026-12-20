@@ -172,9 +172,11 @@ impl State {
         }
         self.input.notice = None;
         self.output_notice = None;
+        self.tap.notice = None;
         if self.clock.is_playing() {
             self.clock.pause();
         } else {
+            self.reload_after_memory();
             if self.clock.position() >= self.timeline.duration_s {
                 self.clock.seek(0.0); // am Ende: von vorn
             }

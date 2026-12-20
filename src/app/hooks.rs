@@ -159,7 +159,7 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
 pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let notice_changed = s.persist(t, tx) | s.expire_font_notice(t, tx) | s.poll_hint(t, tx);
     s.retry_watcher(t, tx);
-    let devices_changed = s.poll_devices();
+    let devices_changed = s.poll_devices() | s.poll_interruption() | s.poll_memory();
     if s.poll_audio_loading() {
         return true;
     }
@@ -196,6 +196,9 @@ pub(crate) fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if tx.text_focused() {
         return false;
     }
+    // iPad: Eine Taste heißt, es gibt eine Hardware-Tastatur (Kürzel ab jetzt zeigen; die
+    // View läuft nach dem Handler ohnehin neu).
+    s.saw_key();
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     // Sync-Test: ↑/↓ verstellen den Latenz-Ausgleich um 1 ms (Shift: 10 ms), auch gehalten.
     // Hier statt in `on_key`, sonst nähme der fokussierte Tempo-Regler die Pfeile. Nicht in

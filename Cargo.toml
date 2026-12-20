@@ -50,6 +50,11 @@ rune-json = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f
 # MIDI-Keyboard-Eingang (CoreMIDI), siehe docs/decisions/0012-midi-keyboard-und-warte-modus.md.
 midir = "0.11.2"
 
+# iOS: Audio-Session (Kategorie „Wiedergabe“) über die sicheren Funktionen von Runes
+# Objective-C-Bindung, gleiche rev wie rune (docs/ipad-port.md Nr. 11).
+[target.'cfg(target_os = "ios")'.dependencies]
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f9a311d12433aa5456f05ad9c", features = ["foundation", "av-foundation"] }
+
 [dev-dependencies]
 mypiano-core = { path = "crates/mypiano-core", features = ["test-support"] }
 

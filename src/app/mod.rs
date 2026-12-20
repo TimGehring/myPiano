@@ -10,6 +10,7 @@ mod roll_window;
 pub mod scenes;
 mod shortcuts;
 mod sound;
+mod touch;
 mod transport;
 mod voices;
 
@@ -47,6 +48,7 @@ pub use persist::*;
 pub use roll_window::RollWindow;
 pub use shortcuts::*;
 pub use sound::*;
+pub use touch::*;
 pub use transport::*;
 #[cfg(test)]
 use voices::sidebar_open;
@@ -223,6 +225,13 @@ pub struct State {
     pub lost_output: Option<String>,
     /// Übe-Hilfen: Vorzähler, Tempo steigern (Schritt 15).
     pub aids: AidsState,
+    // ─────────── Touch, iPad (Schritt 20 Teil 2, `docs/design/ipad-touch.md`) ───────────
+    /// Touch-Oberfläche: Startwert [`crate::platform::TOUCH`] (nur iOS). Ein Feld statt `cfg`,
+    /// damit Tests und Snapshots die iPad-Oberfläche auf dem Mac prüfen; am Mac `false`, und
+    /// dann ist alles wie vor Schritt 20.
+    pub touch: bool,
+    /// Zustand der Touch-Oberfläche (Panel, Tempo-Popover, Lautstärke-Regler, Tastatur).
+    pub tap: TouchState,
 }
 
 /// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
@@ -343,6 +352,8 @@ impl State {
             welcome_requested: false,
             lost_output: None,
             aids: AidsState::new(100.0),
+            touch: crate::platform::TOUCH,
+            tap: TouchState::default(),
         };
         s.clock_changed();
         s

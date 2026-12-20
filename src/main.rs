@@ -142,6 +142,16 @@ fn main() {
         }
         app.on_open_args(app::on_open_args)
     };
+    // iOS: Ton als „Wiedergabe“ vor dem ersten Stream; Hintergrund hält an und speichert,
+    // „Öffnen in…“ kommt als `file://`-Link, Speicherwarnung gibt große SoundFonts frei
+    // (docs/ipad-port.md Nr. 9, 11, 12). Am Mac nichts davon.
+    #[cfg(target_os = "ios")]
+    let app = {
+        adapters::audio_session::configure();
+        app.on_visibility(app::on_visibility)
+            .on_open_url(app::on_open_url)
+            .on_memory_warning(app::on_memory_warning)
+    };
     let app = if perf::on() {
         app.on_frame_encoded(perf::frame)
     } else {
@@ -157,5 +167,18 @@ fn main() {
     } else {
         Store::default_location().map(|st| Box::new(st) as Box<dyn ports::LibraryStore>)
     };
-    app.init(move || initial_state(Some(handle), store)).run();
+    // iOS: Songs und SoundFonts im Dokumentordner (in der Dateien-App sichtbar); auch er wird
+    // nur hier bestimmt. Am Mac und headless keiner.
+    let documents = (cfg!(target_os = "ios") && !rune::is_headless())
+        .then(|| std::env::var_os("HOME"))
+        .flatten()
+        .map(|home| std::path::PathBuf::from(home).join("Documents"));
+    app.init(move || {
+        let mut s = initial_state(Some(handle), store);
+        if let Some(documents) = &documents {
+            s.use_documents(documents);
+        }
+        s
+    })
+    .run();
 }

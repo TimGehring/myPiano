@@ -49,7 +49,7 @@ pub fn chip_hint(state: &ChipState) -> Hint {
     }
 }
 
-fn chip_look(state: &ChipState) -> st::ChipLook {
+pub(super) fn chip_look(state: &ChipState) -> st::ChipLook {
     match state {
         ChipState::NoInput => st::CHIP_NONE,
         ChipState::PressKey(_) => st::CHIP_PRESS_KEY,
@@ -146,7 +146,11 @@ pub fn app_menu(s: &State) -> PopupMenu {
     let mut menu = PopupMenu::new()
         .item(PopupItem::new(
             "file-open",
-            format!("Öffnen… ({})", platform::OPEN_KEYS),
+            if s.keys_known() {
+                format!("Öffnen… ({})", platform::OPEN_KEYS)
+            } else {
+                "Öffnen…".to_string()
+            },
         ))
         .separator()
         .item(PopupItem::new("recent-header", crate::menu::RECENT_MENU).enabled(false));
@@ -161,10 +165,16 @@ pub fn app_menu(s: &State) -> PopupMenu {
         };
         menu = menu.item(PopupItem::new(format!("recent-{i}"), title).enabled(!r.missing));
     }
-    menu.item(PopupItem::new("recent-clear", "Liste leeren").enabled(!s.recent.is_empty()))
+    let menu = menu
+        .item(PopupItem::new("recent-clear", "Liste leeren").enabled(!s.recent.is_empty()))
         .separator()
-        .item(PopupItem::new("help-welcome", "Erste Schritte"))
-        .item(PopupItem::new("help-shortcuts", "Tastenkürzel… (?)"))
+        .item(PopupItem::new("help-welcome", "Erste Schritte"));
+    // Touch ohne Tastatur: keine Kürzel-Übersicht.
+    if s.keys_known() {
+        menu.item(PopupItem::new("help-shortcuts", "Tastenkürzel… (?)"))
+    } else {
+        menu
+    }
 }
 
 /// Wahl im Menü-Knopf (Ids siehe [`app_menu`]).
@@ -224,7 +234,13 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
     menu = menu
         .item(PopupItem::new("font-header", "Klangquelle").enabled(false))
         // „i“ zur Klangquelle (ein natives Menü kann keine Info-Box zeigen: Unterzeile).
-        .item(PopupItem::new("font-info", FONT_INFO).enabled(false));
+        .item(
+            PopupItem::new(
+                "font-info",
+                if s.touch { FONT_INFO_TOUCH } else { FONT_INFO },
+            )
+            .enabled(false),
+        );
     let loading = |name: &str| fonts.loading.as_deref() == Some(name);
     if let Some(cli) = &fonts.cli {
         let name = cli.file_name().map_or_else(
@@ -289,8 +305,10 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
             latency_menu(fonts.latency(port)),
         );
     }
-    menu.item(PopupItem::new("font-add", "SoundFont hinzufügen…"))
-        .item(
+    menu = menu.item(PopupItem::new("font-add", "SoundFont hinzufügen…"));
+    // Touch (iPad): Den Ordner zeigt die Dateien-App, ein „Zeigen“ gibt es nicht.
+    if !s.touch {
+        menu = menu.item(
             PopupItem::new(
                 "font-folder",
                 if fonts.dir.is_some() {
@@ -300,17 +318,23 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
                 },
             )
             .enabled(fonts.dir.is_some()),
-        )
-        .item(
-            PopupItem::new("font-song", font_song_title(s))
-                .checked(fonts.own())
-                .enabled(!s.start_screen && (!fonts.files.is_empty() || output.is_some())),
-        )
+        );
+    }
+    menu.item(
+        PopupItem::new("font-song", font_song_title(s))
+            .checked(fonts.own())
+            .enabled(!s.start_screen && (!fonts.files.is_empty() || output.is_some())),
+    )
 }
 
 /// Unterzeile unter „Klangquelle“ (Spezifikation Abschnitt 2, „i“ zur Klangquelle).
 pub const FONT_INFO: &str = "SoundFonts liegen auf dem Mac, MIDI-Ausgänge schicken die Noten \
                              an ein Gerät wie das MB PRO.DX.";
+
+/// [`FONT_INFO`] auf dem iPad.
+pub const FONT_INFO_TOUCH: &str = "SoundFonts kommen über „SoundFont hinzufügen…“ oder aus der \
+                                   Dateien-App per „Teilen › myPiano“, MIDI-Ausgänge schicken \
+                                   die Noten an ein Gerät wie das MB PRO.DX.";
 
 /// Erklärung zum Latenz-Ausgleich (Untermenü und Sync-Test).
 pub const LATENCY_INFO: &str = "Externe Geräte klingen etwas später. Stell den Wert so ein, \

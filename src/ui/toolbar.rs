@@ -34,7 +34,12 @@ pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
         .role("button")
         .label("Song öffnen")
         .focusable(true)
-        .h(st::SMALL_BTN)
+        // Touch: 44 pt hoch (Trefferfläche, [[ipad-touch]]).
+        .h(if s.touch {
+            st::TOUCH_TARGET
+        } else {
+            st::SMALL_BTN
+        })
         .gap(6.0)
         .items_center()
         .radius(st::RADIUS_CONTROL)
@@ -53,7 +58,11 @@ pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
         open,
         s,
         key,
-        Hint::short(format!("Song öffnen ({})", platform::OPEN_KEYS)),
+        Hint::short(if s.keys_known() {
+            format!("Song öffnen ({})", platform::OPEN_KEYS)
+        } else {
+            "Song öffnen".to_string()
+        }),
     )
 }
 
@@ -289,6 +298,7 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
 
 /// Tooltip des Warte-Schalters (Tabelle in Abschnitt 1 der Spezifikation).
 pub fn wait_hint(s: &State) -> Hint {
+    let key = if s.keys_known() { " (W)" } else { "" };
     match s.wait_block() {
         Some(WaitBlock::NoInput) => Hint::new(
             "Warte-Modus braucht ein MIDI-Keyboard",
@@ -300,11 +310,11 @@ pub fn wait_hint(s: &State) -> Hint {
             format!("Drück eine Taste am „{name}“. Dann wartet myPiano bei jeder Note auf dich."),
         ),
         None if s.wait_active() => Hint::new(
-            "Warte-Modus an (W)",
+            format!("Warte-Modus an{key}"),
             "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
         ),
         None => Hint::new(
-            "Warte-Modus (W)",
+            format!("Warte-Modus{key}"),
             "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
         ),
     }

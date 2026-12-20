@@ -67,5 +67,13 @@ marks|--scene marks --song "$solo"
 no-marks|--scene no-marks --song "$solo"
 volume-hover|--scene volume-hover --song "$solo" --size 960x640
 playing-boh|--scene playing --at 30 --song "$boh" --size 1440x900
+ipad|--scene ipad --size 1194x834
+ipad-portrait|--scene ipad --size 834x1194
+ipad-panel|--scene ipad-panel --size 1194x834
+ipad-tempo|--scene ipad-tempo --size 1194x834
+ipad-split|--scene ipad --size 590x834
+ipad-slim|--scene ipad-panel --size 375x834
+ipad-start|--scene ipad-start --size 1194x834
+ipad-welcome|--scene ipad-welcome --size 834x1194
 EOF
 echo "ok: $(ls "$out"/*.png | wc -l | tr -d ' ') Snapshots in $out"

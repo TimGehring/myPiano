@@ -75,6 +75,22 @@ impl State {
         }
     }
 
+    /// Touch: Tooltip sofort zeigen (langer Druck, siehe [`State::touch_hint`]).
+    pub(crate) fn show_hint_now(&mut self, key: &str) {
+        self.hint = HintState {
+            hovered: Some(key.to_owned()),
+            due: Some(f64::INFINITY),
+            shown: true,
+        };
+    }
+
+    /// Touch: Finger losgelassen, der Tooltip von `key` verschwindet.
+    pub(crate) fn hide_hint(&mut self, key: &str) {
+        if self.hint.hovered.as_deref() == Some(key) {
+            self.hint = HintState::default();
+        }
+    }
+
     /// Zeigt das Element `key` gerade seinen Tooltip?
     pub fn hint_shown(&self, key: &str) -> bool {
         self.hint.shown && self.hint.hovered.as_deref() == Some(key)
@@ -135,6 +151,10 @@ impl State {
             self.info = None;
         } else if self.welcome_requested {
             self.welcome_requested = false;
+        } else if self.tap.tempo_open {
+            self.tap.tempo_open = false;
+        } else if self.tap.panel_open {
+            self.close_panel();
         } else {
             return false;
         }

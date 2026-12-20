@@ -152,9 +152,48 @@ pub const SCENES: &[Scene] = &[
             s.toggle_note_hand(i);
         }
     }),
+    // Schritt 20 Teil 2: iPad-Oberfläche (Touch, sicherer Bereich wie iPad quer), Loop Takt 3–4
+    // wie `loop`; mit `--size 1194x834` (quer) oder `--size 834x1194` (hoch).
+    ("ipad", |s| s.show_sample_ipad()),
+    // Panel „Stimmen & Üben“ offen, Lautstärke der ersten Stimme aufgeklappt.
+    ("ipad-panel", |s| {
+        s.show_sample_ipad();
+        s.tap.panel_open = true;
+        s.tap.volume_open = Some(0);
+    }),
+    // Tempo-Popover offen.
+    ("ipad-tempo", |s| {
+        s.show_sample_ipad();
+        s.set_speed_pct(75.0);
+        s.tap.tempo_open = true;
+    }),
+    // Startbildschirm auf dem iPad.
+    ("ipad-start", |s| {
+        s.show_sample_start_screen();
+        s.touch = true;
+        s.tap.preview_safe_area = Some(IPAD_SAFE_AREA);
+    }),
+    // Erster Start auf dem iPad.
+    ("ipad-welcome", |s| {
+        s.show_sample_welcome();
+        s.touch = true;
+        s.tap.preview_safe_area = Some(IPAD_SAFE_AREA);
+    }),
 ];
 
+/// Sicherer Bereich des iPad quer (Statusleiste oben, Home-Balken unten), für die Scenes.
+pub const IPAD_SAFE_AREA: [f32; 4] = [24.0, 0.0, 20.0, 0.0];
+
 impl State {
+    /// Scenes `ipad…`: Touch-Oberfläche, Loop über Takt 3–4, Position darin.
+    pub(crate) fn show_sample_ipad(&mut self) {
+        self.touch = true;
+        self.tap.preview_safe_area = Some(IPAD_SAFE_AREA);
+        self.seek(5.0);
+        let span = self.bars.span_around(4.0, 7.9);
+        self.set_loop(span, true);
+    }
+
     /// Erster Start wie bei leerer Bibliothek: Startbildschirm ohne Song.
     pub(crate) fn show_sample_welcome(&mut self) {
         self.song_key = None;

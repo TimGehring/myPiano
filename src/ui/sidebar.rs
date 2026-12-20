@@ -28,8 +28,11 @@ pub(super) struct Segment {
     pub arg: usize,
 }
 
-/// Segment-Control (Rolle `radiogroup`).
-pub(super) fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
+/// Segment-Control (Rolle `radiogroup`); Touch: 40 pt hoch, Fläche wie im Mockup.
+pub(super) fn segments(c: Ctl, key: &str, label: &str, items: Vec<Segment>) -> El {
+    if c.touch {
+        return touch_segments(key, label, items);
+    }
     let mut group = row()
         .key(key)
         .role("radiogroup")
@@ -75,8 +78,71 @@ pub(super) fn segments(key: &str, label: &str, items: Vec<Segment>) -> El {
     group
 }
 
-/// Kleiner Text-Button (Trennpunkt −/+, „Auto“), mit Tooltip im Hinweis-Stil.
-pub(super) fn text_button(s: &State, key: &str, label: &str, hint: Hint, caption: &str) -> El {
+/// [`segments`] auf Touch: 40 pt hoch, gewählt heller, Schrift 14 pt.
+fn touch_segments(key: &str, label: &str, items: Vec<Segment>) -> El {
+    // Sichtbar 40 pt in einer 46 pt hohen Fläche (3 pt Rand); getroffen wird die volle Höhe,
+    // also ≥ 44 pt (Trefferfläche größer als das Sichtbare, [[ipad-touch]] Grundregel 1).
+    let mut group = row()
+        .key(key)
+        .role("radiogroup")
+        .label(label)
+        .w_full()
+        .h(st::TOUCH_SEGMENT_H + 6.0)
+        .px(3.0)
+        .gap(2.0)
+        .radius(st::TOUCH_RADIUS)
+        .fill(rgb(st::PANEL_SEGMENT_BG));
+    for Segment {
+        key,
+        label,
+        selected,
+        action,
+        arg,
+    } in items
+    {
+        let mut look = el()
+            .w_full()
+            .h(st::TOUCH_SEGMENT_H)
+            .radius(st::RADIUS_CONTROL)
+            .center()
+            .child(
+                text(label)
+                    .font(st::TOUCH_SEGMENT_TEXT)
+                    .color(rgb(if selected { st::TEXT } else { st::HINT_TEXT }))
+                    .truncate(),
+            );
+        if selected {
+            look = look.fill(rgb(st::PANEL_SEGMENT_SELECTED));
+        }
+        group = group.child(
+            el().key(key)
+                .role("radio")
+                .label(label)
+                .checked(selected)
+                .focusable(true)
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .center()
+                .on_press(move |s: &mut State| action(s, arg))
+                .child(look),
+        );
+    }
+    group
+}
+
+/// Kleiner Text-Button (Trennpunkt −/+, „Auto“), mit Tooltip im Hinweis-Stil. Touch: 44 pt.
+pub(super) fn text_button(
+    c: Ctl,
+    s: &State,
+    key: &str,
+    label: &str,
+    hint: Hint,
+    caption: &str,
+) -> El {
+    if c.touch {
+        return hinted(touch_text_button(key, label, caption), s, key, hint);
+    }
     let btn = el()
         .key(key)
         .role("button")
@@ -91,6 +157,47 @@ pub(super) fn text_button(s: &State, key: &str, label: &str, hint: Hint, caption
         .hover(rgba(st::WHITE, st::HOVER_ALPHA))
         .child(text(caption).font(st::BODY_MEDIUM).color(rgb(st::TEXT_2)));
     hinted(btn, s, key, hint)
+}
+
+/// [`text_button`] auf Touch, ohne Tooltip: 44 pt hoch und mindestens so breit.
+pub(super) fn touch_text_button(key: &str, label: &str, caption: &str) -> El {
+    let font = if caption.chars().count() == 1 {
+        st::TOUCH_STEP_TEXT
+    } else {
+        st::TOUCH_BODY_MEDIUM
+    };
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .min_w(st::TOUCH_TARGET)
+        .h(st::TOUCH_TARGET)
+        .px(10.0)
+        .radius(st::TOUCH_RADIUS)
+        .center()
+        .fill(rgb(st::SURFACE_2))
+        .border(1.0, rgb(st::CONTROL_BORDER))
+        .child(text(caption).font(font).color(rgb(st::TEXT)))
+}
+
+/// Ausgegrauter [`text_button`] (an einer Grenze) mit Tooltip, der den Grund sagt.
+pub(super) fn disabled_text_button(
+    c: Ctl,
+    s: &State,
+    key: &str,
+    label: &str,
+    hint: Hint,
+    caption: &str,
+) -> El {
+    if c.touch {
+        let btn = touch_text_button(key, label, caption)
+            .disabled(true)
+            .opacity(0.6);
+        return hinted_disabled(btn, s, key, hint);
+    }
+    text_button(c, s, key, label, hint, caption)
+        .disabled(true)
+        .opacity(0.6)
 }
 
 /// Kontext-Satz unter dem Übemodus (Spezifikation Abschnitt 2), mit `**fett**`.
@@ -116,8 +223,17 @@ pub fn practice_context(mode: HandMode, waiting: bool) -> String {
     }
 }
 
-/// Inhalt der „i“-Boxen (Spezifikation Abschnitt 2).
-pub fn info_hint(topic: InfoTopic) -> Hint {
+/// Inhalt der „i“-Boxen (Spezifikation Abschnitt 2); `keys`: Tastenkürzel nennen (Touch ohne
+/// Tastatur nicht).
+pub fn info_hint_for(topic: InfoTopic, keys: bool) -> Hint {
+    if !keys && topic == InfoTopic::Aids {
+        return Hint::new(
+            "Übe-Hilfen",
+            "Der Vorzähler klickt einen oder zwei Takte vor dem Start, auf Wunsch vor jedem \
+             Loop-Durchlauf. Tempo steigern macht jeden Loop-Durchlauf etwas schneller, bis das \
+             Ziel erreicht ist. Beides gilt nur für diesen Song.",
+        );
+    }
     match topic {
         InfoTopic::Practice => Hint::new(
             "Übemodus",
@@ -140,7 +256,7 @@ pub fn info_hint(topic: InfoTopic) -> Hint {
 }
 
 /// „i“-Knopf (22 pt, rund): öffnet die Info-Box darunter, erneuter Klick oder Esc schließt.
-pub(super) fn info_button(s: &State, topic: InfoTopic) -> El {
+pub(super) fn info_button(c: Ctl, s: &State, topic: InfoTopic) -> El {
     let open = s.info == Some(topic);
     let (key, label) = match topic {
         InfoTopic::Practice => ("info-practice", "Was bedeutet Üben?"),
@@ -152,6 +268,26 @@ pub(super) fn info_button(s: &State, topic: InfoTopic) -> El {
     } else {
         (st::SURFACE, st::HINT_BORDER, st::HINT_TEXT)
     };
+    if c.touch {
+        // Sichtbar 28 pt, Fläche 44 pt.
+        return el()
+            .key(key)
+            .role("button")
+            .label(label)
+            .checked(open)
+            .focusable(true)
+            .size(st::TOUCH_TARGET, st::TOUCH_TARGET)
+            .center()
+            .on_press(move |s: &mut State| s.toggle_info(topic))
+            .child(
+                el().size(st::TOUCH_INFO_DOT, st::TOUCH_INFO_DOT)
+                    .radius(st::TOUCH_INFO_DOT / 2.0)
+                    .center()
+                    .fill(rgb(fill))
+                    .border(1.0, rgb(border))
+                    .child(text("i").font(st::TOUCH_VALUE).color(rgb(color))),
+            );
+    }
     el().key(key)
         .role("button")
         .label(label)
@@ -168,18 +304,19 @@ pub(super) fn info_button(s: &State, topic: InfoTopic) -> El {
 }
 
 /// Die geöffnete Info-Box (gleicher Stil wie ein Tooltip, aber in der Spalte und volle Breite).
-pub(super) fn info_box(topic: InfoTopic) -> El {
+pub(super) fn info_box(s: &State, topic: InfoTopic) -> El {
     let key = match topic {
         InfoTopic::Practice => "info-practice-box",
         InfoTopic::Split => "info-split-box",
         InfoTopic::Aids => "info-aids-box",
     };
-    hint_box(key, &info_hint(topic)).w_full()
+    hint_box(key, &info_hint_for(topic, s.keys_known())).w_full()
 }
 
 /// Üben (nur mit Händen): Übemodus als Segment-Control mit „i“ und Kontext-Satz, bei einer
 /// geteilten Klavierstimme darunter der Trennpunkt (−/+, „Auto“, „i“).
-pub(super) fn hand_panel(s: &State) -> Option<El> {
+pub(super) fn hand_panel(c: Ctl, s: &State) -> Option<El> {
+    let label_font = if c.touch { st::TOUCH_LABEL } else { st::SMALL };
     let hands = s.song.hands?;
     let modes = HandMode::ALL
         .iter()
@@ -200,17 +337,17 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
         .items_center()
         .child(
             text("Üben")
-                .font(st::SMALL)
+                .font(label_font)
                 .color(rgb(st::TEXT_3))
                 .grow(1.0),
         )
-        .child(info_button(s, InfoTopic::Practice));
-    let mut panel = col().key("hands").mx(16.0).mt(14.0).gap(6.0).child(heading);
+        .child(info_button(c, s, InfoTopic::Practice));
+    let mut panel = col().key("hands").mx(c.mx).mt(c.mt).gap(6.0).child(heading);
     if s.info == Some(InfoTopic::Practice) {
-        panel = panel.child(info_box(InfoTopic::Practice));
+        panel = panel.child(info_box(s, InfoTopic::Practice));
     }
     panel = panel
-        .child(segments("hand-modes", "Übemodus", modes))
+        .child(segments(c, "hand-modes", "Übemodus", modes))
         .child(
             col()
                 .key("practice-context")
@@ -219,11 +356,23 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                 .w_full()
                 .px(12.0)
                 .py(10.0)
-                .radius(st::RADIUS_CONTROL)
-                .fill(rgb(st::CONTEXT_BG))
+                .radius(if c.touch {
+                    st::TOUCH_RADIUS
+                } else {
+                    st::RADIUS_CONTROL
+                })
+                .fill(rgb(if c.touch {
+                    st::PANEL_CONTEXT_BG
+                } else {
+                    st::CONTEXT_BG
+                }))
                 .child(emphasized(
                     &practice_context(s.hand_mode, s.wait_active()),
-                    st::HINT_BODY,
+                    if c.touch {
+                        st::TOUCH_CONTEXT
+                    } else {
+                        st::HINT_BODY
+                    },
                     st::TEXT_2,
                     st::TEXT,
                 )),
@@ -245,7 +394,8 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
         let at_min = split == Some(crate::app::HAND_SPLIT_MIN);
         let at_max = split == Some(crate::app::HAND_SPLIT_MAX);
         let down = if at_min {
-            text_button(
+            disabled_text_button(
+                c,
                 s,
                 "hand-split-down",
                 "Trennpunkt tiefer",
@@ -255,10 +405,9 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                 ),
                 "−",
             )
-            .disabled(true)
-            .opacity(0.6)
         } else {
             text_button(
+                c,
                 s,
                 "hand-split-down",
                 "Trennpunkt tiefer",
@@ -268,7 +417,8 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
             .on_press(|s: &mut State| s.nudge_hand_split(-1))
         };
         let up = if at_max {
-            text_button(
+            disabled_text_button(
+                c,
                 s,
                 "hand-split-up",
                 "Trennpunkt höher",
@@ -278,10 +428,9 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                 ),
                 "+",
             )
-            .disabled(true)
-            .opacity(0.6)
         } else {
             text_button(
+                c,
                 s,
                 "hand-split-up",
                 "Trennpunkt höher",
@@ -294,22 +443,30 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
             .key("hand-split-value")
             .role("text")
             .label(value.as_str())
-            .min_w(40.0)
+            .min_w(if c.touch { 52.0 } else { 40.0 })
             .center()
             .child(
                 text(value.as_str())
-                    .font(st::BODY_MEDIUM)
+                    .font(if c.touch {
+                        st::TOUCH_BODY_MEDIUM
+                    } else {
+                        st::BODY_MEDIUM
+                    })
                     .color(rgb(st::TEXT)),
             );
         let mut line = row()
             .key("hand-split")
             .w_full()
-            .h(st::HAND_BTN)
-            .gap(4.0)
+            .h(if c.touch {
+                st::TOUCH_TARGET
+            } else {
+                st::HAND_BTN
+            })
+            .gap(if c.touch { 8.0 } else { 4.0 })
             .items_center()
             .child(
                 text("Trennpunkt")
-                    .font(st::SMALL)
+                    .font(label_font)
                     .color(rgb(st::TEXT_3))
                     .grow(1.0)
                     .min_w(0.0),
@@ -320,6 +477,7 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
         if split.is_some() {
             line = line.child(
                 text_button(
+                    c,
                     s,
                     "hand-split-auto",
                     "Trennpunkt automatisch",
@@ -329,12 +487,12 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                 .on_press(|s: &mut State| s.set_hand_split(None)),
             );
         }
-        panel = panel.child(line.child(info_button(s, InfoTopic::Split).ml(4.0)));
-        if let Some(scope) = split_scope_line(s) {
+        panel = panel.child(line.child(info_button(c, s, InfoTopic::Split).ml(4.0)));
+        if let Some(scope) = split_scope_line(c, s) {
             panel = panel.child(scope);
         }
         if s.info == Some(InfoTopic::Split) {
-            panel = panel.child(info_box(InfoTopic::Split));
+            panel = panel.child(info_box(s, InfoTopic::Split));
         }
     }
     Some(panel)
@@ -342,7 +500,7 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
 
 /// Wofür der Trennpunkt gilt (Schritt 18): im Loop „gilt für T. X–Y“ und, wenn es dort eine
 /// Korrektur gibt, „Zurücksetzen“; ohne Loop nur, wenn es Abschnitte mit eigenem Punkt gibt.
-fn split_scope_line(s: &State) -> Option<El> {
+fn split_scope_line(c: Ctl, s: &State) -> Option<El> {
     let sections = s.song.hand_edits.sections.len();
     let (caption, hint) = match s.split_scope() {
         SplitScope::Section { bars: (a, b), .. } => (
@@ -380,19 +538,24 @@ fn split_scope_line(s: &State) -> Option<El> {
         .min_w(0.0)
         .child(
             text(caption.as_str())
-                .font(st::SMALL)
+                .font(if c.touch { st::TOUCH_LABEL } else { st::SMALL })
                 .color(rgb(st::TEXT_3))
                 .truncate(),
         );
     let mut line = row()
         .w_full()
-        .h(st::HAND_BTN)
+        .h(if c.touch {
+            st::TOUCH_TARGET
+        } else {
+            st::HAND_BTN
+        })
         .gap(4.0)
         .items_center()
         .child(hinted(label, s, "hand-split-scope", hint));
     if s.section_edited() {
         line = line.child(
             text_button(
+                c,
                 s,
                 "hand-split-reset",
                 "Trennpunkt für den Loop zurücksetzen",
@@ -425,7 +588,7 @@ pub fn role_of(mode: HandMode, voice: &crate::song::Voice) -> Option<Role> {
     })
 }
 
-fn role_tag(i: usize, role: Role, look: st::VoiceLook) -> El {
+pub(super) fn role_tag(i: usize, role: Role, look: st::VoiceLook) -> El {
     let tag = el()
         .key(format!("role-{i}"))
         .role("text")
@@ -463,6 +626,7 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
         );
 
     let presets = segments(
+        Ctl::DESK,
         "presets",
         "Vorauswahl",
         Preset::ALL
@@ -591,10 +755,10 @@ pub(super) fn voice_panel(s: &State, m: &Metrics) -> El {
     // Ohne Song passte die leere Auswahl auf jedes Preset, alle sähen gewählt aus.
     if !s.start_screen {
         panel = panel.child(presets);
-        if let Some(hands) = hand_panel(s) {
+        if let Some(hands) = hand_panel(Ctl::DESK, s) {
             panel = panel.child(hands);
         }
-        panel = panel.child(super::aids::aids_panel(s));
+        panel = panel.child(super::aids::aids_panel(Ctl::DESK, s));
     }
     panel.child(
         col()

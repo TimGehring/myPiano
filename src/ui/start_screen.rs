@@ -25,11 +25,15 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
                         .color(rgb(st::TEXT)),
                 )
                 .child(
-                    text("Song wählen, öffnen oder eine MIDI-Datei ins Fenster ziehen")
-                        .key("drop-hint")
-                        .font(st::SMALL)
-                        .color(rgb(st::TEXT_3))
-                        .truncate(),
+                    text(if s.touch {
+                        "Song wählen oder öffnen"
+                    } else {
+                        "Song wählen, öffnen oder eine MIDI-Datei ins Fenster ziehen"
+                    })
+                    .key("drop-hint")
+                    .font(st::SMALL)
+                    .color(rgb(st::TEXT_3))
+                    .truncate(),
                 ),
         )
         .child(open_button(s, "start-open", Some("Öffnen…")));
@@ -97,7 +101,11 @@ pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
     let line = row()
         .key(format!("recent-{i}"))
         .w_full()
-        .h(st::RECENT_ROW_H)
+        .h(if s.touch {
+            st::TOUCH_VOICE_ROW_H
+        } else {
+            st::RECENT_ROW_H
+        })
         .pl(12.0)
         .pr(6.0)
         .gap(10.0)
@@ -121,7 +129,11 @@ pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
                     format!("recent-remove-{i}"),
                     format!("{} aus der Liste entfernen", item.title),
                     &icons::CLOSE,
-                    st::SMALL_BTN,
+                    if s.touch {
+                        st::TOUCH_TARGET
+                    } else {
+                        st::SMALL_BTN
+                    },
                     st::TEXT_2,
                 )
                 .on_press(move |s: &mut State| s.forget_recent(&key)),

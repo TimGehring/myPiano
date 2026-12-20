@@ -900,3 +900,172 @@ fn the_live_synth_sleeps_until_the_keyboard_plays() {
         velocity: 100
     }));
 }
+
+/// Wächter (iPad, Unterbrechung durch Anruf/Siri; Stream fällt aus): Kommen keine Puffer mehr,
+/// läuft die Position höchstens [`STALL_S`] über den letzten hinaus und steht dann; die Uhr
+/// meldet `stalled`. Mit dem nächsten Puffer läuft sie normal weiter.
+#[test]
+fn a_stalled_stream_freezes_the_position_and_reports_it() {
+    use crate::playback::STALL_S;
+    let (mut engine, clock, now) = setup(2);
+    let mut data = vec![0.0; 480 * 2]; // 10 ms
+    clock.play();
+    set_now(&now, 1.0);
+    engine.process(&mut data, 1.0, 0.0);
+    set_now(&now, 1.0 + STALL_S * 0.5);
+    assert!(!clock.stalled());
+    set_now(&now, 3.0);
+    assert!(clock.stalled());
+    let frozen = clock.position();
+    assert!((frozen - STALL_S).abs() < 1e-9, "Position {frozen}");
+    set_now(&now, 9.0);
+    assert_eq!(
+        clock.position(),
+        frozen,
+        "steht, statt stumm weiterzulaufen"
+    );
+    // Ton kommt wieder: Er setzt dort fort, wo er aufgehört hat (nach einem Puffer, 10 ms).
+    engine.process(&mut data, 9.0, 0.0);
+    assert!(!clock.stalled());
+    assert!((clock.position() - 0.010).abs() < 1e-9);
+    // Im Stand steht nichts „still“.
+    clock.pause();
+    engine.process(&mut data, 9.01, 0.0);
+    set_now(&now, 20.0);
+    assert!(!clock.stalled());
+}
+
+/// Die Stall-Regel (`STALL_S`) darf im normalen Betrieb nie greifen, auch nicht mit großen
+/// Puffern und hoher Ausgabelatenz (Bluetooth: 4096 Frames ≈ 85 ms, 250 ms Latenz): Zwischen
+/// zwei Puffern läuft die Position gleichmäßig weiter und gilt nie als stehend.
+#[test]
+fn the_stall_rule_stays_quiet_while_buffers_arrive() {
+    use crate::playback::STALL_S;
+    for (frames, latency) in [(480usize, 0.0), (4096, 0.020), (4096, 0.250)] {
+        let (mut engine, clock, now) = setup(2);
+        let mut data = vec![0.0; frames * 2];
+        let period = frames as f64 / f64::from(SR);
+        assert!(period < STALL_S, "Puffer {period} s");
+        clock.play();
+        let mut t = 1.0;
+        let mut last = clock.position();
+        for _ in 0..40 {
+            set_now(&now, t);
+            engine.process(&mut data, t + latency, latency);
+            // Mehrere Blicke zwischen zwei Puffern, bis kurz vor den nächsten.
+            for k in 0..=4 {
+                let at = t + period * f64::from(k) / 4.0 * 0.999;
+                set_now(&now, at);
+                assert!(!clock.stalled(), "{frames}/{latency}: steht bei {at}");
+                let pos = clock.position();
+                assert!(
+                    pos >= last - 1e-9,
+                    "{frames}/{latency}: rückwärts {last} → {pos}"
+                );
+                last = pos;
+            }
+            t += period;
+        }
+        // Gelaufen ist, was gespielt wurde (abzüglich Latenz), nicht eingefroren.
+        let played = 40.0 * period - latency;
+        assert!(
+            (last - played).abs() < period + 1e-6,
+            "{frames}/{latency}: {last} statt ~{played}"
+        );
+    }
+}
+
+/// Ein neuer Stream (Start, neuer Song, neue SoundFont) bekommt seinen ersten Puffer oft erst
+/// nach dem Öffnen des Geräts. Bis dahin gilt die Vorhersage: Sie steht nicht still und gilt
+/// nicht als stehend, auch wenn das länger als `STALL_S` dauert. Ebenso direkt nach Play aus
+/// einer langen Pause, solange der Befehl unterwegs ist.
+#[test]
+fn a_new_stream_is_not_stalled_before_its_first_buffer() {
+    use crate::playback::STALL_S;
+    let (mut engine, clock, now) = setup(2);
+    let mut data = vec![0.0; 480 * 2];
+    clock.play();
+    set_now(&now, 2.0);
+    assert!(!clock.stalled());
+    set_now(&now, 2.0 + 4.0 * STALL_S);
+    assert!(!clock.stalled(), "noch kein Puffer: nicht stehend");
+    assert!(clock.position() > STALL_S, "Vorhersage läuft weiter");
+    engine.process(&mut data, 3.0, 0.0);
+    assert!(!clock.stalled());
+
+    // Lange Pause (der Stream liefert weiter Puffer), dann Play: unterwegs nicht stehend,
+    // nach dem ersten Puffer frisch verankert.
+    clock.pause();
+    let mut t = 3.01;
+    for _ in 0..100 {
+        engine.process(&mut data, t, 0.0);
+        t += 0.010;
+    }
+    set_now(&now, t + 5.0);
+    assert!(!clock.stalled(), "Pause steht nie „still“");
+    clock.play();
+    assert!(!clock.stalled(), "Befehl unterwegs");
+    let before = clock.position();
+    engine.process(&mut data, t + 5.0, 0.0);
+    set_now(&now, t + 5.005);
+    assert!(!clock.stalled());
+    assert!(clock.position() >= before);
+}
+
+/// Klangquellen-Wechsel (SoundFont, MIDI-Ausgang): `SwitchClock` fragt die neue Uhr. Die alte
+/// bekommt danach keine Puffer mehr (sie wird abgebaut) und darf den Wechsel nicht als
+/// Unterbrechung melden; die neue startet ihren Stream, bevor sie übernimmt, und liefert weiter.
+/// Auch wenn die neue erst später als `STALL_S` ihren ersten Puffer nach dem Wechsel schickt
+/// (Befehl unterwegs), gilt nichts als stehend, und die Position läuft weiter.
+#[test]
+fn switching_the_sound_source_does_not_trip_the_stall_rule() {
+    use crate::playback::{STALL_S, SwitchClock};
+    for new_starts_late in [false, true] {
+        let (mut old_engine, old_clock, old_now) = setup(2);
+        let (mut new_engine, new_clock, new_now) = setup(2);
+        let mut data = vec![0.0; 480 * 2];
+        let switch = SwitchClock::new(Arc::new(old_clock));
+        switch.play();
+        let mut t = 0.0;
+        for _ in 0..50 {
+            set_now(&old_now, t);
+            old_engine.process(&mut data, t, 0.0);
+            t += 0.010;
+        }
+        // Die neue Quelle läuft schon (pausiert), bevor sie übernimmt.
+        for k in 0..20 {
+            new_engine.process(&mut data, t - 0.2 + f64::from(k) * 0.010, 0.0);
+        }
+        set_now(&old_now, t);
+        set_now(&new_now, t);
+        let before = switch.position();
+        let old = switch.switch_to(Arc::new(new_clock));
+        assert!(!switch.stalled());
+        // Die alte bekommt nichts mehr; die neue erst nach `gap`.
+        let gap = if new_starts_late {
+            3.0 * STALL_S
+        } else {
+            0.010
+        };
+        for k in 1..=10 {
+            let at = t + gap * f64::from(k) / 10.0;
+            set_now(&old_now, at);
+            set_now(&new_now, at);
+            assert!(!switch.stalled(), "late {new_starts_late}: steht bei {at}");
+        }
+        new_engine.process(&mut data, t + gap, 0.0);
+        set_now(&new_now, t + gap + 0.005);
+        assert!(!switch.stalled());
+        assert!(switch.is_playing());
+        let after = switch.position();
+        assert!(
+            after >= before && after - before < gap + 0.02,
+            "late {new_starts_late}: {before} → {after}"
+        );
+        // Die alte Uhr ist angehalten: Auch sie meldet keinen Stillstand.
+        set_now(&old_now, t + 10.0);
+        old_engine.process(&mut data, t + 0.5, 0.0);
+        assert!(!old.is_playing());
+        assert!(!old.stalled());
+    }
+}

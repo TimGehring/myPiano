@@ -117,3 +117,26 @@ stroke_icon!(
     "mypiano-upload",
     r#"<path d="M8 10.5V2.75"/><path d="M4.75 6L8 2.75L11.25 6"/><path d="M2.75 10.5V12.5C2.75 12.9 3.1 13.25 3.5 13.25H12.5C12.9 13.25 13.25 12.9 13.25 12.5V10.5"/>"#
 );
+
+// ─────────── Touch (iPad) ───────────
+
+// ☰ „Stimmen & Üben“: drei Striche, der mittlere kürzer (Mockup iPad).
+stroke_icon!(
+    PANEL,
+    "mypiano-panel",
+    r#"<path d="M2.75 4H13.25 M2.75 8H9.75 M2.75 12H13.25"/>"#
+);
+
+// Tempo-Knopf: Tacho (Bogen mit Zeiger).
+stroke_icon!(
+    GAUGE,
+    "mypiano-gauge",
+    r#"<path d="M8 8.75L10.75 6 M2.75 12A5.25 5.25 0 1 1 13.25 12"/>"#
+);
+
+// Lautsprecher mit Wellen (rechts am großen Lautstärke-Regler).
+stroke_icon!(
+    SPEAKER_LOUD,
+    "mypiano-speaker-loud",
+    r#"<path d="M7.25 3.5L4.25 6H2.25V10H4.25L7.25 12.5Z M10 6A2.75 2.75 0 0 1 10 10 M12 4A5.5 5.5 0 0 1 12 12"/>"#
+);

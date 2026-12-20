@@ -25,7 +25,7 @@ mod switch;
 mod transport;
 
 pub use anchored::{VirtualClock, WallClock};
-pub use clock::{Clock, ClockAnchor, LoopSpan, hold_distance};
+pub use clock::{Clock, ClockAnchor, LoopSpan, STALL_S, hold_distance};
 pub use count_in::{Click, CountIn, CountInSettings};
 pub use sequencer::{MidiEvent, Sequencer};
 pub use switch::SwitchClock;

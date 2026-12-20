@@ -15,12 +15,14 @@ use crate::theory::chords::ChordMark;
 // ─────────── Hauptbereich ───────────
 
 pub(super) fn stage(s: &State, m: &Metrics) -> El {
-    col()
-        .key("stage")
-        .grow(1.0)
-        .min_w(0.0)
-        .padding(st::MAIN_PADDING)
-        .gap(st::MAIN_GAP)
+    let stage = col().key("stage").grow(1.0).min_w(0.0);
+    let stage = if m.touch {
+        let [top, side, bottom] = m.main_pad;
+        stage.pt(top).px(side).pb(bottom).gap(st::TOUCH_MAIN_GAP)
+    } else {
+        stage.padding(st::MAIN_PADDING).gap(st::MAIN_GAP)
+    };
+    stage
         .items_center()
         .child(if s.start_screen {
             start_screen(s, m)
@@ -413,6 +415,7 @@ pub(super) fn notice_stack(s: &State) -> El {
         ("input-notice", s.input.notice.as_deref()),
         ("output-notice", s.output_notice.as_deref()),
         ("font-notice", s.fonts.notice.as_deref()),
+        ("touch-notice", s.tap.notice.as_deref()),
     ];
     let mut stack = col().gap(6.0);
     for (key, notice) in notices {

@@ -102,6 +102,9 @@ impl Clock for SwitchClock {
     fn set_display_delay(&self, delay_s: f64) {
         self.current().set_display_delay(delay_s)
     }
+    fn stalled(&self) -> bool {
+        self.current().stalled()
+    }
     fn display_delay(&self) -> f64 {
         self.current().display_delay()
     }

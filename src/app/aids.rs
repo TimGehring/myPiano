@@ -36,6 +36,7 @@ pub fn aids_context(
     count_in: CountInSettings,
     ramp_on: bool,
     ramp: Option<RampStatus>,
+    keys: bool,
 ) -> Option<String> {
     let mut parts = Vec::new();
     if count_in.on() {
@@ -52,8 +53,14 @@ pub fn aids_context(
     }
     match ramp {
         Some(status) => parts.push(format!("Tempo steigern: **{}**", status.text())),
-        None if ramp_on => parts.push(
+        None if ramp_on && keys => parts.push(
             "Tempo steigern wirkt erst mit einem Loop: setze ihn mit **A** und **B**.".into(),
+        ),
+        // Touch ohne Tastatur: Loop per langem Druck auf die Leiste.
+        None if ramp_on => parts.push(
+            "Tempo steigern wirkt erst mit einem Loop: halte dazu die **Fortschrittsleiste** \
+             gedrückt."
+                .into(),
         ),
         None => {}
     }

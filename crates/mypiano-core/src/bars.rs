@@ -9,6 +9,13 @@ use crate::song::Song;
 /// Kleiner Abstand, ab dem zwei Zeiten als verschieden gelten (Rundung in der Tempo-Map).
 const EPS: f64 = 1e-6;
 
+/// Welche Kante eines Loops: A (Beginn) oder B (Ende).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopEdge {
+    Start,
+    End,
+}
+
 /// Sortierte Taktgrenzen in Song-Sekunden, mindestens eine (0).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bars {
@@ -119,6 +126,37 @@ impl Bars {
         (first, last)
     }
 
+    /// Loop über `count` Takte ab dem Takt, in dem `t` liegt (am Songende so viele, wie es
+    /// gibt, mindestens einer). Für den langen Druck auf die Fortschrittsleiste (Touch).
+    pub fn bars_from(&self, t: f64, count: usize) -> Option<LoopSpan> {
+        let start = self.floor(t);
+        let mut end = self.next(start)?;
+        for _ in 1..count {
+            match self.next(end) {
+                Some(next) => end = next,
+                None => break,
+            }
+        }
+        LoopSpan::new(start, end)
+    }
+
+    /// Ein Griff des Loops (Touch: A oder B) wird nach `t` gezogen: Die Kante rastet auf den
+    /// nächsten Takt, die andere bleibt, und zwischen beiden bleibt mindestens ein Takt (zieht
+    /// man über die andere Kante hinaus, bleibt die gezogene einen Takt davor bzw. dahinter).
+    pub fn move_loop_edge(&self, span: LoopSpan, edge: LoopEdge, t: f64) -> Option<LoopSpan> {
+        let at = self.nearest(t);
+        match edge {
+            LoopEdge::Start => {
+                let latest = self.prev(span.end).unwrap_or(0.0);
+                LoopSpan::new(at.min(latest), span.end)
+            }
+            LoopEdge::End => {
+                let earliest = self.next(span.start)?;
+                LoopSpan::new(span.start, at.max(earliest))
+            }
+        }
+    }
+
     /// Ziel von ←: Anfang des aktuellen Takts, außer man steht kurz dahinter (weniger als
     /// `tolerance`); dann der Anfang des vorigen. So springt zweimal ← auch während der
     /// Wiedergabe zwei Takte zurück.
@@ -201,5 +239,33 @@ mod tests {
         assert_eq!(b.back_target(4.0, 0.25), 2.0);
         assert_eq!(b.back_target(0.5, 0.25), 0.0);
         assert_eq!(b.back_target(0.0, 0.25), 0.0);
+    }
+
+    #[test]
+    fn long_press_loops_two_bars_from_the_pressed_one() {
+        let b = bars();
+        let span = |a, e| LoopSpan::new(a, e);
+        assert_eq!(b.bars_from(2.5, 2), span(2.0, 6.0));
+        assert_eq!(b.bars_from(0.0, 2), span(0.0, 4.0));
+        // Vorletzter Takt: 6–8 und der kurze letzte 8–9.
+        assert_eq!(b.bars_from(6.1, 2), span(6.0, 9.0));
+        // Im letzten Takt gibt es nur noch ihn.
+        assert_eq!(b.bars_from(8.5, 2), span(8.0, 9.0));
+        assert_eq!(Bars::from_starts(vec![0.0]).bars_from(0.0, 2), None);
+    }
+
+    #[test]
+    fn loop_edges_snap_to_bars_and_keep_one_bar_between() {
+        let b = bars();
+        let l = LoopSpan::new(2.0, 6.0).unwrap();
+        let span = |a, e| LoopSpan::new(a, e);
+        assert_eq!(b.move_loop_edge(l, LoopEdge::Start, 0.9), span(0.0, 6.0));
+        assert_eq!(b.move_loop_edge(l, LoopEdge::Start, 3.1), span(4.0, 6.0));
+        // Über B hinaus: A bleibt einen Takt vor B.
+        assert_eq!(b.move_loop_edge(l, LoopEdge::Start, 8.7), span(4.0, 6.0));
+        assert_eq!(b.move_loop_edge(l, LoopEdge::End, 7.5), span(2.0, 8.0));
+        assert_eq!(b.move_loop_edge(l, LoopEdge::End, 9.0), span(2.0, 9.0));
+        // Vor A: B bleibt einen Takt hinter A.
+        assert_eq!(b.move_loop_edge(l, LoopEdge::End, 0.0), span(2.0, 4.0));
     }
 }

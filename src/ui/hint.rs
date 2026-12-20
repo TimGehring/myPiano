@@ -77,16 +77,23 @@ pub fn hint_box(key: impl Into<String>, hint: &Hint) -> El {
 
 /// `el` (mit dem Schlüssel `key`) bekommt einen Tooltip im Hinweis-Stil unter sich. Gilt auch
 /// für ausgegraute Elemente (Regel 1: kein ausgegrautes Element ohne Tooltip).
+///
+/// Touch (iPad): kein Hover. Langer Druck zeigt den Tooltip, bis der Finger loslässt
+/// (`on_long_press_drag`: `Down` an der Schwelle, `Up` beim Loslassen); ein Tipp löst danach
+/// nichts aus.
 pub fn hinted(el: El, s: &State, key: &str, hint: Hint) -> El {
     let k = key.to_owned();
-    let k2 = key.to_owned();
-    let mut el = el
-        .on_hover_change(move |s: &mut State, inside, tx| s.hover_hint(&k, inside, tx))
-        .on_pressing_change(move |s: &mut State, pressing, _| {
-            if pressing {
-                s.press_hides_hint(&k2);
-            }
-        });
+    let mut el = if s.touch {
+        el.on_long_press_drag(move |s: &mut State, d: &mut Drag, _| s.touch_hint(&k, d.phase))
+    } else {
+        let k2 = key.to_owned();
+        el.on_hover_change(move |s: &mut State, inside, tx| s.hover_hint(&k, inside, tx))
+            .on_pressing_change(move |s: &mut State, pressing, _| {
+                if pressing {
+                    s.press_hides_hint(&k2);
+                }
+            })
+    };
     if s.hint_shown(key) {
         el = el.portal(
             HINT_LAYER,

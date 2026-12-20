@@ -22,21 +22,31 @@ const OPEN_STEP: &str = if cfg!(target_os = "windows") {
      Doppelklick im Finder geht auch."
 };
 
-/// Die drei Schritte; ist schon ein Keyboard verbunden, zeigt Karte 3 ✓ „verbunden“.
-pub fn welcome_steps(keyboard_connected: bool) -> [Step; 3] {
+/// iPad: Öffnen über die Auswahl oder aus der Dateien-App („Teilen“).
+const OPEN_STEP_TOUCH: &str = "Eine MIDI-Datei (.mid) über „Datei auswählen…“ öffnen. Aus der \
+     Dateien-App geht auch „Teilen › myPiano“.";
+
+/// Die drei Schritte; ist schon ein Keyboard verbunden, zeigt Karte 3 ✓ „verbunden“. `touch`:
+/// Texte fürs iPad (kein Ziehen ins Fenster, Panel statt Seitenleiste).
+pub fn welcome_steps(keyboard_connected: bool, touch: bool) -> [Step; 3] {
     [
         Step {
             title: "Song öffnen",
             tag: "jetzt",
-            text: OPEN_STEP,
+            text: if touch { OPEN_STEP_TOUCH } else { OPEN_STEP },
             current: true,
             done: false,
         },
         Step {
             title: "Stimmen prüfen",
             tag: "automatisch",
-            text: "myPiano erkennt das Klavier und zeigt es an. Die Band spielt leise mit. \
-                   Links in der Seitenleiste kannst du das ändern.",
+            text: if touch {
+                "myPiano erkennt das Klavier und zeigt es an. Die Band spielt leise mit. \
+                 Im Panel ☰ kannst du das ändern."
+            } else {
+                "myPiano erkennt das Klavier und zeigt es an. Die Band spielt leise mit. \
+                 Links in der Seitenleiste kannst du das ändern."
+            },
             current: false,
             done: false,
         },
@@ -118,9 +128,14 @@ fn step_card(i: usize, step: &Step, w: Option<f32>) -> El {
 /// Willkommen: Titel, drei Karten (schmal untereinander), Ablagefläche mit „Datei
 /// auswählen…“, Tipp zu ?. Scrollt, wenn das Fenster zu niedrig ist.
 pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
-    let body_h = m.body_h + st::PROGRESS_H;
+    let body_h = m.body_h
+        + if m.touch {
+            st::TOUCH_PROGRESS_H
+        } else {
+            st::PROGRESS_H
+        };
     let content_w = (m.window_w - 2.0 * 48.0).clamp(280.0, st::WELCOME_MAX_W);
-    let steps = welcome_steps(s.input.device().is_some());
+    let steps = welcome_steps(s.input.device().is_some(), s.touch);
     let side_by_side = content_w >= st::WELCOME_CARDS_ROW_MIN_W;
     let mut cards = if side_by_side {
         row().w_full().gap(16.0).items_start()
@@ -136,7 +151,7 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         .role("button")
         .label("Datei auswählen…")
         .focusable(true)
-        .h(36.0)
+        .h(if s.touch { st::TOUCH_TARGET } else { 36.0 })
         .px(16.0)
         .radius(st::RADIUS_CONTROL)
         .center()
@@ -161,9 +176,13 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         .border_dash(6.0, 5.0)
         .child(icon(&icons::UPLOAD, 36.0).color(rgb(st::TEXT_2)))
         .child(
-            text("MIDI-Datei hierher ziehen")
-                .font(st::WELCOME_SUBTITLE)
-                .color(rgb(st::TEXT)),
+            text(if s.touch {
+                "MIDI-Datei öffnen"
+            } else {
+                "MIDI-Datei hierher ziehen"
+            })
+            .font(st::WELCOME_SUBTITLE)
+            .color(rgb(st::TEXT)),
         )
         .child(choose);
     let tip = row()
@@ -209,7 +228,11 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
                 .role("button")
                 .label("Schließen")
                 .focusable(true)
-                .h(st::SMALL_BTN)
+                .h(if s.touch {
+                    st::TOUCH_TARGET
+                } else {
+                    st::SMALL_BTN
+                })
                 .px(12.0)
                 .radius(st::RADIUS_CONTROL)
                 .center()
@@ -218,21 +241,28 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
                 .hover(rgba(st::WHITE, st::HOVER_ALPHA))
                 .on_press(|s: &mut State| s.close_welcome())
                 .child(
-                    text("Schließen (Esc)")
-                        .font(st::BODY_MEDIUM)
-                        .color(rgb(st::TEXT)),
+                    text(if s.keys_known() {
+                        "Schließen (Esc)"
+                    } else {
+                        "Schließen"
+                    })
+                    .font(st::BODY_MEDIUM)
+                    .color(rgb(st::TEXT)),
                 ),
         );
     }
-    let content = col()
+    let mut content = col()
         .w(content_w)
         .gap(28.0)
         .items_center()
         .child(head)
         .child(cards)
-        .child(drop)
-        .child(tip)
-        .child(notice_stack(s));
+        .child(drop);
+    // iPad ohne Tastatur: kein Tipp zu ?.
+    if s.keys_known() {
+        content = content.child(tip);
+    }
+    let content = content.child(notice_stack(s));
     col()
         .key("welcome")
         .w_full()

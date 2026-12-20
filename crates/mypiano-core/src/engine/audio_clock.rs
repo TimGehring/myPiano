@@ -256,6 +256,10 @@ impl Clock for AudioClock {
             Err(_) => eprintln!("Audio: Warte-Plan verworfen, Audio-Thread antwortet nicht"),
         }
     }
+    fn stalled(&self) -> bool {
+        let now = self.now();
+        self.side().confirmed().is_some_and(|p| p.stalled(now))
+    }
     fn wait_plan(&self) -> Option<Arc<WaitPlan>> {
         self.side().plan.clone()
     }

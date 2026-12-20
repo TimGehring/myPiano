@@ -9,7 +9,9 @@ use super::*;
 /// breiter wird. `live_text_reflow`, weil `live_text` nur in die beim Aufbau gemessene Box malt
 /// (Starttext "" = Breite 0); `instant_changes`, damit nichts animiert nachrutscht.
 pub(super) fn chord_bar(s: &State, m: &Metrics) -> El {
-    let (current, next) = if m.narrow {
+    let (current, next) = if m.touch {
+        (st::TOUCH_CHORD, st::TOUCH_NEXT_CHORD)
+    } else if m.narrow {
         (st::CHORD_NARROW, st::NEXT_CHORD_NARROW)
     } else {
         (st::CHORD, st::NEXT_CHORD)
@@ -56,7 +58,7 @@ pub(super) fn chord_bar(s: &State, m: &Metrics) -> El {
 pub(super) fn keyboard(s: &State, m: &Metrics) -> El {
     let keys = &m.keys;
     let white_h = m.keyboard_h;
-    let black_h = white_h * st::BLACK_KEY_H;
+    let black_h = m.black_key_h;
     let range = keys.range;
     let mut board = el().key("keyboard").size(keys.width(), white_h);
     // Weiße Tasten zuerst, schwarze darüber.

@@ -560,6 +560,100 @@ pub const BLACK_KEY_H: f32 = 0.62;
 pub const MIN_WHITE_KEY_W: f32 = 18.0;
 pub const MAX_WHITE_KEY_W: f32 = 56.0;
 
+// ─────────── Touch (iPad, `docs/design/ipad-touch.md`) ───────────
+// Farben wie oben; hier nur, was auf Touch anders ist (Größen, Panel, Popover).
+
+/// Stufen der Bedienleiste nach Breite: quer, hoch, Split View (siehe `ui::TouchBar`).
+pub const TOUCH_FULL_W: f32 = 1000.0;
+pub const TOUCH_COMPACT_W: f32 = 820.0;
+pub const TOUCH_REDUCED_W: f32 = 590.0;
+/// Trefferfläche (Apple HIG), auch wenn das Sichtbare kleiner ist.
+pub const TOUCH_TARGET: f32 = 44.0;
+pub const TOUCH_TOOLBAR_H: f32 = 64.0;
+pub const TOUCH_TOOLBAR_PX: f32 = 16.0;
+pub const TOUCH_PLAY_BTN: f32 = 56.0;
+pub const TOUCH_RADIUS: f32 = 10.0;
+pub const TOUCH_ICON: f32 = 20.0;
+pub const TOUCH_TITLE_MAX_W: f32 = 260.0;
+pub const TOUCH_TITLE: TextStyle = TextStyle::new(15.0, 650.0);
+pub const TOUCH_INFO: TextStyle = TextStyle::new(12.0, 400.0);
+pub const TOUCH_TIME: TextStyle = TextStyle {
+    features: "'tnum' 1",
+    ..TextStyle::new(15.0, 500.0)
+};
+pub const TOUCH_TEMPO_TEXT: TextStyle = TextStyle {
+    features: "'tnum' 1",
+    ..TextStyle::new(14.0, 600.0)
+};
+pub const TOUCH_AA: TextStyle = TextStyle::new(15.0, 700.0);
+/// Fortschrittsleiste: Zeile, Spur, Griffe (sichtbar 18 × 34, Trefferfläche 44).
+pub const TOUCH_PROGRESS_H: f32 = 56.0;
+pub const TOUCH_PROGRESS_PX: f32 = 22.0;
+pub const TOUCH_TRACK_H: f32 = 28.0;
+pub const TOUCH_TRACK_RADIUS: f32 = 8.0;
+pub const LOOP_HANDLE_W: f32 = 18.0;
+pub const LOOP_HANDLE_H: f32 = 34.0;
+pub const LOOP_HANDLE_TEXT: TextStyle = TextStyle::new(11.0, 700.0);
+/// Hauptbereich: Innenabstand oben/seitlich/unten, Abstände, Akkordzeile, Klaviatur.
+pub const TOUCH_MAIN_PT: f32 = 12.0;
+pub const TOUCH_MAIN_PX: f32 = 16.0;
+pub const TOUCH_MAIN_PB: f32 = 16.0;
+pub const TOUCH_MAIN_GAP: f32 = 6.0;
+pub const TOUCH_CHORD_H: f32 = 52.0;
+pub const TOUCH_KEYBOARD_H: f32 = 170.0;
+pub const TOUCH_BLACK_KEY_H: f32 = 104.0;
+pub const TOUCH_CHORD: TextStyle = TextStyle::new(40.0, 700.0);
+pub const TOUCH_NEXT_CHORD: TextStyle = TextStyle::new(20.0, 600.0);
+/// Panel „Stimmen & Üben“ (schwebend über der Roll) und Tempo-Popover.
+pub const PANEL_W: f32 = 380.0;
+pub const PANEL_MARGIN: f32 = 12.0;
+pub const PANEL_RADIUS: f32 = 16.0;
+pub const PANEL_BG: u32 = 0x16181d;
+pub const PANEL_BORDER: u32 = CONTROL_BORDER;
+pub const PANEL_PAD: f32 = 18.0;
+pub const PANEL_GAP: f32 = 14.0;
+pub const PANEL_SHADOW_Y: f32 = 20.0;
+pub const PANEL_SHADOW_BLUR: f32 = 60.0;
+pub const PANEL_SHADOW_ALPHA: f32 = 0.5;
+/// Abdunklung hinter dem Panel.
+pub const TOUCH_SCRIM_ALPHA: f32 = 0.45;
+pub const PANEL_HEADING: TextStyle = TextStyle::new(17.0, 700.0);
+/// ×-Knopf (rund) und Zeilen-/Segmentflächen im Panel.
+pub const PANEL_CLOSE_BG: u32 = HINT_BG;
+pub const PANEL_ROW_BG: u32 = 0x1f2228;
+pub const PANEL_SEGMENT_BG: u32 = 0x1f2228;
+pub const PANEL_SEGMENT_SELECTED: u32 = 0x2f333c;
+pub const PANEL_CONTEXT_BG: u32 = SURFACE_2;
+pub const PANEL_ROW_RADIUS: f32 = 12.0;
+pub const TOUCH_SEGMENT_H: f32 = 40.0;
+pub const TOUCH_VOICE_ROW_H: f32 = 56.0;
+pub const TOUCH_VOICE_DOT: f32 = 12.0;
+pub const TOUCH_VOLUME_BTN_W: f32 = 56.0;
+/// „i“: sichtbarer Kreis in der 44-pt-Fläche.
+pub const TOUCH_INFO_DOT: f32 = 28.0;
+pub const TOUCH_BODY: TextStyle = TextStyle::new(15.0, 400.0);
+pub const TOUCH_BODY_MEDIUM: TextStyle = TextStyle::new(15.0, 500.0);
+pub const TOUCH_LABEL: TextStyle = TextStyle::new(14.0, 400.0);
+pub const TOUCH_SEGMENT_TEXT: TextStyle = TextStyle::new(14.0, 600.0);
+pub const TOUCH_CONTEXT: TextStyle = TextStyle::new(13.0, 400.0);
+pub const TOUCH_SMALL: TextStyle = TextStyle::new(12.0, 400.0);
+pub const TOUCH_STEP_TEXT: TextStyle = TextStyle::new(18.0, 500.0);
+pub const TOUCH_VALUE: TextStyle = TextStyle {
+    features: "'tnum' 1",
+    ..TextStyle::new(13.0, 600.0)
+};
+/// Großer Regler: Griff 28 pt, Spur 6 pt, Fläche 44 pt hoch.
+pub const TOUCH_KNOB: f32 = 28.0;
+pub const TOUCH_SLIDER_TRACK_H: f32 = 6.0;
+pub const TOUCH_KNOB_SHADOW_ALPHA: f32 = 0.4;
+/// Schalter der Übe-Hilfen auf Touch.
+pub const TOUCH_SWITCH_W: f32 = 44.0;
+pub const TOUCH_SWITCH_H: f32 = 26.0;
+pub const TOUCH_SWITCH_KNOB: f32 = 22.0;
+pub const POPOVER_W: f32 = 340.0;
+pub const POPOVER_RADIUS: f32 = 14.0;
+pub const POPOVER_GAP: f32 = 8.0;
+
 /// Notenname nur auf Balken, die mindestens so breit und hoch sind.
 pub const NAME_MIN_W: f32 = 22.0;
 pub const NAME_MIN_H: f32 = 24.0;

@@ -68,6 +68,8 @@ impl State {
     /// Startbildschirm), mit Hinweis. Kennt die Bibliothek den Song (per Hash, sonst per
     /// Pfad), kommen seine Einstellungen zurück; vorher gehen die des alten Songs hinein.
     pub fn open_song(&mut self, path: &Path) {
+        // iOS: erst eine Kopie in den App-Ordner (Mac: derselbe Pfad).
+        let path = &self.keep_song_copy(path);
         // Zeiten der Schritte für `scripts/perf.sh` (nur mit `MYPIANO_PERF` geschrieben).
         let t0 = Instant::now();
         let bytes = std::fs::read(path).map_err(song::LoadError::Io);

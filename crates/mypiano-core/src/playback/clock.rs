@@ -48,6 +48,11 @@ pub trait Clock: Send + Sync {
     fn display_delay(&self) -> f64 {
         0.0
     }
+    /// Steht der Ton, obwohl die Uhr spielt (seit [`STALL_S`] kein neuer Puffer: Unterbrechung
+    /// durch Anruf oder Siri, Stream ausgefallen)? Nur die Audio-Uhr kann das.
+    fn stalled(&self) -> bool {
+        false
+    }
 
     fn toggle(&self) {
         if self.is_playing() {
@@ -57,6 +62,11 @@ pub trait Clock: Send + Sync {
         }
     }
 }
+
+/// So lange (Sekunden) nach dem Zeitpunkt, an dem das erste Sample des letzten Puffers zu
+/// hören war, gilt ein spielender Stream ohne neuen Puffer als stehend: deutlich mehr als ein
+/// Puffer (höchstens ~93 ms bei 4096 Frames und 44,1 kHz), damit kurze Aussetzer nicht zählen.
+pub const STALL_S: f64 = 0.25;
 
 /// Kürzester Loop (Song-Sekunden). Kürzere Bereiche gelten nicht als Loop.
 pub const MIN_LOOP_S: f64 = 0.05;

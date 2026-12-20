@@ -37,6 +37,7 @@ mod shortcuts;
 mod sidebar;
 mod start_screen;
 mod toolbar;
+mod touch;
 mod welcome;
 
 pub use hint::{Hint, emphasized, hint_box, hinted, plain_text};
@@ -78,7 +79,44 @@ struct Metrics {
     roll_h: f32,
     chord_h: f32,
     keyboard_h: f32,
+    /// Höhe der schwarzen Tasten (Mac: `keyboard_h × BLACK_KEY_H`).
+    black_key_h: f32,
     keys: KeyLayout,
+    /// Touch-Oberfläche (iPad, [`State::touch`]); `false`: alles wie am Mac.
+    touch: bool,
+    /// Stufe der Touch-Bedienleiste nach Breite.
+    bar: TouchBar,
+    /// Sicherer Bereich `[oben, rechts, unten, links]` (nur Touch, sonst 0).
+    safe: [f32; 4],
+    /// Hauptbereich (Touch): Innenabstand oben, seitlich, unten.
+    main_pad: [f32; 3],
+}
+
+/// Stufen der Touch-Bedienleiste nach Breite (`docs/design/ipad-touch.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchBar {
+    /// Quer (≥ 1000 pt): alles, Tempo-Knopf mit Icon, Keyboard-Chip mit Namen.
+    Full,
+    /// Hochformat: Tempo-Knopf nur „75 %“, Keyboard-Chip nur Punkt und Icon.
+    Compact,
+    /// Split View ab 590 pt: dazu ohne Songtitel, Zeit nur aktuell.
+    Reduced,
+    /// Darunter: nur ☰, Play/Pause, Zeit; der Rest steht im Panel.
+    Minimal,
+}
+
+impl TouchBar {
+    pub fn of(width: f32) -> TouchBar {
+        if width >= st::TOUCH_FULL_W {
+            TouchBar::Full
+        } else if width >= st::TOUCH_COMPACT_W {
+            TouchBar::Compact
+        } else if width >= st::TOUCH_REDUCED_W {
+            TouchBar::Reduced
+        } else {
+            TouchBar::Minimal
+        }
+    }
 }
 
 impl Metrics {
@@ -124,7 +162,61 @@ impl Metrics {
             roll_h,
             chord_h,
             keyboard_h,
+            black_key_h: keyboard_h * st::BLACK_KEY_H,
             keys,
+            touch: false,
+            bar: TouchBar::Full,
+            safe: [0.0; 4],
+            main_pad: [st::MAIN_PADDING; 3],
+        }
+    }
+
+    /// iPad (`docs/design/ipad-touch.md`, quer 1194 × 834): sicherer Bereich oben, Bedienleiste
+    /// 64 pt, Fortschrittsleiste 56 pt, Hauptbereich mit Innenabstand 12/16/16 und Abständen
+    /// 6 pt, Akkordzeile 52 pt, Klaviatur 170 pt (schwarze Tasten 104 pt). Keine Seitenleiste:
+    /// Roll und Klaviatur nutzen die volle Breite. Unten mindestens der Home-Indikator frei.
+    fn touch(s: &State, (w, h): (f32, f32), safe: [f32; 4]) -> Metrics {
+        let inner_w = (w - safe[1] - safe[3]).max(0.0);
+        let stage_w = (inner_w - 2.0 * st::TOUCH_MAIN_PX).max(200.0);
+        let keys = KeyLayout::fit_zoomed(
+            s.timeline.range,
+            s.timeline.note_span,
+            stage_w,
+            st::MIN_WHITE_KEY_W,
+            st::MAX_WHITE_KEY_W,
+        );
+        let main_pad = [
+            st::TOUCH_MAIN_PT,
+            st::TOUCH_MAIN_PX,
+            st::TOUCH_MAIN_PB.max(safe[2]),
+        ];
+        let body_h = (h - safe[0] - st::TOUCH_TOOLBAR_H - st::TOUCH_PROGRESS_H).max(0.0);
+        let roll_h = (body_h
+            - main_pad[0]
+            - main_pad[2]
+            - 2.0 * st::TOUCH_MAIN_GAP
+            - st::TOUCH_CHORD_H
+            - st::TOUCH_KEYBOARD_H)
+            .max(st::MIN_ROLL_H);
+        Metrics {
+            window_w: inner_w,
+            traffic_lights: 0.0,
+            caption_buttons: 0.0,
+            toolbar_w: inner_w,
+            toolbar_narrow: inner_w < st::TOUCH_FULL_W,
+            narrow: st::is_narrow(inner_w),
+            sidebar_open: false,
+            body_h,
+            stage_w,
+            roll_h,
+            chord_h: st::TOUCH_CHORD_H,
+            keyboard_h: st::TOUCH_KEYBOARD_H,
+            black_key_h: st::TOUCH_BLACK_KEY_H,
+            keys,
+            touch: true,
+            bar: TouchBar::of(inner_w),
+            safe,
+            main_pad,
         }
     }
 }
@@ -149,6 +241,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // ihre Breite in `trailing` (macOS: 0).
     let caption_buttons = (insets.trailing - st::TOOLBAR_PX).max(0.0);
     let (w, h) = cx.window_size();
+    if s.touch {
+        let safe = s.tap.preview_safe_area.unwrap_or_else(|| cx.safe_area());
+        return touch::touch_view(s, &Metrics::touch(s, (w, h), safe), (w, h));
+    }
     let m = Metrics::of(s, (w, h - top), traffic_lights, caption_buttons);
     // Erster Start: Willkommen statt Seitenleiste und Startbildschirm (Fortschrittsleiste und
     // Klaviatur hätten ohne Song nichts zu zeigen).
@@ -175,17 +271,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.shortcuts_open {
         root = root.child(shortcuts_overlay(s, (w, h)));
     }
-    root
-        // Tooltips (siehe `hint`) liegen über allem, auch über der Übersicht.
-        .child(
+    // Tooltips (siehe `hint`) liegen über allem, auch über der Übersicht.
+    drop_target(
+        root.child(
             el().absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
                 .overlay_target(hint::HINT_LAYER),
-        )
-        // Drag-and-drop irgendwo aufs Fenster: eine MIDI-Datei öffnet den Song, eine SoundFont
-        // kommt in den Ordner und wird genommen; andere Dateien prallen ab.
-        .accepts_extensions(&DROP_EXTENSIONS)
+        ),
+    )
+}
+
+/// Drag-and-drop irgendwo aufs Fenster: eine MIDI-Datei öffnet den Song, eine SoundFont kommt
+/// in den Ordner und wird genommen; andere Dateien prallen ab.
+fn drop_target(root: El) -> El {
+    root.accepts_extensions(&DROP_EXTENSIONS)
         .on_drop_files(|s: &mut State, files, _| {
             if let Some(path) = files.first() {
                 if soundfonts::is_soundfont(path) {
@@ -234,6 +334,41 @@ pub fn open_dialog(_: &mut State, tx: &mut Tx) {
 }
 
 // ─────────── Bausteine ───────────
+
+/// Größen der Bedienelemente in Seitenleiste (Mac) und Panel (Touch): Segmente, kleine Knöpfe,
+/// „i“, Zeilen der Übe-Hilfen. Am Mac genau die Werte von vorher.
+#[derive(Clone, Copy)]
+pub(super) struct Ctl {
+    pub touch: bool,
+    /// Abstand der Abschnitte links/rechts und oben (Mac: in der Seitenleiste; Touch: das
+    /// Panel hat eigenen Innenabstand).
+    pub mx: f32,
+    pub mt: f32,
+}
+
+impl Ctl {
+    pub const DESK: Ctl = Ctl {
+        touch: false,
+        mx: 16.0,
+        mt: 14.0,
+    };
+    pub const TOUCH: Ctl = Ctl {
+        touch: true,
+        mx: 0.0,
+        mt: 0.0,
+    };
+}
+
+/// Tooltip an einem ausgegrauten Element. Am Mac wie [`hinted`] (Hover erreicht auch
+/// ausgegraute Elemente). Touch: Langer Druck erreicht ausgegraute Elemente nicht, deshalb
+/// hört eine Hülle ohne eigenen Schlüssel darauf.
+fn hinted_disabled(el: El, s: &State, key: &str, hint: Hint) -> El {
+    if s.touch {
+        hinted(rune::el().child(el), s, key, hint)
+    } else {
+        hinted(el, s, key, hint)
+    }
+}
 
 /// Quadratischer Icon-Button ohne Fläche (Hover hellt auf), mit Tooltip = Label (im
 /// Hinweis-Stil, [`hinted`]).

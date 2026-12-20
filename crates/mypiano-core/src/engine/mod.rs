@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::playback::{ClockAnchor, Command};
+use crate::playback::{ClockAnchor, Command, STALL_S};
 use crate::practice::WaitPlan;
 
 pub use audio_clock::{AudioClock, StreamNow};
@@ -82,14 +82,29 @@ impl Published {
     /// stetig, vorwärts (über B hinaus → ab A) wie rückwärts (kurz nach dem Umbruch ist noch
     /// das Ende vor B zu hören). Im Warte-Modus endet sie am nächsten Haltepunkt
     /// (`anchor.until`), dort steht auch der Ton.
+    ///
+    /// Steht der Stream ([`Published::stalled`]), läuft die Position nicht weiter: Ohne neue
+    /// Puffer ist auch nichts mehr zu hören (Wächter für Unterbrechungen, [[ipad-port]] Nr. 12).
     pub fn position(&self, now: f64) -> f64 {
         let a = &self.anchor;
+        let now = if self.callbacks > 0 {
+            now.min(a.at + STALL_S)
+        } else {
+            now
+        };
         let linear = if a.playing {
             (a.pos + (now - a.at) * a.speed).max(self.floor)
         } else {
             a.pos
         };
         a.fold(linear.min(a.until))
+    }
+}
+
+impl Published {
+    /// Spielt die Uhr, aber seit [`STALL_S`] nach dem letzten Puffer kam keiner mehr?
+    pub fn stalled(&self, now: f64) -> bool {
+        self.anchor.playing && self.callbacks > 0 && now > self.anchor.at + STALL_S
     }
 }
 
