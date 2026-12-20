@@ -33,6 +33,8 @@ fn song(notes: &[(u8, f64, f64, usize, u8)], controls: &[(f64, u8, ControlKind)]
         info: SongInfo::default(),
         keys: Default::default(),
         hands: None,
+        hand_edits: Default::default(),
+        hand_auto: Default::default(),
         voices: (0..voices).map(|i| Voice::for_test(i, 0, 0)).collect(),
         duration_s: notes.iter().map(Note::end_s).fold(0.0, f64::max),
         notes,

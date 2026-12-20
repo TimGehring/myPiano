@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rune_json::Value;
 
 use crate::aids::{CountInSettings, RampSettings};
-use crate::hands::{Hand, HandMode};
+use crate::hands::{Hand, HandEdits, HandMode, NoteHand, SectionSplit};
 use crate::library::*;
 use crate::playback::LoopSpan;
 use crate::song::mix::VoiceMix;
@@ -54,6 +54,73 @@ fn seconds(x: f64) -> Value {
     Value::Float((x * 1000.0).round() / 1000.0)
 }
 
+/// Abschnitte mit eigenem Trennpunkt: `[{ "start", "end", "split": 57 | "auto" }]`.
+fn sections_json(sections: &[SectionSplit]) -> Value {
+    Value::Array(
+        sections
+            .iter()
+            .map(|sec| {
+                obj(vec![
+                    ("start", seconds(sec.start)),
+                    ("end", seconds(sec.end)),
+                    (
+                        "split",
+                        sec.split
+                            .map_or(Value::String("auto".into()), |k| Value::Uint(u64::from(k))),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Noten mit fester Hand: `[{ "midi", "start_s", "hand": "left" }]`.
+fn note_hands_json(notes: &[NoteHand]) -> Value {
+    Value::Array(
+        notes
+            .iter()
+            .map(|n| {
+                obj(vec![
+                    ("midi", Value::Uint(u64::from(n.midi))),
+                    ("start_s", seconds(n.start_s)),
+                    ("hand", Value::String(n.hand.key().into())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Korrekturen der Händetrennung; fehlt (Einträge vor Schritt 18) = keine. Ungültige Einträge
+/// fallen weg (aufgeräumt per [`HandEdits::normalized`]).
+fn hand_edits_from(v: &Value) -> HandEdits {
+    let array = |key| v.get(key).and_then(Value::as_array).unwrap_or(&[]);
+    let sections = array("hand_sections")
+        .iter()
+        .filter_map(|x| {
+            let split = match x.get("split")? {
+                Value::String(s) if s == "auto" => None,
+                k => Some(u8::try_from(k.as_u64()?).ok()?),
+            };
+            Some(SectionSplit {
+                start: get_f64(x, "start")?,
+                end: get_f64(x, "end")?,
+                split,
+            })
+        })
+        .collect();
+    let notes = array("hand_notes")
+        .iter()
+        .filter_map(|x| {
+            Some(NoteHand {
+                midi: u8::try_from(x.get("midi")?.as_u64()?).ok()?,
+                start_s: get_f64(x, "start_s")?,
+                hand: Hand::from_key(x.get("hand")?.as_str()?)?,
+            })
+        })
+        .collect();
+    HandEdits { sections, notes }.normalized()
+}
+
 fn sidebar_json(choice: Option<SidebarChoice>) -> Value {
     match choice {
         None => Value::Null,
@@ -97,6 +164,12 @@ fn entry_json(e: &SongEntry) -> Value {
         }
         if let Some(key) = s.hand_split {
             fields.push(("hand_split", Value::Uint(u64::from(key))));
+        }
+        if !s.hand_edits.sections.is_empty() {
+            fields.push(("hand_sections", sections_json(&s.hand_edits.sections)));
+        }
+        if !s.hand_edits.notes.is_empty() {
+            fields.push(("hand_notes", note_hands_json(&s.hand_edits.notes)));
         }
         if s.count_in.on() {
             fields.push((
@@ -315,6 +388,7 @@ fn settings_from(v: &Value) -> Option<SongSettings> {
             .and_then(Value::as_u64)
             .and_then(|k| u8::try_from(k).ok())
             .filter(|k| (21..=108).contains(k)),
+        hand_edits: hand_edits_from(v),
     })
 }
 

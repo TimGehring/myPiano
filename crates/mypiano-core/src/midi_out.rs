@@ -552,6 +552,8 @@ mod tests {
             info: SongInfo::default(),
             keys: Default::default(),
             hands: None,
+            hand_edits: Default::default(),
+            hand_auto: Default::default(),
             voices: voices.iter().map(|&(t, c)| voice(t, c)).collect(),
             notes: voices
                 .iter()

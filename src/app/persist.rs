@@ -38,6 +38,7 @@ pub(crate) struct Persisted {
     keyboard: Option<String>,
     hand_mode: HandMode,
     hand_split: Option<u8>,
+    hand_edits: crate::hands::HandEdits,
     count_in: crate::playback::CountInSettings,
     ramp: crate::aids::RampSettings,
 }
@@ -61,7 +62,8 @@ impl Persisted {
             && self.latency_ms == s.fonts.latency_ms
             && self.keyboard == s.input.chosen
             && self.hand_mode == s.hand_mode
-            && self.hand_split == s.hand_split()
+            && self.hand_split == s.global_hand_split()
+            && self.hand_edits == s.song.hand_edits
             && self.count_in == s.aids.count_in
             && self.ramp == s.aids.ramp.settings
             && (s.clock.is_playing() || self.position_s == s.clock.position())
@@ -84,7 +86,8 @@ impl Persisted {
         self.latency_ms.clone_from(&s.fonts.latency_ms);
         self.keyboard.clone_from(&s.input.chosen);
         self.hand_mode = s.hand_mode;
-        self.hand_split = s.hand_split();
+        self.hand_split = s.global_hand_split();
+        self.hand_edits.clone_from(&s.song.hand_edits);
         self.count_in = s.aids.count_in;
         self.ramp = s.aids.ramp.settings;
         if !s.clock.is_playing() {
@@ -144,7 +147,8 @@ impl State {
             soundfont: self.fonts.song.clone(),
             midi_out: self.fonts.song_out.clone(),
             hand_mode: self.hand_mode,
-            hand_split: self.hand_split(),
+            hand_split: self.global_hand_split(),
+            hand_edits: self.song.hand_edits.clone(),
             count_in: self.aids.count_in,
             tempo_ramp: self.aids.ramp.settings,
             volumes_saved: true,
@@ -278,9 +282,11 @@ impl State {
         self.fonts.song = saved.soundfont.clone();
         self.fonts.song_out = saved.midi_out.clone();
         // Erst trennen (andere Noten je Hand), dann die Auswahl der Stimmen.
-        if saved.hand_split.is_some() {
+        if saved.hand_split.is_some() || !saved.hand_edits.is_empty() {
             let mut song = (*self.song).clone();
-            if song.set_hand_split(saved.hand_split) {
+            let split = song.set_hand_split(saved.hand_split);
+            let edits = song.set_hand_edits(saved.hand_edits.clone());
+            if split || edits {
                 self.song = Arc::new(song);
             }
         }

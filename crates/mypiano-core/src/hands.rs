@@ -15,8 +15,11 @@ use crate::practice::CHORD_S;
 use crate::song::mix::VoiceMix;
 use crate::song::{Song, Voice};
 
+mod edits;
 #[cfg(test)]
 mod tests;
+
+pub use edits::*;
 
 /// Eine Hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -245,13 +248,33 @@ fn split_voice(song: &mut Song, p: usize) {
         right: p,
         left: p + 1,
     });
-    song.assign_hands();
+    // Die Automatik läuft genau einmal; Abschnitte mit „Auto“ und die globale Automatik lesen
+    // dieses Ergebnis ([[0022-trennpunkt-pro-abschnitt]]).
+    let indices: Vec<usize> = (0..song.notes.len())
+        .filter(|&i| song.notes[i].voice == p)
+        .collect();
+    let auto = split_auto(
+        &indices
+            .iter()
+            .map(|&i| {
+                let n = &song.notes[i];
+                HandNote {
+                    midi: n.midi,
+                    start: n.start_s,
+                    end: n.end_s(),
+                }
+            })
+            .collect::<Vec<_>>(),
+    );
+    song.hand_auto = std::sync::Arc::new(indices.into_iter().zip(auto).collect());
+    song.reassign_hands(None);
 }
 
 impl Song {
-    /// Trennpunkt setzen (`Some(key)`: Töne ab `key` rechts) oder zurück zur Automatik
-    /// (`None`). Nur bei einer geteilten Klavierstimme; die Stimmen bleiben, nur die Noten
-    /// wechseln die Hand. `true`, wenn sich etwas geändert hat.
+    /// Trennpunkt für den ganzen Song setzen (`Some(key)`: Töne ab `key` rechts) oder zurück
+    /// zur Automatik (`None`). Nur bei einer geteilten Klavierstimme; die Stimmen bleiben, nur
+    /// die Noten wechseln die Hand. Abschnitte und Einzelnoten ([`HandEdits`]) bleiben und
+    /// gelten weiter vor dem globalen Punkt. `true`, wenn sich etwas geändert hat.
     pub fn set_hand_split(&mut self, split: Option<u8>) -> bool {
         let Some(hands) = self.hands.filter(Hands::adjustable) else {
             return false;
@@ -261,71 +284,8 @@ impl Song {
             return false;
         }
         self.hands = Some(Hands { source, ..hands });
-        self.assign_hands();
+        self.reassign_hands(None);
         true
-    }
-
-    /// Noten der beiden Hand-Stimmen neu verteilen (nach `hands.source`), Zähler und
-    /// mittlere Tonhöhe neu, Noten wieder sortiert.
-    fn assign_hands(&mut self) {
-        let Some(hands) = self.hands.filter(Hands::adjustable) else {
-            return;
-        };
-        let indices: Vec<usize> = (0..self.notes.len())
-            .filter(|&i| {
-                let v = self.notes[i].voice;
-                v == hands.right || v == hands.left
-            })
-            .collect();
-        let assigned: Vec<Hand> = match hands.source {
-            HandSource::Split(key) => indices
-                .iter()
-                .map(|&i| {
-                    if self.notes[i].midi >= key {
-                        Hand::Right
-                    } else {
-                        Hand::Left
-                    }
-                })
-                .collect(),
-            _ => split_auto(
-                &indices
-                    .iter()
-                    .map(|&i| {
-                        let n = &self.notes[i];
-                        HandNote {
-                            midi: n.midi,
-                            start: n.start_s,
-                            end: n.end_s(),
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            ),
-        };
-        for (&i, &hand) in indices.iter().zip(&assigned) {
-            self.notes[i].voice = hands.voice(hand);
-        }
-        for hand in [Hand::Right, Hand::Left] {
-            let v = hands.voice(hand);
-            let pitches: Vec<f64> = self
-                .notes
-                .iter()
-                .filter(|n| n.voice == v)
-                .map(|n| f64::from(n.midi))
-                .collect();
-            self.voices[v].note_count = pitches.len();
-            self.voices[v].mean_pitch = if pitches.is_empty() {
-                0.0
-            } else {
-                (pitches.iter().sum::<f64>() / pitches.len() as f64) as f32
-            };
-        }
-        self.notes.sort_by(|a, b| {
-            a.start_s
-                .total_cmp(&b.start_s)
-                .then(a.midi.cmp(&b.midi))
-                .then(a.voice.cmp(&b.voice))
-        });
     }
 }
 
@@ -545,25 +505,20 @@ fn split_cost(pitches: &[u8], k: usize, pos: &[f64; 2], held: &[Vec<u8>; 2]) -> 
 
 /// Trennpunkt, der der aktuellen Zuordnung am besten entspricht (die wenigsten Noten auf der
 /// falschen Seite, bei Gleichstand der nächste an C4). Startwert, wenn man von der Automatik
-/// auf einen festen Punkt wechselt. `None` ohne verstellbare Hände.
+/// auf einen festen Punkt wechselt. Noten in Abschnitten mit eigener Regel zählen nicht (der
+/// globale Punkt gilt dort nicht). `None` ohne verstellbare Hände.
 pub fn suggest_split(song: &Song) -> Option<u8> {
     let hands = song.hands.filter(Hands::adjustable)?;
     if let Some(key) = hands.split() {
         return Some(key);
     }
-    let notes: Vec<(u8, bool)> = song
+    let notes = song
         .notes
         .iter()
         .filter(|n| n.voice == hands.right || n.voice == hands.left)
-        .map(|n| (n.midi, n.voice == hands.right))
-        .collect();
-    (21..=108u8).min_by_key(|&key| {
-        let wrong = notes
-            .iter()
-            .filter(|&&(midi, right)| (midi >= key) != right)
-            .count();
-        (wrong, key.abs_diff(MIDDLE_C))
-    })
+        .filter(|n| song.hand_edits.section_at(n.start_s).is_none())
+        .map(|n| (n.midi, n.voice == hands.right));
+    Some(best_split(notes))
 }
 
 /// Lesbare Übersicht der Trennung (für `--hands` und den Bericht): Quelle, pro Hand Noten,

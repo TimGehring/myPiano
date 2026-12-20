@@ -11,6 +11,7 @@ mod basics;
 mod device_out;
 mod explain;
 mod fonts;
+mod hand_sections;
 mod hands;
 mod keyboard;
 mod persist;

@@ -137,6 +137,22 @@ pub const SCENES: &[Scene] = &[
         s.hint.hovered = Some("wait".into());
         s.hint.shown = true;
     }),
+    // Schritt 18 (mit `--song "assets/midi/Queen - Bohemian Rhapsody.mid"`): Rock-Teil mit
+    // eigenem Trennpunkt G3 im Loop (Rechte Hand), eine Note von Hand umgesetzt, Pause bei 3:50.
+    ("hand-section", |s| {
+        s.seek(230.0);
+        let span = s.bars.span_around(210.0, 270.0);
+        s.set_loop(span, true);
+        s.set_hand_mode(hands::HandMode::Right);
+        s.set_hand_split(Some(55));
+        if let Some(i) = s
+            .notes
+            .iter()
+            .position(|n| n.look.hand.is_some() && n.start > 230.4 && n.duration > 0.15)
+        {
+            s.toggle_note_hand(i);
+        }
+    }),
 ];
 
 impl State {

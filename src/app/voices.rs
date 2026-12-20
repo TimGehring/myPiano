@@ -3,8 +3,21 @@
 use super::*;
 
 /// Trennpunkt der Hände: nur Tasten A0–C8.
-pub const HAND_SPLIT_MIN: u8 = 21;
-pub const HAND_SPLIT_MAX: u8 = 108;
+pub const HAND_SPLIT_MIN: u8 = hands::SPLIT_MIN;
+pub const HAND_SPLIT_MAX: u8 = hands::SPLIT_MAX;
+
+/// Wofür −/+ am Trennpunkt gelten (siehe [`State::split_scope`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SplitScope {
+    /// Der ganze Song (kein Loop).
+    Global,
+    /// Der aktive Loop, auf Takte gerundet: Song-Sekunden und Taktnummern (ab 1).
+    Section {
+        start: f64,
+        end: f64,
+        bars: (usize, usize),
+    },
+}
 
 /// Ist die Seitenleiste bei dieser Fensterbreite offen? Ohne Wahl: offen ab
 /// [`style::NARROW_W`], darunter eingeklappt. Eine Wahl per Button gilt, solange das Fenster
@@ -86,33 +99,113 @@ impl State {
         self.rebuild_view_data();
     }
 
-    /// Manueller Trennpunkt der Hände (`None`: automatisch), falls verstellbar.
-    pub fn hand_split(&self) -> Option<u8> {
+    /// Wofür −/+ am Trennpunkt gerade gelten: mit aktivem Loop für dessen Takte, sonst für
+    /// den ganzen Song ([[0022-trennpunkt-pro-abschnitt]]).
+    pub fn split_scope(&self) -> SplitScope {
+        let adjustable = self.song.hands.is_some_and(|h| h.adjustable());
+        match self
+            .active_loop()
+            .filter(|_| adjustable)
+            .and_then(|l| self.bars.span_around(l.start, l.end))
+        {
+            Some(span) => SplitScope::Section {
+                start: span.start,
+                end: span.end,
+                bars: self.bars.bar_numbers(span),
+            },
+            None => SplitScope::Global,
+        }
+    }
+
+    /// Globaler Trennpunkt der Hände (`None`: automatisch), falls verstellbar. Gespeichert als
+    /// `hand_split`.
+    pub fn global_hand_split(&self) -> Option<u8> {
         self.song.hands.and_then(|h| h.split())
     }
 
-    /// Trennpunkt setzen oder zurück zur Automatik. Nur die Noten wechseln die Hand (Stimmen
-    /// und Auswahl bleiben); Roll und Warte-Plan neu, der Ton startet mit dem neu geteilten
-    /// Song an derselben Stelle neu (wie beim SoundFont-Wechsel).
-    pub fn set_hand_split(&mut self, split: Option<u8>) {
-        let split = split.map(|k| k.clamp(HAND_SPLIT_MIN, HAND_SPLIT_MAX));
+    /// Trennpunkt im aktuellen Bereich ([`State::split_scope`]): der eigene des Abschnitts genau
+    /// über dem Loop, sonst der globale (`None`: automatisch).
+    pub fn hand_split(&self) -> Option<u8> {
+        match self.split_scope() {
+            SplitScope::Section { start, end, .. } => self
+                .song
+                .hand_edits
+                .exact(start, end)
+                .map_or(self.global_hand_split(), |s| s.split),
+            SplitScope::Global => self.global_hand_split(),
+        }
+    }
+
+    /// Gibt es im Loop-Bereich eine Korrektur, die „Zurücksetzen“ entfernen würde?
+    pub fn section_edited(&self) -> bool {
+        match self.split_scope() {
+            SplitScope::Section { start, end, .. } => self.song.hand_edits.touches(start, end),
+            SplitScope::Global => false,
+        }
+    }
+
+    /// Den Song für eine Korrektur der Hände ändern (`edit` gibt `true` bei einer Änderung).
+    /// Nur die Noten wechseln die Hand (Stimmen und Auswahl bleiben); Roll und Warte-Plan
+    /// neu, der Ton startet mit dem neu geteilten Song an derselben Stelle neu (wie beim
+    /// SoundFont-Wechsel).
+    fn edit_hands(&mut self, edit: impl FnOnce(&mut song::Song) -> bool) -> bool {
         let mut song = (*self.song).clone();
-        if !song.set_hand_split(split) {
-            return;
+        if !edit(&mut song) {
+            return false;
         }
         self.song = Arc::new(song);
         self.rebuild_view_data();
         self.restart_sound();
+        true
+    }
+
+    /// Trennpunkt im aktuellen Bereich setzen oder dort zurück zur Automatik.
+    pub fn set_hand_split(&mut self, split: Option<u8>) {
+        let split = split.map(|k| k.clamp(HAND_SPLIT_MIN, HAND_SPLIT_MAX));
+        match self.split_scope() {
+            SplitScope::Section { start, end, .. } => {
+                self.edit_hands(|song| song.set_section_split(start, end, split))
+            }
+            SplitScope::Global => self.edit_hands(|song| song.set_hand_split(split)),
+        };
     }
 
     /// −/+ am Trennpunkt: von der Automatik aus erst der passende Punkt
-    /// ([`hands::suggest_split`]), dann um `delta` Halbtöne.
+    /// ([`hands::suggest_split`], im Loop [`hands::suggest_split_in`]), dann um `delta`
+    /// Halbtöne.
     pub fn nudge_hand_split(&mut self, delta: i8) {
-        let Some(base) = hands::suggest_split(&self.song) else {
+        let base = match self.split_scope() {
+            SplitScope::Section { start, end, .. } => {
+                hands::suggest_split_in(&self.song, start, end)
+            }
+            SplitScope::Global => hands::suggest_split(&self.song),
+        };
+        let Some(base) = base else {
             return;
         };
         let key = base.saturating_add_signed(delta);
         self.set_hand_split(Some(key));
+    }
+
+    /// „Zurücksetzen“ im Loop: Abschnitt und Einzelnoten dort weg, die Noten folgen wieder
+    /// dem globalen Trennpunkt.
+    pub fn reset_section_split(&mut self) {
+        if let SplitScope::Section { start, end, .. } = self.split_scope() {
+            self.edit_hands(|song| song.clear_section(start, end));
+        }
+    }
+
+    /// Klick auf eine Note der Klavierstimme bei Pause (Index in `self.notes`): Sie wechselt
+    /// die Hand, ein zweiter Klick nimmt das zurück. `true`, wenn sich etwas geändert hat.
+    pub fn toggle_note_hand(&mut self, roll_index: usize) -> bool {
+        if self.clock.is_playing() {
+            return false;
+        }
+        let Some(note) = self.notes.get(roll_index).filter(|n| n.look.hand.is_some()) else {
+            return false;
+        };
+        let index = note.index;
+        self.edit_hands(|song| song.toggle_note_hand(index))
     }
 
     pub fn apply_preset(&mut self, preset: Preset) {

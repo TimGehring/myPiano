@@ -26,6 +26,20 @@ Beide Dateien haben genau **eine Klavierstimme**, also greift die automatische T
 - **Plausibel** in Ballade und Opernteil: Bass und Begleitung links, Akkorde und Melodie rechts. Bei 3:35 spielen beide Hände Oktaven (links As3/As4, rechts As5/As6), richtig getrennt.
 - **Fraglich:** Der Rock-Teil (etwa 3:50–4:30) hat Oktav-Riffs in der Mitte (G3–C5), oft nur eine Hand gleichzeitig. Das Gedächtnis gibt sie der linken Hand, weil die rechte zuletzt hoch (B5–C6) spielte. Das ist spielbar, aber ein Pianist nähme vermutlich die rechte. Daher stammen die meisten der 146 linken Noten über C4 (104 davon zwischen 3:30 und 4:30). Ein fester Trennpunkt korrigiert das hier nicht gut, weil er dann den Rest des Songs verschlechtert; eine Korrektur pro Abschnitt gibt es (noch) nicht.
 
+## Schritt 18: eigener Trennpunkt für den Rock-Teil
+Test `hands::tests::rock_part_of_bohemian_rhapsody_with_its_own_split` (`cargo test -p mypiano-core rock_part -- --nocapture`), Queen-Datei, Abschnitt 3:29–4:31 = T. 137–203 (2/4-Takte der Datei, `Bars::span_around(210, 270)`), 370 Noten der Klavierstimme beginnen darin. Die Automatik gibt dort der linken Hand 104 Noten ab C4, der rechten nur 4 unter C4 (Vorschlag aus der Zuordnung: E4).
+
+| Abschnitts-Trennpunkt | Noten wechseln die Hand |
+|---|---|
+| C4 | 108 |
+| H3 | 114 |
+| A3 | 138 |
+| **G3** | **149** |
+
+- **Passend: G3.** Die Riffs reichen bis G3 hinunter; ab G3 spielt die rechte Hand alles, die linke behält den Bass (F1–F3). Alle 149 Wechsel gehen von links nach rechts, außerhalb des Abschnitts ändert sich keine Note.
+- Zum Vergleich: G3 als globaler Trennpunkt verschöbe außerhalb des Abschnitts **159 weitere** Noten (Ballade und Opernteil), das war der Grund für die Korrektur pro Abschnitt.
+- Snapshot: `cargo run -- --snap target/hand-section.png --scene hand-section --song "assets/midi/Queen - Bohemian Rhapsody.mid"` (Rechte Hand, Loop T. 137–203, Trennpunkt G3, eine Note umgesetzt).
+
 ## Messgrößen
 - *Griffe > 14 Halbtöne:* Anschlag-Gruppen, deren neue Töne in einer Hand weiter als eine None auseinanderliegen (unspielbar). Zum Vergleich die erste, rein gierige Fassung (ohne Vorausschau, gehaltene Töne bis zu ihrem Ende bindend), gemessen mit gehaltenen Tönen: Solo 101 rechts + 16 links, Queen 40 + 33.
 - *Andere Seite von C4:* nur ein grober Hinweis, keine Fehlerzahl; Akkorde der rechten Hand unter C4 sind normal.

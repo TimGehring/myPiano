@@ -520,3 +520,344 @@ fn hands_get_their_own_channel_volume_and_keep_their_velocity() {
     });
     assert_eq!(keys, [36, 43]);
 }
+
+// ─────────── Trennpunkt pro Abschnitt, Einzelnoten (Schritt 18) ───────────
+
+/// Eine Klavierstimme aus (Taste, Beginn, Dauer), geteilt wie beim Import.
+fn piano_song(spec: &[(u8, f64, f64)]) -> Song {
+    let mut song = Song::empty();
+    let mut voice = Voice::for_test(0, 0, spec.len());
+    voice.program = Some(0);
+    song.voices.push(voice);
+    song.notes = spec
+        .iter()
+        .map(|&(midi, start_s, duration_s)| crate::song::Note {
+            midi,
+            start_s,
+            duration_s,
+            velocity: 90,
+            voice: 0,
+            channel: 0,
+        })
+        .collect();
+    song.notes
+        .sort_by(|a, b| a.start_s.total_cmp(&b.start_s).then(a.midi.cmp(&b.midi)));
+    song.duration_s = song.notes.iter().map(|n| n.end_s()).fold(0.0, f64::max);
+    split_voice(&mut song, 0);
+    song
+}
+
+/// Bass links, Melodie rechts, dazwischen ein Riff in der Mitte (G3–C5), dazu eine lange Note
+/// über die Grenze bei 4 s und eine, die genau auf 8 s beginnt.
+fn riff_song() -> Song {
+    let mut spec = bass(0.0, 12);
+    spec.extend((0..12).map(|i| (76 + (i % 3) as u8, i as f64 + 0.5, 0.4)));
+    spec.extend([
+        (55, 4.0, 0.3),
+        (60, 4.25, 0.3),
+        (64, 5.25, 0.3),
+        (67, 6.25, 0.3),
+    ]);
+    spec.extend([(62, 3.75, 2.5), (65, 7.75, 1.5), (59, 8.0, 0.3)]);
+    piano_song(&spec)
+}
+
+fn hand_of(song: &Song, i: usize) -> Hand {
+    let h = song.hands.unwrap();
+    if song.notes[i].voice == h.right { R } else { L }
+}
+
+fn hands_of(song: &Song) -> Vec<Hand> {
+    (0..song.notes.len()).map(|i| hand_of(song, i)).collect()
+}
+
+fn index_of(song: &Song, midi: u8, start: f64) -> usize {
+    song.notes
+        .iter()
+        .position(|n| n.midi == midi && n.start_s == start)
+        .unwrap()
+}
+
+#[test]
+fn a_section_split_only_reassigns_notes_that_begin_inside() {
+    let auto = riff_song();
+    let mut song = auto.clone();
+    assert!(song.set_section_split(4.0, 8.0, Some(70)));
+    for (i, n) in song.notes.iter().enumerate() {
+        let expected = if begins_in(n.start_s, 4.0, 8.0) {
+            if n.midi >= 70 { R } else { L }
+        } else {
+            hand_of(&auto, i)
+        };
+        assert_eq!(hand_of(&song, i), expected, "{n:?}");
+    }
+    // Lange Note über die Grenze bei 4 s: beginnt davor, bleibt bei der Automatik.
+    let long_in = index_of(&song, 62, 3.75);
+    assert_eq!(hand_of(&song, long_in), hand_of(&auto, long_in));
+    // Beginnt vor 8 s und klingt darüber: gehört zum Abschnitt.
+    assert_eq!(hand_of(&song, index_of(&song, 65, 7.75)), L);
+    // Genau auf der Grenze 8 s: gehört zum nächsten (hier: global).
+    let on_edge = index_of(&song, 59, 8.0);
+    assert_eq!(hand_of(&song, on_edge), hand_of(&auto, on_edge));
+    // Zähler stimmen mit den Noten.
+    let h = song.hands.unwrap();
+    let count = |v| song.notes.iter().filter(|n| n.voice == v).count();
+    assert_eq!(song.voices[h.right].note_count, count(h.right));
+    assert_eq!(song.voices[h.left].note_count, count(h.left));
+    assert!(!song.set_section_split(4.0, 8.0, Some(70)), "unverändert");
+}
+
+#[test]
+fn section_bounds_tolerate_the_rounding_of_the_library() {
+    let mut a = riff_song();
+    let mut b = riff_song();
+    a.set_section_split(4.0, 8.0, Some(70));
+    // Auf Millisekunden gerundet und zurückgelesen: dieselben Noten im Abschnitt.
+    b.set_section_split(4.0004, 7.9996, Some(70));
+    assert_eq!(hands_of(&a), hands_of(&b));
+    assert!(begins_in(4.0, 4.0004, 8.0) && !begins_in(8.0, 4.0, 7.9996));
+}
+
+/// Loop ändern nach einer Korrektur: Der neue Abschnitt überlagert den alten, der Rest des
+/// alten bleibt.
+#[test]
+fn a_newer_section_overlays_the_older_one() {
+    let mut song = riff_song();
+    song.set_section_split(4.0, 8.0, Some(70));
+    song.set_section_split(6.0, 10.0, Some(50));
+    let spans: Vec<(f64, f64, Option<u8>)> = song
+        .hand_edits
+        .sections
+        .iter()
+        .map(|s| (s.start, s.end, s.split))
+        .collect();
+    assert_eq!(spans, [(4.0, 6.0, Some(70)), (6.0, 10.0, Some(50))]);
+    assert_eq!(hand_of(&song, index_of(&song, 64, 5.25)), L, "noch 70");
+    assert_eq!(hand_of(&song, index_of(&song, 67, 6.25)), R, "jetzt 50");
+    // Mitten hinein: der alte wird geteilt.
+    song.set_section_split(4.5, 5.5, None);
+    let spans: Vec<(f64, f64)> = song
+        .hand_edits
+        .sections
+        .iter()
+        .map(|s| (s.start, s.end))
+        .collect();
+    assert_eq!(spans, [(4.0, 4.5), (4.5, 5.5), (5.5, 6.0), (6.0, 10.0)]);
+}
+
+#[test]
+fn resetting_a_section_returns_its_notes_to_the_global_rule() {
+    let auto = riff_song();
+    let mut song = auto.clone();
+    song.set_section_split(4.0, 8.0, Some(70));
+    song.toggle_note_hand(index_of(&song, 77, 4.5));
+    assert!(song.clear_section(4.0, 8.0));
+    assert_eq!(song, auto, "wie ohne Korrektur");
+    assert!(!song.clear_section(4.0, 8.0), "nichts mehr da");
+
+    // Teilweise zurücksetzen: nur der Bereich, der Rest des Abschnitts bleibt.
+    song.set_section_split(4.0, 8.0, Some(70));
+    assert!(song.clear_section(6.0, 10.0));
+    let spans: Vec<(f64, f64)> = song
+        .hand_edits
+        .sections
+        .iter()
+        .map(|s| (s.start, s.end))
+        .collect();
+    assert_eq!(spans, [(4.0, 6.0)]);
+    let i = index_of(&song, 67, 6.25);
+    assert_eq!(hand_of(&song, i), hand_of(&auto, i));
+}
+
+#[test]
+fn a_clicked_note_changes_hand_and_back() {
+    let auto = riff_song();
+    let mut song = auto.clone();
+    let i = index_of(&song, 60, 4.25);
+    let before = hand_of(&song, i);
+    assert!(song.toggle_note_hand(i));
+    assert_eq!(hand_of(&song, i), before.other());
+    assert!(song.note_hand_edited(i));
+    // Nur diese Note.
+    for j in (0..song.notes.len()).filter(|&j| j != i) {
+        assert_eq!(hand_of(&song, j), hand_of(&auto, j));
+    }
+    // Eine Einzelnote gilt vor dem Abschnitt und dem globalen Punkt.
+    song.set_section_split(4.0, 8.0, Some(if before == R { 30 } else { 100 }));
+    song.set_hand_split(Some(if before == R { 30 } else { 100 }));
+    assert_eq!(hand_of(&song, i), before.other());
+    song.set_hand_split(None);
+    song.clear_section(4.0, 8.0);
+    assert_eq!(song, auto, "zurücksetzen nimmt auch die Einzelnote");
+
+    // Zweiter Klick: die Korrektur fällt weg.
+    song.toggle_note_hand(i);
+    assert!(song.toggle_note_hand(i));
+    assert!(!song.note_hand_edited(i));
+    assert_eq!(song, auto);
+}
+
+#[test]
+fn hands_are_a_pure_function_of_the_saved_edits() {
+    let mut a = riff_song();
+    a.set_hand_split(Some(58));
+    a.set_section_split(4.0, 8.0, Some(70));
+    a.toggle_note_hand(index_of(&a, 78, 2.5));
+    a.set_section_split(6.0, 10.0, None);
+    // Andere Reihenfolge, globaler Punkt zuletzt.
+    let mut b = riff_song();
+    b.toggle_note_hand(index_of(&b, 78, 2.5));
+    b.set_section_split(4.0, 6.0, Some(70));
+    b.set_section_split(6.0, 10.0, None);
+    b.set_hand_split(Some(58));
+    assert_eq!(a, b);
+    // Wie aus der Bibliothek geladen.
+    let mut c = riff_song();
+    c.set_hand_split(Some(58));
+    assert!(c.set_hand_edits(a.hand_edits.clone()));
+    assert_eq!(a, c);
+    assert!(!c.set_hand_edits(a.hand_edits.clone()), "unverändert");
+}
+
+#[test]
+fn loading_drops_invalid_edits_and_resolves_overlaps() {
+    let mut song = riff_song();
+    let edits = HandEdits {
+        sections: vec![
+            SectionSplit {
+                start: 4.0,
+                end: 8.0,
+                split: Some(70),
+            },
+            SectionSplit {
+                start: 9.0,
+                end: 9.0,
+                split: None,
+            },
+            SectionSplit {
+                start: 1.0,
+                end: 2.0,
+                split: Some(5),
+            },
+            SectionSplit {
+                start: 6.0,
+                end: 7.0,
+                split: None,
+            },
+        ],
+        notes: vec![
+            NoteHand {
+                midi: 60,
+                start_s: 4.25,
+                hand: L,
+            },
+            NoteHand {
+                midi: 60,
+                start_s: 4.2502,
+                hand: R,
+            },
+        ],
+    };
+    song.set_hand_edits(edits);
+    let spans: Vec<(f64, f64, Option<u8>)> = song
+        .hand_edits
+        .sections
+        .iter()
+        .map(|s| (s.start, s.end, s.split))
+        .collect();
+    assert_eq!(
+        spans,
+        [(4.0, 6.0, Some(70)), (6.0, 7.0, None), (7.0, 8.0, Some(70))]
+    );
+    assert_eq!(
+        song.hand_edits.notes.len(),
+        1,
+        "dieselbe Note: die spätere gilt"
+    );
+    assert_eq!(hand_of(&song, index_of(&song, 60, 4.25)), R);
+}
+
+#[test]
+fn suggest_in_a_section_follows_its_notes() {
+    let mut song = riff_song();
+    song.set_section_split(4.0, 8.0, Some(66));
+    assert_eq!(suggest_split_in(&song, 4.0, 8.0), Some(66), "eigener Punkt");
+    // Anderer Bereich (Loop geändert): aus den Noten dort.
+    let k = suggest_split_in(&song, 4.0, 6.0).unwrap();
+    assert_eq!(changed_by_split(&song, 4.0, 6.0, k), 0);
+    // Global zählen Noten in Abschnitten mit eigener Regel nicht mit.
+    let h = song.hands.unwrap();
+    let outside = song
+        .notes
+        .iter()
+        .filter(|n| !begins_in(n.start_s, 4.0, 8.0))
+        .map(|n| (n.midi, n.voice == h.right));
+    assert_eq!(suggest_split(&song), Some(edits::best_split(outside)));
+}
+
+#[test]
+fn hand_tracks_take_no_edits() {
+    let bytes = midi_file(&[
+        ("Piano Right Hand", 0, Some(0), &[72]),
+        ("Piano Left Hand", 1, Some(0), &[40]),
+    ]);
+    let mut song = Song::from_bytes(&bytes).unwrap();
+    assert!(!song.set_section_split(0.0, 1.0, Some(60)));
+    assert!(!song.toggle_note_hand(0));
+    assert!(song.hand_edits.is_empty());
+}
+
+/// Bericht Schritt 18 ([[haende-trennen-bericht]]): Rock-Teil von „Queen – Bohemian
+/// Rhapsody“ (3:29–4:31, T. 137–203 in den 2/4-Takten der Datei) mit eigenem Trennpunkt G3.
+/// Die Oktav-Riffs in der Mitte wechseln in die rechte Hand, außerhalb ändert sich nichts.
+/// Zahlen mit `--nocapture`.
+#[test]
+fn rock_part_of_bohemian_rhapsody_with_its_own_split() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/midi/Queen - Bohemian Rhapsody.mid"
+    );
+    let auto = Song::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let bars = crate::bars::Bars::of(&auto);
+    let span = bars.span_around(210.0, 270.0).unwrap();
+    let (start, end) = (span.start, span.end);
+    assert_eq!(bars.bar_numbers(span), (137, 203));
+    let in_section = |n: &crate::song::Note| begins_in(n.start_s, start, end);
+    let h = auto.hands.unwrap();
+    let piano = |n: &&crate::song::Note| n.voice == h.right || n.voice == h.left;
+    let total = auto
+        .notes
+        .iter()
+        .filter(piano)
+        .filter(|n| in_section(n))
+        .count();
+    for key in [60, 59, 57, 55] {
+        println!(
+            "Trennpunkt {} für T. 137–203: {} von {total} Noten wechseln die Hand",
+            crate::theory::note_label(key),
+            changed_by_split(&auto, start, end, key)
+        );
+    }
+    // Zum Vergleich: derselbe Punkt global verschöbe auch den Rest des Songs.
+    let mut global = auto.clone();
+    global.set_hand_split(Some(55));
+    let elsewhere = (0..auto.notes.len())
+        .filter(|&i| global.notes[i].voice != auto.notes[i].voice && !in_section(&auto.notes[i]))
+        .count();
+    println!("G3 global: außerhalb des Abschnitts wechselten {elsewhere} weitere Noten");
+    let mut song = auto.clone();
+    assert!(song.set_section_split(start, end, Some(55)));
+    let changed: Vec<usize> = (0..song.notes.len())
+        .filter(|&i| song.notes[i].voice != auto.notes[i].voice)
+        .collect();
+    assert_eq!(changed.len(), changed_by_split(&auto, start, end, 55));
+    assert!(changed.len() > 100, "{}", changed.len());
+    assert!(
+        changed.iter().all(|&i| in_section(&song.notes[i])),
+        "nur im Abschnitt"
+    );
+    assert!(
+        changed.iter().all(|&i| song.notes[i].voice == h.right),
+        "nur von links nach rechts"
+    );
+}

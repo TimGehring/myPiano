@@ -56,6 +56,8 @@ pub(crate) fn song() -> Song {
         info: SongInfo::default(),
         keys: Default::default(),
         hands: None,
+        hand_edits: Default::default(),
+        hand_auto: Default::default(),
         voices: vec![Voice::for_test(0, 0, 1)],
         duration_s: 2.0,
         notes,

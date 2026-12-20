@@ -103,6 +103,12 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         );
     }
     let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
+    let geometry = RollGeometry {
+        keys: *keys,
+        pps,
+        roll_h,
+        inset: (keys.black_w * 0.08).clamp(1.0, 3.0),
+    };
     // Akkord-Markierungen: Linien unter den Balken, Etiketten darüber (siehe `chord_marks`).
     let marks = if s.show_chord_marks {
         s.chords.marks(f64::from(st::CHORD_MARK_GAP / pps))
@@ -122,9 +128,26 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         keys: *keys,
         layer_h,
         pps,
-        inset: (keys.black_w * 0.08).clamp(1.0, 3.0),
+        inset: geometry.inset,
         show_note_names: s.show_note_names,
     };
+    // Klick auf eine Note bei Pause: Sie wechselt die Hand (Schritt 18). Treffer aus der
+    // Geometrie (`note_at`), die Items der Ebene bleiben ohne Handler.
+    if s.song.hands.is_some_and(|h| h.adjustable()) {
+        roll = roll.on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let click = d.phase == rune::Phase::Up
+                && !d.cancelled()
+                && (d.x - d.start_x).abs() < CLICK_SLOP
+                && (d.y - d.start_y).abs() < CLICK_SLOP;
+            let hit = click
+                && !s.clock.is_playing()
+                && note_at(&s.notes, &geometry, s.clock.position(), d.x, d.y)
+                    .is_some_and(|i| s.toggle_note_hand(i));
+            if !hit {
+                tx.live_only();
+            }
+        });
+    }
     let layer = el()
         .key("roll-layer")
         .size(keys.width(), layer_h)
@@ -137,6 +160,36 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
     } else {
         roll
     }
+}
+
+/// Ein Klick darf sich so weit bewegen (pt), sonst ist es ein Ziehen.
+const CLICK_SLOP: f32 = 4.0;
+
+/// Wo die Roll ihre Balken zeichnet: Tasten, Maßstab, Höhe des Viewports, Rand pro Balken.
+#[derive(Clone, Copy, Debug)]
+pub struct RollGeometry {
+    pub keys: KeyLayout,
+    pub pps: f32,
+    pub roll_h: f32,
+    pub inset: f32,
+}
+
+/// Die Note unter dem Punkt (`x`, `y`, Punkte im Viewport der Roll) bei der Position `pos`:
+/// Index in `notes`, der oberste Balken zuerst (später gezeichnet = oben). Gleiche Geometrie
+/// wie [`RollItems::note_bar`].
+pub fn note_at(notes: &[RollNote], g: &RollGeometry, pos: f64, x: f32, y: f32) -> Option<usize> {
+    let (x, y) = (f64::from(x), f64::from(y));
+    let pps = f64::from(g.pps);
+    notes.iter().enumerate().rev().find_map(|(i, n)| {
+        if !g.keys.range.contains(n.midi) {
+            return None;
+        }
+        let height = f64::from((n.duration * g.pps).max(4.0));
+        let bottom = f64::from(g.roll_h) - (f64::from(n.start) - pos) * pps;
+        let left = f64::from(g.keys.key_x(n.midi) + g.inset);
+        let right = left + f64::from(g.keys.key_w(n.midi) - 2.0 * g.inset);
+        ((left..=right).contains(&x) && (bottom - height..=bottom).contains(&y)).then_some(i)
+    })
 }
 
 /// Was die Roll-Ebene gemountet hat: nur den Ausschnitt um die gezeigte Position
@@ -185,6 +238,9 @@ impl RollItems {
             .fill(rgb(fill));
         if st::is_striped(note.look.slot) {
             bar = bar.child(stripes(width, height).absolute(0.0, 0.0));
+        }
+        if note.edited {
+            bar = bar.border(st::EDITED_BAR_BORDER, rgba(st::WHITE, st::EDITED_BAR_ALPHA));
         }
         let (bottom, top_label) = bar_labels(self.show_note_names, note, width, height);
         let color = rgb(st::note_label_rgb(fill));
@@ -446,6 +502,8 @@ mod tests {
     #[test]
     fn hand_letters_follow_the_label_rule() {
         let note = |hand, faded| RollNote {
+            index: 0,
+            edited: false,
             midi: 60,
             name: "C",
             start: 0.0,
@@ -488,5 +546,59 @@ mod tests {
             let expected = st::STRIPE_WIDTH / st::STRIPE_PERIOD;
             assert!((share - expected).abs() < 0.12, "{w}×{h}: {share}");
         }
+    }
+
+    /// Treffer in der Roll: Balken wie gezeichnet (Unterkante bei `start`, mindestens 4 pt
+    /// hoch), der später gezeichnete gewinnt, daneben und dazwischen nichts.
+    #[test]
+    fn note_at_finds_the_topmost_bar_under_the_point() {
+        let keys = KeyLayout::fit(crate::keys::KeyRange::for_notes([48, 72]), 700.0, 40.0);
+        let g = RollGeometry {
+            keys,
+            pps: 100.0,
+            roll_h: 400.0,
+            inset: 2.0,
+        };
+        let note = |index, midi, start, duration| RollNote {
+            index,
+            edited: false,
+            midi,
+            name: "C",
+            start,
+            duration,
+            voice: 0,
+            look: st::VoiceLook::plain(0),
+        };
+        // Bei Position 10 s: C4 von 11 bis 12 s (y 200–300), darüber dieselbe Taste ab 11,5 s.
+        let notes = [
+            note(7, 60, 11.0, 1.0),
+            note(8, 60, 11.5, 1.0),
+            note(9, 64, 10.0, 0.01),
+        ];
+        let x = keys.key_x(60) + keys.key_w(60) / 2.0;
+        assert_eq!(note_at(&notes, &g, 10.0, x, 290.0), Some(0));
+        assert_eq!(
+            note_at(&notes, &g, 10.0, x, 240.0),
+            Some(1),
+            "der obere gewinnt"
+        );
+        assert_eq!(
+            note_at(&notes, &g, 10.0, x, 310.0),
+            None,
+            "unter dem Beginn"
+        );
+        assert_eq!(
+            note_at(&notes, &g, 10.0, keys.key_x(60) + 1.0, 290.0),
+            None,
+            "im Rand"
+        );
+        // Sehr kurze Note: 4 pt hoch, an der Klaviatur.
+        let e = keys.key_x(64) + keys.key_w(64) / 2.0;
+        assert_eq!(note_at(&notes, &g, 10.0, e, 398.0), Some(2));
+        assert_eq!(
+            note_at(&notes, &g, 10.5, x, 340.0),
+            Some(0),
+            "andere Position"
+        );
     }
 }

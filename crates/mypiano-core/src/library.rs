@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::aids::{CountInSettings, RampSettings};
-use crate::hands::{Hand, HandMode};
+use crate::hands::{Hand, HandEdits, HandMode};
 use crate::playback::LoopSpan;
 use crate::song::Voice;
 use crate::song::mix::{VoiceMix, suggest_mix};
@@ -84,6 +84,8 @@ pub struct SongSettings {
     /// Manueller Trennpunkt der Hände (MIDI-Nummer, ab der die rechte Hand spielt), sonst
     /// automatisch.
     pub hand_split: Option<u8>,
+    /// Trennpunkt pro Abschnitt und Hand einzelner Noten (Schritt 18; ältere Einträge: keine).
+    pub hand_edits: HandEdits,
     /// Vorzähler (Schritt 15; ältere Einträge: aus).
     pub count_in: CountInSettings,
     /// Tempo steigern (Schritt 15; ältere Einträge: Standard, aus).
@@ -105,6 +107,7 @@ impl Default for SongSettings {
             midi_out: None,
             hand_mode: HandMode::Both,
             hand_split: None,
+            hand_edits: HandEdits::default(),
             count_in: CountInSettings::default(),
             tempo_ramp: RampSettings::default(),
             volumes_saved: true,
@@ -433,6 +436,25 @@ pub mod tests {
             midi_out: Some("MB PRO.DX".into()),
             hand_mode: HandMode::Right,
             hand_split: Some(62),
+            hand_edits: HandEdits {
+                sections: vec![
+                    crate::hands::SectionSplit {
+                        start: 4.0,
+                        end: 8.0,
+                        split: Some(55),
+                    },
+                    crate::hands::SectionSplit {
+                        start: 12.5,
+                        end: 16.25,
+                        split: None,
+                    },
+                ],
+                notes: vec![crate::hands::NoteHand {
+                    midi: 64,
+                    start_s: 5.125,
+                    hand: Hand::Left,
+                }],
+            },
             count_in: CountInSettings {
                 bars: 2,
                 each_pass: true,

@@ -1,6 +1,7 @@
 //! Stimmen-Seitenleiste (offen) und Stimmen-Schiene (eingeklappt).
 
 use super::*;
+use crate::app::SplitScope;
 
 // ─────────── Seitenleiste ───────────
 
@@ -126,7 +127,8 @@ pub fn info_hint(topic: InfoTopic) -> Hint {
         InfoTopic::Split => Hint::new(
             "Trennpunkt",
             "Bei „Auto“ teilt myPiano die Noten nach Lage und Handspanne auf. Landen Noten in \
-             der falschen Hand, verschieb die Grenze mit − / +. Gilt nur für diesen Song.",
+             der falschen Hand, verschieb die Grenze mit − / + (mit Loop nur dort) oder klick \
+             bei Pause auf die Note. Gilt nur für diesen Song.",
         ),
         InfoTopic::Aids => Hint::new(
             "Übe-Hilfen",
@@ -227,7 +229,8 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
                 )),
         );
     if hands.adjustable() {
-        let split = hands.split();
+        // Im Loop der Wert für seine Takte (Schritt 18).
+        let split = s.hand_split();
         let value = split.map_or_else(|| "Auto".to_string(), note_label);
         let value_hint = match split {
             Some(k) => Hint::new(
@@ -327,11 +330,83 @@ pub(super) fn hand_panel(s: &State) -> Option<El> {
             );
         }
         panel = panel.child(line.child(info_button(s, InfoTopic::Split).ml(4.0)));
+        if let Some(scope) = split_scope_line(s) {
+            panel = panel.child(scope);
+        }
         if s.info == Some(InfoTopic::Split) {
             panel = panel.child(info_box(InfoTopic::Split));
         }
     }
     Some(panel)
+}
+
+/// Wofür der Trennpunkt gilt (Schritt 18): im Loop „gilt für T. X–Y“ und, wenn es dort eine
+/// Korrektur gibt, „Zurücksetzen“; ohne Loop nur, wenn es Abschnitte mit eigenem Punkt gibt.
+fn split_scope_line(s: &State) -> Option<El> {
+    let sections = s.song.hand_edits.sections.len();
+    let (caption, hint) = match s.split_scope() {
+        SplitScope::Section { bars: (a, b), .. } => (
+            if a == b {
+                format!("gilt für T. {a}")
+            } else {
+                format!("gilt für T. {a}–{b}")
+            },
+            Hint::new(
+                "Trennpunkt nur für den Loop",
+                "− / + ändern nur diese Takte. Ohne Loop gilt der Trennpunkt für den ganzen Song.",
+            ),
+        ),
+        SplitScope::Global if sections > 0 => (
+            format!(
+                "gilt für den ganzen Song außer {sections} {}",
+                if sections == 1 {
+                    "Abschnitt"
+                } else {
+                    "Abschnitten"
+                }
+            ),
+            Hint::new(
+                "Abschnitte mit eigenem Trennpunkt",
+                "Sie sind auf der Fortschrittsleiste markiert. Setz dort einen Loop, um sie zu ändern.",
+            ),
+        ),
+        SplitScope::Global => return None,
+    };
+    let label = el()
+        .key("hand-split-scope")
+        .role("text")
+        .label(caption.as_str())
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text(caption.as_str())
+                .font(st::SMALL)
+                .color(rgb(st::TEXT_3))
+                .truncate(),
+        );
+    let mut line = row()
+        .w_full()
+        .h(st::HAND_BTN)
+        .gap(4.0)
+        .items_center()
+        .child(hinted(label, s, "hand-split-scope", hint));
+    if s.section_edited() {
+        line = line.child(
+            text_button(
+                s,
+                "hand-split-reset",
+                "Trennpunkt für den Loop zurücksetzen",
+                Hint::new(
+                    "Abschnitt zurücksetzen",
+                    "Die Noten im Loop folgen wieder dem Trennpunkt des Songs, auch einzeln \
+                     geänderte.",
+                ),
+                "Zurücksetzen",
+            )
+            .on_press(|s: &mut State| s.reset_section_split()),
+        );
+    }
+    Some(line)
 }
 
 /// Rolle einer Stimme im Übemodus: „DU“ an der geübten Hand, „APP“ an der mitgespielten;

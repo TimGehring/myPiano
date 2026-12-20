@@ -187,6 +187,8 @@ impl Song {
             info: SongInfo { meter, bpm },
             keys: KeyMap::from_signatures(signatures),
             hands: None,
+            hand_edits: Default::default(),
+            hand_auto: Default::default(),
         };
         if song.keys.source == KeySource::Unknown {
             song.keys = KeyMap::estimated(&song.pitch_class_weights());

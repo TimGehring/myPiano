@@ -25,7 +25,7 @@ use std::fmt;
 
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
-use crate::hands::{Hand, Hands};
+use crate::hands::{Hand, HandEdits, Hands};
 use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
 use crate::theory::key::KeyMap;
 
@@ -91,6 +91,12 @@ pub struct Song {
     pub keys: KeyMap,
     /// Die beiden Hand-Stimmen, falls erkannt bzw. gebildet (siehe [`crate::hands`]).
     pub hands: Option<Hands>,
+    /// Korrekturen der Händetrennung pro Abschnitt und Note (Schritt 18, siehe
+    /// [`crate::hands::HandEdits`]); leer ohne verstellbare Hände.
+    pub hand_edits: HandEdits,
+    /// Ergebnis der Automatik pro Note der Klavierstimme: (Index in `notes`, Hand), einmal beim
+    /// Teilen berechnet. Leer ohne verstellbare Hände.
+    pub hand_auto: std::sync::Arc<Vec<(usize, Hand)>>,
 }
 
 /// Taktart und Tempo am Songanfang (Tick 0), nur zur Anzeige. Spätere Wechsel zählen nicht.
@@ -232,6 +238,8 @@ impl Song {
             beats: Vec::new(),
             duration_s: 0.0,
             hands: None,
+            hand_edits: HandEdits::default(),
+            hand_auto: Default::default(),
         }
     }
 
@@ -264,6 +272,8 @@ impl Song {
                 hand: None,
             }],
             hands: None,
+            hand_edits: HandEdits::default(),
+            hand_auto: Default::default(),
             beats: Beat::regular(1.0, 4, duration_s),
             duration_s,
             notes,

@@ -203,6 +203,15 @@ pub const PLAYED_ALPHA: f32 = 0.06;
 pub const LOOP_OFF_ALPHA: f32 = 0.07;
 /// Taktstriche auf der Leiste (nicht in der Spezifikation): `MUTED_ICON` mit dieser Deckkraft.
 pub const TICK_ALPHA: f32 = 0.55;
+/// Abschnitt mit eigenem Trennpunkt der Hände: Strich unten in der Fortschrittsleiste
+/// (Schritt 18), deckend über Loop-Bereich und Taktstrichen. Kontrast ≥ 3 : 1 auf der Leiste,
+/// dem Loop-Bereich (an und aus) und dem gespielten Teil (Test
+/// `hand_section_marks_stand_out_on_the_progress_bar`).
+pub const HAND_SECTION: u32 = TEXT_2;
+pub const HAND_SECTION_H: f32 = 3.0;
+/// Rand eines Balkens, dessen Hand von Hand gesetzt ist (Klick in der Roll, Schritt 18).
+pub const EDITED_BAR_ALPHA: f32 = 0.8;
+pub const EDITED_BAR_BORDER: f32 = 1.5;
 /// Hover über transparenten Icon-Buttons (nicht in der Spezifikation): weiß, 5 %.
 pub const HOVER_ALPHA: f32 = 0.05;
 /// Hover über dem hellen Play-Button: schwarz, 8 %.
@@ -387,6 +396,16 @@ pub fn luminance(rgb: u32) -> f64 {
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
+/// `fg` mit Deckkraft `alpha` über `bg` (sRGB-Werte gemischt, wie die Flächen gezeichnet
+/// werden), für Kontrastprüfungen.
+#[cfg(test)]
+pub fn over(fg: u32, alpha: f32, bg: u32) -> u32 {
+    [16, 8, 0].iter().fold(0, |acc, &shift| {
+        let (f, b) = (((fg >> shift) & 0xff) as f32, ((bg >> shift) & 0xff) as f32);
+        acc | (((f * alpha + b * (1.0 - alpha)).round() as u32) << shift)
+    })
+}
+
 /// Kontrastverhältnis nach WCAG 2 (1 bis 21).
 pub fn contrast(a: u32, b: u32) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
@@ -555,6 +574,22 @@ pub const STRIPE_WIDTH: f32 = 3.0;
 
 #[cfg(test)]
 mod tests {
+    /// Abschnitts-Markierung (Schritt 18): ≥ 3 : 1 (WCAG 1.4.11, Bedienelemente) auf der Leiste,
+    /// dem Loop-Bereich (an/aus) und dem gespielten Teil darüber.
+    #[test]
+    fn hand_section_marks_stand_out_on_the_progress_bar() {
+        let loop_on = over(ACCENT, LOOP_FILL_ALPHA, SURFACE_2);
+        let loop_off = over(WHITE, LOOP_OFF_ALPHA, SURFACE_2);
+        for bg in [SURFACE_2, loop_on, loop_off] {
+            for under in [bg, over(WHITE, PLAYED_ALPHA, bg)] {
+                let c = contrast(HAND_SECTION, under);
+                assert!(c >= 3.0, "{under:06x}: {c:.2}");
+            }
+        }
+        assert_eq!(over(WHITE, 0.0, SURFACE_2), SURFACE_2);
+        assert_eq!(over(WHITE, 1.0, SURFACE_2), WHITE);
+    }
+
     use super::*;
 
     #[test]

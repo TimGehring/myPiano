@@ -99,6 +99,17 @@ pub(super) fn progress_bar(s: &State, width: f32) -> El {
                 .fill(tick),
         );
     }
+    // Abschnitte mit eigenem Trennpunkt der Hände: Strich unten über Loop-Bereich und
+    // Taktstrichen (Schritt 18).
+    for (i, section) in s.song.hand_edits.sections.iter().enumerate() {
+        let (x0, x1) = (x_of(section.start), x_of(section.end));
+        bar = bar.child(
+            el().key(format!("hand-section-{i}"))
+                .size((x1 - x0).max(2.0), st::HAND_SECTION_H)
+                .absolute(x0, h - st::HAND_SECTION_H)
+                .fill(rgb(st::HAND_SECTION)),
+        );
+    }
     bar.child(
         // Gespielter Teil: so breit wie die Leiste, links daneben; die Marken-Verschiebung
         // schiebt seine rechte Kante genau an die Position (Rest abgeschnitten).

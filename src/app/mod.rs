@@ -50,7 +50,7 @@ pub use sound::*;
 pub use transport::*;
 #[cfg(test)]
 use voices::sidebar_open;
-pub use voices::{HAND_SPLIT_MAX, HAND_SPLIT_MIN};
+pub use voices::{HAND_SPLIT_MAX, HAND_SPLIT_MIN, SplitScope};
 
 const PX_PER_SECOND: f32 = 110.0;
 
@@ -69,6 +69,8 @@ pub const DROP_EXTENSIONS: [&str; 3] = ["mid", "midi", soundfonts::EXTENSION];
 
 /// A note as the roll draws it (song seconds as `f32`).
 pub struct RollNote {
+    /// Index in `Song::notes` (für den Klick auf eine Note, Schritt 18).
+    pub index: usize,
     pub midi: u8,
     /// Notenname in der Schreibweise der Tonart an ihrem Beginn (`Song::note_name`).
     pub name: &'static str,
@@ -77,6 +79,8 @@ pub struct RollNote {
     pub voice: usize,
     /// Farbe, Hand und blass (aus [`voice_looks`]).
     pub look: style::VoiceLook,
+    /// Hand von Hand gesetzt (Klick in der Roll): heller Rand.
+    pub edited: bool,
 }
 
 /// Aussehen pro Stimme: Farbplatz (beide Hände teilen einen), Hand, blass im Übemodus.
@@ -243,9 +247,12 @@ fn build_view_data(
     let notes = song
         .notes
         .iter()
-        .filter(visible)
-        .filter(|n| range.contains(n.midi))
-        .map(|n| RollNote {
+        .enumerate()
+        .filter(|(_, n)| visible(n))
+        .filter(|(_, n)| range.contains(n.midi))
+        .map(|(index, n)| RollNote {
+            index,
+            edited: song.note_hand_edited(index),
             midi: n.midi,
             name: song.note_name(n),
             start: n.start_s as f32,
