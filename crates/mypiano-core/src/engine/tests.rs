@@ -527,14 +527,23 @@ fn voice_volume_reaches_the_external_device_as_cc7() {
     step(Some(0.0));
     step(Some(0.35));
     step(None);
-    let cc7: Vec<u8> = log
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, b)| b[0] == 0xb0 && b[1] == 7)
-        .map(|(_, b)| b[2])
-        .collect();
-    assert_eq!(cc7, [35, 100, 35], "Lautstärke, stumm, wieder laut");
+    let cc7 = || -> Vec<u8> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, b)| b[0] == 0xb0 && b[1] == 7)
+            .map(|(_, b)| b[2])
+            .collect()
+    };
+    // Warten, bis der Sende-Thread alles abgeholt hat: Unter Windows weckt `park_timeout` nur
+    // im Raster des System-Timers (~15,6 ms), feste 5 ms reichten dort nicht (CI, Schritt 19).
+    for _ in 0..500 {
+        if cc7().len() >= 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(cc7(), [35, 100, 35], "Lautstärke, stumm, wieder laut");
 }
 
 // ─────────── Warte-Modus und Keyboard ───────────
