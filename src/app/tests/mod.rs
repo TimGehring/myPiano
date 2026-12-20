@@ -38,28 +38,70 @@ fn runtime() -> Runtime<State> {
 }
 
 /// Spielt `frames` Frames zu je `dt` und prüft dabei die Regel aus [[0003-zeitachse-live-bindings]]:
-/// `view` läuft genau dann (einmal), wenn die Roll ihren Ausschnitt wechselt, sonst nie.
-/// Gibt die Zahl der Wechsel zurück.
-fn frames_rebuilding_only_at_sections(rt: &mut Runtime<State>, frames: usize, dt: f64) -> u32 {
+/// `view` läuft nie, auch nicht, wenn die Roll ihren Ausschnitt wechselt. In jedem Frame sind
+/// genau die Noten gemountet, die der Ausschnitt zur gezeigten Position verlangt (also nie ein
+/// Bild ohne Noten). Gibt die Zahl der Ausschnittswechsel zurück.
+fn frames_without_rebuild(rt: &mut Runtime<State>, frames: usize, dt: f64) -> u32 {
     let mut changes = 0;
+    let mut window = roll_window(rt);
     for i in 0..frames {
-        let window = rt.state.roll_window.get();
         let builds = rt.state.view_builds.get();
         rt.frame(dt);
-        let built = rt.state.view_builds.get() - builds;
-        if rt.state.roll_window.get() == window {
-            assert_eq!(
-                built,
-                0,
-                "view lief in Frame {i} ohne Abschnittswechsel (Position {:.3})",
-                rt.state.clock.position()
-            );
-        } else {
-            assert_eq!(built, 1, "Abschnittswechsel in Frame {i}: genau ein Neubau");
-            changes += 1;
-        }
+        assert_eq!(
+            rt.state.view_builds.get(),
+            builds,
+            "view lief in Frame {i} (Position {:.3})",
+            rt.state.clock.position()
+        );
+        let now = roll_window(rt);
+        changes += u32::from(now != window);
+        window = now;
+        assert_mounted_as_the_window_says(rt);
     }
     changes
+}
+
+/// Der Ausschnitt der Roll zur gerade gezeigten Position (wie `ui::roll::RollItems`).
+fn roll_window(rt: &Runtime<State>) -> RollWindow {
+    let s = &rt.state;
+    let visible_s = rect(rt, "roll")[3] / s.timeline.px_per_s;
+    RollWindow::at(
+        s.shown_position(),
+        f64::from(visible_s),
+        s.active_loop_start(),
+    )
+}
+
+/// Indizes der gemounteten Items mit Key `{prefix}{i}`.
+fn mounted(rt: &Runtime<State>, prefix: &str) -> std::collections::BTreeSet<usize> {
+    rt.elements()
+        .into_iter()
+        .filter_map(|e| e.key?.strip_prefix(prefix)?.parse().ok())
+        .collect()
+}
+
+/// Genau die Noten im Baum, die der Ausschnitt zur gezeigten Position mountet.
+fn assert_mounted_as_the_window_says(rt: &Runtime<State>) {
+    let window = roll_window(rt);
+    // Die Klaviatur enthält mindestens `timeline.range` (siehe `KeyLayout::fit_zoomed`).
+    let range = rt.state.timeline.range;
+    let wanted: std::collections::BTreeSet<usize> = rt
+        .state
+        .notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| {
+            range.contains(n.midi)
+                && window.mounts(f64::from(n.start), f64::from(n.start + n.duration))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        mounted(rt, "note-"),
+        wanted,
+        "Ausschnitt {window:?} bei {:.3} s",
+        rt.state.shown_position()
+    );
 }
 
 fn space() -> KeyEvent {

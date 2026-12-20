@@ -15,7 +15,7 @@ fn progress_marker_follows_playback_without_rebuilds() {
     );
     rt.state.toggle_play();
     rt.frame(1.0 / 120.0);
-    frames_rebuilding_only_at_sections(&mut rt, 240, 1.0 / 120.0);
+    frames_without_rebuild(&mut rt, 240, 1.0 / 120.0);
     let expected = (rt.state.clock.position() / 24.0) as f32 * width;
     assert!(
         (marker_x(&rt) - expected).abs() < 0.5,
@@ -53,9 +53,10 @@ fn dragging_previews_and_seeks_only_on_release() {
     for i in 1..=10 {
         let x = x0 + (x1 - x0) * i as f32 / 10.0;
         rt.pointer_move(x, y);
-        let window = rt.state.roll_window.get();
+        let window = roll_window(&rt);
         rt.frame(1.0 / 60.0);
-        changes += u32::from(rt.state.roll_window.get() != window);
+        changes += u32::from(roll_window(&rt) != window);
+        assert_mounted_as_the_window_says(&rt);
     }
     let clock_pos = rt.state.clock.position();
     assert!(clock_pos < 1.0, "Uhr noch nicht gesprungen: {clock_pos}");
@@ -67,9 +68,9 @@ fn dragging_previews_and_seeks_only_on_release() {
     );
     assert!(changes >= 1, "4 s → 10 s überquert eine Abschnittsgrenze");
     assert_eq!(
-        rt.state.view_builds.get() - builds,
-        changes,
-        "beim Ziehen nur an Abschnittsgrenzen neu gebaut"
+        rt.state.view_builds.get(),
+        builds,
+        "beim Ziehen kein Neubau, auch über Abschnittsgrenzen"
     );
     rt.pointer_up(x1, y);
     rt.frame(0.0);

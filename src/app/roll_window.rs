@@ -1,20 +1,18 @@
-//! Welcher Ausschnitt der Roll gemountet ist (Schritt 17 Teil 2, [[0003-zeitachse-live-bindings]]).
+//! Welcher Ausschnitt der Roll gemountet ist (Schritt 17, [[0003-zeitachse-live-bindings]]).
 //!
 //! Rune läuft in jedem Frame über alle Knoten des Baums, auch über die unsichtbaren (gemessen
 //! ~0,8 µs pro Knoten und Frame, siehe `docs/performance.md`). Die Roll mountet deshalb nicht
 //! alle Noten des Songs, sondern nur die des aktuellen und des nächsten Abschnitts. Ein
 //! Abschnitt ist so lang, wie die Roll gleichzeitig zeigt. Verlässt die Position ihren
-//! Abschnitt (Wiedergabe, Ziehen, Seek, Loop-Sprung), baut `view` neu; dazwischen nie.
-//!
-//! `view` merkt sich den gebauten Ausschnitt ([`State::roll_window`]), `poll` vergleicht ihn zu
-//! Beginn jedes Frames mit dem, der zur Position gehört ([`State::roll_window_moved`]).
+//! Abschnitt (Wiedergabe, Ziehen, Seek, Loop-Sprung), tauscht Rune nur die Items aus
+//! (`El::virtual_items`, siehe `ui::roll::RollItems`); `view` läuft dafür nicht.
 
 use super::*;
 
 /// Rand unter dem Abschnitt (Anteil eines Abschnitts): Die Display-Clock kann der Uhr, mit der
 /// `poll` prüft, ein paar Millisekunden hinterherlaufen.
 const MARGIN_BELOW: f64 = 0.25;
-/// Rand über dem nächsten Abschnitt: deckt die Zeit bis zum Neubau nach einem Wechsel.
+/// Rand über dem nächsten Abschnitt: Reserve, falls ein Wechsel ein Bild später ankommt.
 const MARGIN_ABOVE: f64 = 0.5;
 /// Rand unter dem Loop-Anfang: eine ganze Abschnittslänge, damit der Vorzähler davor (siehe
 /// [`RollWindow::at`]) im selben Ausschnitt bleibt.
@@ -24,7 +22,7 @@ const MIN_SPAN_S: f64 = 1.0;
 
 /// Ein gemounteter Ausschnitt der Roll: Abschnitt `section` (Länge `span_s`), bei aktivem
 /// Loop zusätzlich der Bereich ab dem Loop-Anfang (`loop_start`), damit der Sprung zurück nie
-/// ein Bild ohne Noten zeigt. `Default` (`span_s = 0`): keine Roll gebaut.
+/// ein Bild ohne Noten zeigt.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RollWindow {
     pub span_s: f64,
@@ -51,10 +49,6 @@ impl RollWindow {
         }
     }
 
-    pub fn is_set(&self) -> bool {
-        self.span_s > 0.0
-    }
-
     /// Zeitbereich (Song-Sekunden) ab `from`: zwei Abschnitte mit Rändern.
     fn range_from(&self, from: f64, below: f64) -> (f64, f64) {
         let s = self.span_s;
@@ -73,22 +67,8 @@ impl RollWindow {
 
 impl State {
     /// Loop-Anfang, wenn der Loop an ist (dorthin springt die Wiedergabe zurück).
-    pub fn active_loop_start(&self) -> Option<f64> {
+    pub(crate) fn active_loop_start(&self) -> Option<f64> {
         self.loop_range.filter(|_| self.loop_on).map(|l| l.start)
-    }
-
-    /// Der Ausschnitt, der zur gerade gezeigten Position gehört (Vorschau beim Ziehen, sonst
-    /// die Uhr), bei `visible_s` sichtbaren Sekunden.
-    pub fn roll_window_now(&self, visible_s: f64) -> RollWindow {
-        let pos = self.scrub.position(self.clock.as_ref());
-        RollWindow::at(pos, visible_s, self.active_loop_start())
-    }
-
-    /// Hat die Position den gemounteten Ausschnitt verlassen? Dann muss `view` neu laufen
-    /// (aus `poll`, einmal pro Frame).
-    pub(crate) fn roll_window_moved(&self) -> bool {
-        let built = self.roll_window.get();
-        built.is_set() && self.roll_window_now(built.span_s) != built
     }
 }
 

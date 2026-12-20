@@ -23,3 +23,6 @@ Für das Performance-Audit (Schritt 17) und jeden künftigen Rune-Bump braucht e
 - **Neues Budget „Frame mit View-Neubau“ < 16,7 ms** (ein Bild bei 60 Hz): Seit die Roll nur ihren Ausschnitt mountet ([[0003-zeitachse-live-bindings]]), baut die View alle paar Sekunden neu. Diese Frames misst das Skript getrennt; dafür zählt `perf::view_built` die `view`-Aufrufe bis zum nächsten gezeichneten Frame (`vb` im Frame-Ereignis). Die übrigen Frame-Budgets (p95 < 4 ms, p99 < 8,3 ms) gelten unverändert für alle Frames.
 - Ergebnisse und Begründung: [[performance]].
 
+## Nachtrag (2026-12-20, Schritt 17 Teil 3)
+- Den Neubau an Abschnittsgrenzen gibt es nicht mehr (`roll_window` in `poll` ist durch `El::virtual_items` ersetzt, [[0003-zeitachse-live-bindings]]). Das Budget **„Frame mit View-Neubau“ heißt jetzt „Frame mit Ausschnittswechsel“** (< 16,7 ms) und gilt für die Frames, in denen Rune die Items der Roll tauscht. Dafür zählt `perf::roll_switched` die Wechsel bis zum nächsten gezeichneten Frame (`rw` im Frame-Ereignis); `vb` bleibt und muss beim Abspielen 0 sein.
+

@@ -286,8 +286,9 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_gu_dc_cpu"], r["play_gu_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_gu"] = [f["upd"] + f["enc"] for f in frames]
-        # Frames, in denen `view` neu lief (Abschnittswechsel der Roll, Schritt 17 Teil 2)
-        r["rebuild_frames_gu"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) > 0]
+        # Frames mit Ausschnittswechsel der Roll: `view` lief neu (Schritt 17 Teil 2, `vb`) bzw.
+        # Rune hat die Items getauscht (Teil 3, `rw`)
+        r["rebuild_frames_gu"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
         r["frames_gu_hz"] = len(frames) / ((b - a) / 1000)
         r["audio_errors_gu"] = len(ev_between(ev, "audio_error", a, b))
 
@@ -343,7 +344,7 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_sal_dc_cpu"], r["play_sal_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_sal"] = [f["upd"] + f["enc"] for f in frames]
-        r["rebuild_frames_sal"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) > 0]
+        r["rebuild_frames_sal"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
         r["audio_errors_sal"] = len(ev_between(ev, "audio_error", a, b))
     finally:
         app.quit()
@@ -559,7 +560,7 @@ def rows(m):
         out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: Mittel / p50 / p95 (ms)", triple(f), f["p95"] if f else None, "frame_p95"))
         out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: p99 / max (ms)", f"{fmt(m[f'frames_{name}_p99'])} / {fmt(f['max'] if f else None)}", m[f"frames_{name}_p99"], "frame_p99"))
         rb, rb_n = m.get(f"rebuild_{name}"), m.get(f"rebuild_{name}_n")
-        out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: Frames mit View-Neubau (Abschnittswechsel) pro Lauf · p50 / max (ms)",
+        out.append(("Frames im Fenster (update + encode, Wiedergabe)", f"{title}: Frames mit Ausschnittswechsel (Neubau bzw. Remount) pro Lauf · p50 / max (ms)",
                     f"{fmt(rb_n, 0)} · {fmt(rb['p50'] if rb else None)} / {fmt(rb['max'] if rb else None)}" if rb_n is not None else "–",
                     rb["max"] if rb else None, "rebuild_frame"))
     out.append(("Frames im Fenster (update + encode, Wiedergabe)", "Bilder pro Sekunde (GeneralUser)", triple(m["frames_gu_hz"], 0), None, None))

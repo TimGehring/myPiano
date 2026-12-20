@@ -178,7 +178,7 @@ fn chord_marks_sit_at_the_chord_changes() {
     assert_eq!(marks.len(), spans.len());
     let beats: Vec<f64> = s.song.beats.iter().map(|b| b.time_s).collect();
     // Gemountet ist nur der Ausschnitt um die Position (Schritt 17); er reicht über 4 s.
-    let window = s.roll_window.get();
+    let window = roll_window(&rt);
     assert!(window.mounts(4.5, 4.5));
     for (i, mark) in marks.iter().enumerate() {
         assert_eq!(mark.time, spans[i].start);
@@ -244,10 +244,10 @@ fn the_aa_menu_switches_labels_and_saves_them_globally() {
     assert!(!rt.state.show_chord_marks && !rt.state.show_note_names);
 }
 
-/// Mit Akkord-Markierungen und Lautstärken: View-Rebuilds während der Wiedergabe nur an
-/// Abschnittsgrenzen der Roll.
+/// Mit Akkord-Markierungen und Lautstärken: kein View-Rebuild während der Wiedergabe, auch
+/// über Abschnittsgrenzen; die Markierungen wechseln mit dem Ausschnitt.
 #[test]
-fn chord_marks_rebuild_the_view_only_at_section_boundaries() {
+fn chord_marks_never_rebuild_the_view() {
     let mut rt = piano_runtime();
     change(&mut rt, |s| {
         s.show_chord_marks = true;
@@ -255,8 +255,15 @@ fn chord_marks_rebuild_the_view_only_at_section_boundaries() {
         s.toggle_play();
     });
     assert!(rt.find("chord-line-0").is_some());
+    let before = mounted(&rt, "chord-line-");
     rt.frame(1.0 / 120.0);
-    frames_rebuilding_only_at_sections(&mut rt, 120 * 4, 1.0 / 120.0);
+    let changes = frames_without_rebuild(&mut rt, 120 * 12, 1.0 / 120.0);
+    assert!(changes >= 1, "über eine Abschnittsgrenze");
+    let after = mounted(&rt, "chord-line-");
+    assert!(
+        !after.is_empty() && after != before,
+        "{before:?} → {after:?}"
+    );
 }
 
 // ─────────── Teil 2: Tonart und Schreibweise ───────────

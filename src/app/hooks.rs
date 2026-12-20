@@ -132,9 +132,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     let Driver::Virtual(clock) = &s.driver else {
         let passes_changed = s.poll_passes();
-        // Roll: neuer Abschnitt (Wiedergabe, Ziehen, Loop-Sprung) → nur dann neu bauen.
-        let roll_moved = s.roll_window_moved();
-        return notice_changed || devices_changed || passes_changed || roll_moved;
+        return notice_changed || devices_changed || passes_changed;
     };
     clock.set_time(t);
     if let Some(side) = &mut s.input.side {
@@ -145,8 +143,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let passes_changed = s.poll_passes();
     s.show_now();
     tx.instant();
-    let roll_moved = s.roll_window_moved();
-    ended || notice_changed || devices_changed || passes_changed || roll_moved
+    ended || notice_changed || devices_changed || passes_changed
 }
 
 /// `App::on_quit` (⌘Q, Dock, letztes Fenster zu, Abmelden): Einstellungen sofort schreiben.

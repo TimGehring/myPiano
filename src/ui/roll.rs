@@ -1,6 +1,16 @@
 //! Hauptbereich: Notenrolle, Streifen, Sync-Anzeige, Hinweise.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rune::VirtualItems;
+
 use super::*;
+use crate::app::RollWindow;
+use crate::display::Scrub;
+use crate::playback::Clock;
+use crate::theory::chords::ChordMark;
 
 // ─────────── Hauptbereich ───────────
 
@@ -93,47 +103,82 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         );
     }
     let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
-    // Nur der Ausschnitt um die Position (siehe `app::roll_window`): Rune läuft jeden Frame über
-    // alle Knoten, auch die unsichtbaren.
-    let window = s.roll_window_now(f64::from(roll_h / pps));
-    s.roll_window.set(window);
-    let mut layer = el()
-        .key("roll-layer")
-        .size(keys.width(), layer_h)
-        .absolute(0.0, roll_h - layer_h)
-        .live_offset(&s.live.roll_offset);
     // Akkord-Markierungen: Linien unter den Balken, Etiketten darüber (siehe `chord_marks`).
     let marks = if s.show_chord_marks {
         s.chords.marks(f64::from(st::CHORD_MARK_GAP / pps))
     } else {
         Vec::new()
     };
-    for (i, mark) in marks.iter().enumerate() {
-        if !window.mounts(mark.time, mark.time) {
-            continue;
-        }
-        layer = layer.child(
-            el().key(format!("chord-line-{i}"))
-                .size(keys.width(), 1.0)
-                .absolute(0.0, layer_h - mark.time as f32 * pps)
-                .fill(rgba(st::WHITE, st::CHORD_MARK_LINE_ALPHA)),
-        );
+    // Nur der Ausschnitt um die Position ist gemountet (siehe `RollItems`): Rune läuft jeden
+    // Frame über alle Knoten, auch die unsichtbaren.
+    let items = RollItems {
+        clock: s.clock.clone(),
+        scrub: s.scrub.clone(),
+        visible_s: f64::from(roll_h / pps),
+        loop_start: s.active_loop_start(),
+        window: Cell::new(RollWindow::default()),
+        notes: s.notes.clone(),
+        marks,
+        keys: *keys,
+        layer_h,
+        pps,
+        inset: (keys.black_w * 0.08).clamp(1.0, 3.0),
+        show_note_names: s.show_note_names,
+    };
+    let layer = el()
+        .key("roll-layer")
+        .size(keys.width(), layer_h)
+        .absolute(0.0, roll_h - layer_h)
+        .live_offset(&s.live.roll_offset)
+        .virtual_items(Rc::new(items));
+    let roll = roll.child(layer).child(notices(s));
+    if s.sync_test {
+        roll.child(sync_latency(s, keys.width(), roll_h))
+    } else {
+        roll
     }
-    let inset = (keys.black_w * 0.08).clamp(1.0, 3.0);
-    // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
-    let mounted = s.notes.iter().enumerate().filter(|(_, n)| {
-        keys.range.contains(n.midi)
-            && window.mounts(f64::from(n.start), f64::from(n.start + n.duration))
-    });
-    for (i, note) in mounted {
+}
+
+/// Was die Roll-Ebene gemountet hat: nur den Ausschnitt um die gezeigte Position
+/// ([`RollWindow`]), über `El::virtual_items` (Schritt 17 Teil 3,
+/// [[0003-zeitachse-live-bindings]]). Rune fragt [`VirtualItems::version`] einmal pro Frame;
+/// wechselt der Abschnitt (Wiedergabe, Ziehen, Seek, Loop-Sprung, Vorzähler), mountet Rune nur
+/// die neuen Keys und baut sie mit [`VirtualItems::build`], ohne `view`. Ein Neubau von `view`
+/// bringt eine neue Quelle, Rune baut dann alle Items neu (Notennamen, Farben, Zoom).
+struct RollItems {
+    clock: Arc<dyn Clock>,
+    scrub: Scrub,
+    visible_s: f64,
+    loop_start: Option<f64>,
+    /// Zuletzt berechneter Ausschnitt (`Default`: noch keiner).
+    window: Cell<RollWindow>,
+    notes: Arc<Vec<RollNote>>,
+    marks: Vec<ChordMark>,
+    keys: KeyLayout,
+    layer_h: f32,
+    pps: f32,
+    inset: f32,
+    show_note_names: bool,
+}
+
+impl RollItems {
+    fn window_now(&self) -> RollWindow {
+        let pos = self.scrub.position(self.clock.as_ref());
+        let window = RollWindow::at(pos, self.visible_s, self.loop_start);
+        let before = self.window.replace(window);
+        if before.span_s > 0.0 && before != window {
+            crate::perf::roll_switched();
+        }
+        window
+    }
+
+    fn note_bar(&self, note: &RollNote) -> El {
+        let (keys, pps, inset) = (&self.keys, self.pps, self.inset);
         let height = (note.duration * pps).max(4.0);
         let width = keys.key_w(note.midi) - inset * 2.0;
-        let top = layer_h - note.start * pps - height;
+        let top = self.layer_h - note.start * pps - height;
         let fill = st::look_bar_rgb(note.look, is_black(note.midi));
-        // Key: Knoten bleiben über Neubauten an Abschnittsgrenzen dieselben (und sind im Test
-        // auffindbar).
         let mut bar = el()
-            .key(format!("note-{i}"))
             .size(width, height)
             .absolute(keys.key_x(note.midi) + inset, top)
             .radius(st::RADIUS_BAR.min(width * 0.5).min(height * 0.5))
@@ -141,7 +186,7 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         if st::is_striped(note.look.slot) {
             bar = bar.child(stripes(width, height).absolute(0.0, 0.0));
         }
-        let (bottom, top_label) = bar_labels(s.show_note_names, note, width, height);
+        let (bottom, top_label) = bar_labels(self.show_note_names, note, width, height);
         let color = rgb(st::note_label_rgb(fill));
         if let Some(label) = top_label {
             bar = bar.child(
@@ -159,22 +204,60 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
                 .pb(4.0)
                 .child(text(label).font(st::NOTE_NAME).color(color));
         }
-        layer = layer.child(bar);
+        bar
     }
-    for (i, mark) in marks
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.labeled && window.mounts(m.time, m.time))
-    {
-        layer = layer.child(
-            chord_label(mark, layer_h - mark.time as f32 * pps).key(format!("chord-label-{i}")),
-        );
+
+    fn mark_y(&self, mark: &ChordMark) -> f32 {
+        self.layer_h - mark.time as f32 * self.pps
     }
-    let roll = roll.child(layer).child(notices(s));
-    if s.sync_test {
-        roll.child(sync_latency(s, keys.width(), roll_h))
-    } else {
-        roll
+}
+
+impl VirtualItems for RollItems {
+    fn version(&self) -> u64 {
+        // Nur der Abschnitt wechselt ohne `view`; Loop und Zoom bringen eine neue Quelle.
+        self.window_now().section as u64
+    }
+
+    /// Von hinten nach vorn: Akkord-Linien, Balken, Akkord-Etiketten.
+    fn keys(&self) -> Vec<String> {
+        let window = self.window_now();
+        let marks = self.marks.iter().enumerate();
+        let lines = marks
+            .clone()
+            .filter(|(_, m)| window.mounts(m.time, m.time))
+            .map(|(i, _)| format!("chord-line-{i}"));
+        // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
+        let notes = self
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                self.keys.range.contains(n.midi)
+                    && window.mounts(f64::from(n.start), f64::from(n.start + n.duration))
+            })
+            .map(|(i, _)| format!("note-{i}"));
+        let labels = marks
+            .filter(|(_, m)| m.labeled && window.mounts(m.time, m.time))
+            .map(|(i, _)| format!("chord-label-{i}"));
+        lines.chain(notes).chain(labels).collect()
+    }
+
+    fn build(&self, key: &str) -> El {
+        let index = |prefix: &str| {
+            key.strip_prefix(prefix)
+                .and_then(|i| i.parse::<usize>().ok())
+        };
+        if let Some(note) = index("note-").and_then(|i| self.notes.get(i)) {
+            self.note_bar(note)
+        } else if let Some(mark) = index("chord-line-").and_then(|i| self.marks.get(i)) {
+            el().size(self.keys.width(), 1.0)
+                .absolute(0.0, self.mark_y(mark))
+                .fill(rgba(st::WHITE, st::CHORD_MARK_LINE_ALPHA))
+        } else if let Some(mark) = index("chord-label-").and_then(|i| self.marks.get(i)) {
+            chord_label(mark, self.mark_y(mark))
+        } else {
+            el()
+        }
     }
 }
 
@@ -182,7 +265,7 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
 /// (es steht also am Beginn des neuen Akkords). Es liegt über den Balken: Eine Fläche fast
 /// ohne Durchsicht hält den Namen auf jeder Balkenfarbe lesbar (Test in `style`), die Noten
 /// darunter bleiben schwach zu sehen.
-fn chord_label(mark: &crate::theory::chords::ChordMark, line_y: f32) -> El {
+fn chord_label(mark: &ChordMark, line_y: f32) -> El {
     row()
         .h(st::CHORD_MARK_H)
         .absolute(4.0, line_y - st::CHORD_MARK_H)

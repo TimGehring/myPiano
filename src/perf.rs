@@ -136,7 +136,12 @@ pub fn frame(f: &rune::FrameEncoded) {
         event("first_frame", &[("upd", upd), ("enc", enc)], &[]);
     }
     let builds = f64::from(VIEW_BUILDS.swap(0, Ordering::Relaxed));
-    event("frame", &[("upd", upd), ("enc", enc), ("vb", builds)], &[]);
+    let switches = f64::from(ROLL_SWITCHES.swap(0, Ordering::Relaxed));
+    event(
+        "frame",
+        &[("upd", upd), ("enc", enc), ("vb", builds), ("rw", switches)],
+        &[],
+    );
 }
 
 static VIEW_BUILDS: AtomicU32 = AtomicU32::new(0);
@@ -146,6 +151,16 @@ static VIEW_BUILDS: AtomicU32 = AtomicU32::new(0);
 pub fn view_built() {
     if on() {
         VIEW_BUILDS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+static ROLL_SWITCHES: AtomicU32 = AtomicU32::new(0);
+
+/// Die Roll hat ihren Ausschnitt gewechselt (Rune mountet die neuen Items ohne `view`, Schritt
+/// 17 Teil 3); gezählt bis zum nächsten gezeichneten Frame, dort als `rw` im Ereignis.
+pub fn roll_switched() {
+    if on() {
+        ROLL_SWITCHES.fetch_add(1, Ordering::Relaxed);
     }
 }
 
