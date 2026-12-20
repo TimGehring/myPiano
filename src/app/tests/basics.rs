@@ -147,7 +147,7 @@ fn toolbar_leaves_room_for_the_traffic_lights() {
         r[0] + r[2] * 0.5
     };
     // macOS-Layout (natives Menü, kein Menü-Knopf), auf jedem System.
-    rt.state.native_menu = true;
+    rt.update(|s, _| s.native_menu = true);
     // Wie macOS sie in einer 52-pt-Leiste meldet: rechte Kante des Zoom-Knopfs.
     rt.set_chrome_insets(rune::ChromeInsets::new(70.0, 0.0, style::TOOLBAR_H));
     rt.frame(0.0);

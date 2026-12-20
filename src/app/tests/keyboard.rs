@@ -8,7 +8,7 @@ fn the_toolbar_fits_with_a_keyboard_at_every_width() {
     let mut rt = runtime();
     // macOS-Layout (Ampel, natives Menü), auf jedem System; Windows prüft
     // `the_toolbar_leaves_room_for_the_caption_buttons`.
-    rt.state.native_menu = true;
+    rt.update(|s, _| s.native_menu = true);
     rt.set_chrome_insets(rune::ChromeInsets::new(70.0, 0.0, style::TOOLBAR_H));
     let _keyboard = plug(&mut rt, &["Ein sehr langer Name für ein MIDI-Keyboard"]);
     let mut overlaps = Vec::new();

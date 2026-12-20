@@ -10,7 +10,7 @@ use super::*;
 const CAPTIONS: f32 = 3.0 * rune::Titlebar::CAPTION_BUTTON_WIDTH;
 
 fn windows_runtime(rt: &mut Runtime<State>) {
-    rt.state.native_menu = false;
+    rt.update(|s, _| s.native_menu = false);
     rt.set_chrome_insets(rune::ChromeInsets::new(0.0, CAPTIONS, style::TOOLBAR_H));
     rt.frame(0.0);
 }
@@ -20,7 +20,7 @@ fn windows_runtime(rt: &mut Runtime<State>) {
 fn without_a_native_menu_the_toolbar_has_a_menu_button() {
     let mut rt = runtime();
     assert!(rt.state.native_menu == crate::platform::NATIVE_MENU);
-    rt.state.native_menu = true;
+    rt.update(|s, _| s.native_menu = true);
     rt.frame(0.0);
     assert!(rt.find("app-menu").is_none());
     windows_runtime(&mut rt);
@@ -154,7 +154,7 @@ fn ctrl_o_opens_the_dialog_without_a_native_menu() {
         },
     };
     let mut rt = runtime();
-    rt.state.native_menu = true;
+    rt.update(|s, _| s.native_menu = true);
     rt.key(ctrl_o.clone());
     rt.frame(0.0);
     assert!(rt.file_dialog().is_none(), "das Menü nimmt ⌘O");
