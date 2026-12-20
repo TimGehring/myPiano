@@ -91,7 +91,9 @@ impl DisplayClock {
                 let mut now = current();
                 let mut frame = now.timeline.empty_frame();
                 let mut cache = ShowCache::default();
+                let measure = crate::perf::on();
                 loop {
+                    let tick = measure.then(std::time::Instant::now);
                     // Pro Tick ein `Arc`-Klon; nur bei einem neuen `Shown` wird allokiert.
                     let next = current();
                     if !Arc::ptr_eq(&next, &now) {
@@ -107,6 +109,9 @@ impl DisplayClock {
                     let pos = scrubbing.unwrap_or_else(|| clock.position());
                     now.timeline.frame_into(pos, &mut frame);
                     now.targets.show(&frame, &mut cache);
+                    if let Some(tick) = tick {
+                        crate::perf::display_tick(tick.elapsed());
+                    }
                     if clock.is_playing() {
                         // Nicht `sleep`: Ein Anschlag (`unpark`) soll sofort ankommen.
                         thread::park_timeout(TICK);

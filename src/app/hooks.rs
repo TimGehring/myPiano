@@ -150,6 +150,7 @@ pub(crate) fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 pub(crate) fn on_quit(s: &mut State, _: &mut Tx) {
     s.save_now();
     s.silence_output();
+    crate::perf::quit();
 }
 
 /// Fensterweite Tastenbelegung. Läuft als `on_key_capture` VOR dem fokussierten Element:

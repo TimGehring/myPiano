@@ -35,7 +35,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
     // Lautstärke pro Stimme über CC7 auf eigenen Kanälen, nicht über die Velocity (die würde
     // Klangfarbe und Dynamik verändern), wie am MIDI-Ausgang.
     let (sequencer, _) = crate::midi_out::mixing_sequencer(song);
-    let stream = open_stream(|sample_rate| {
+    let stream = open_stream(&font.name, |sample_rate| {
         let settings = SynthesizerSettings::new(sample_rate as i32);
         let synth =
             Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
@@ -73,7 +73,7 @@ pub fn start_midi(
     let (sequencer, used) = midi_out::mixing_sequencer(song);
     let live_channel = midi_out::live_channel(used);
     let ((song_ring, live_ring), consumers) = midi_out::rings();
-    let stream = open_stream(move |_| {
+    let stream = open_stream(port, move |_| {
         Ok((
             sequencer,
             OutSink::song(song_ring, used),
@@ -104,8 +104,10 @@ struct OpenStream {
 }
 
 /// Öffnet das Standard-Ausgabegerät und startet den Stream. `make` bekommt die Sample-Rate und
-/// liefert Sequencer, Song-Synth und Live-Synth.
+/// liefert Sequencer, Song-Synth und Live-Synth. `label` benennt den Stream in der Messung
+/// (`MYPIANO_PERF`, siehe `perf`).
 fn open_stream<S: Synth + Send + 'static>(
+    label: &str,
     make: impl FnOnce(u32) -> Result<(Sequencer, S, S), String>,
 ) -> Result<OpenStream, String> {
     let host = cpal::default_host();
@@ -136,15 +138,32 @@ fn open_stream<S: Synth + Send + 'static>(
         channels,
     );
 
+    // Messung: Dauer pro Callback, allokationsfrei (nur mit `MYPIANO_PERF`).
+    let probe = crate::perf::CallbackStats::new(label, sample_rate).map(crate::perf::StreamProbe);
+    let mut last_start: Option<std::time::Instant> = None;
     let stream = device
         .build_output_stream(
             config,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                let started = probe.as_ref().map(|_| std::time::Instant::now());
                 let ts = info.timestamp();
                 let latency = ts.playback.duration_since(ts.callback).as_secs_f64();
                 engine.process(data, stream_seconds(ts.playback), latency);
+                if let (Some(probe), Some(started)) = (&probe, started) {
+                    let gap = last_start.map(|l| started.duration_since(l));
+                    last_start = Some(started);
+                    probe.0.record(
+                        data.len() / channels,
+                        started.elapsed(),
+                        gap,
+                        engine.is_playing(),
+                    );
+                }
             },
-            |err| eprintln!("Audio: {err}"),
+            |err| {
+                eprintln!("Audio: {err}");
+                crate::perf::event("audio_error", &[], &[("error", &err.to_string())]);
+            },
             None,
         )
         .map_err(|e| format!("Audio-Stream: {e}"))?;

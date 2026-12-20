@@ -1,161 +1,36 @@
-diff --git a/src/main.rs b/src/main.rs
-index 9ade913..2a6abf2 100644
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -205,6 +205,7 @@ impl State {
-     }
- 
-     fn install_audio(&mut self, result: AudioResult) {
-+        dbg_t("install_audio");
-         let clock = result.map(|output| {
-             eprintln!("Audio: {}", output.description);
-             if self.sync_test {
-@@ -255,6 +256,11 @@ fn song_path() -> String {
- /// Läuft im Hintergrund: SoundFont suchen und laden, Stream starten. Jeder Fehler wird ein
- /// lesbarer Grund, nie ein Panic.
- fn load_audio(song: &song::Song, cli: Option<PathBuf>) -> AudioResult {
-+    // DEBUG-REPRO (vorübergehend): Ergebnis künstlich verzögern.
-+    if let Some(ms) = std::env::var("MYPIANO_AUDIO_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
-+        std::thread::sleep(Duration::from_millis(ms));
-+    }
-+    dbg_t("load_audio done-delay");
-     let path = audio::find_soundfont(cli.as_deref(), audio::soundfont_dir().as_deref())?;
-     audio::start(song, &path)
- }
-@@ -316,6 +322,23 @@ fn initial_state() -> State {
+--- a/src/app/hooks.rs	2026-12-19 17:31:03
++++ b/src/app/hooks.rs	2026-12-19 17:31:03
+@@ -93,6 +93,10 @@
  /// Fenster: Display-Clock-Thread starten und die SoundFont im Hintergrund laden. Headless
  /// treibt `poll` die virtuelle Uhr.
- fn setup(s: &mut State, wake: Waker) {
-+    dbg_t("setup");
-+    if let Some(ms) = std::env::var("MYPIANO_KICK_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
-+        let w = wake.clone();
-+        let live = s.live.clone();
-+        std::thread::spawn(move || {
-+            std::thread::sleep(Duration::from_millis(ms));
-+            if std::env::var_os("MYPIANO_KICK_LIVE").is_some() {
-+                live.roll_offset.set([0.0, 1.0]);
-+            }
-+            KICK.store(true, std::sync::atomic::Ordering::SeqCst);
-+            dbg_t("kick");
-+            w();
-+        });
-+    }
+ pub(crate) fn setup(s: &mut State, wake: Waker) {
++    // DEBUG (tools/blank-window, NIE committen): kein Thread, kein Laden, keine Wakes.
 +    if std::env::var_os("MYPIANO_NO_SETUP").is_some() {
 +        return;
 +    }
      if let Driver::Threaded {
          display: display @ None,
          ..
-@@ -335,6 +358,10 @@ fn setup(s: &mut State, wake: Waker) {
- /// baut dann die View neu (Hinweis weg). Headless (Snapshots, Traces, Tests): virtuelle Zeit
- /// `t` auf die Uhr geben; `true` nur, wenn die Wiedergabe am Songende angehalten hat.
- fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-+    dbg_t("poll");
-+    if KICK.swap(false, std::sync::atomic::Ordering::SeqCst) {
-+        return true;
-+    }
-     if s.poll_audio_loading() {
-         return true;
-     }
-@@ -365,6 +392,7 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
- }
+--- a/src/ui/mod.rs	2026-12-19 17:31:03
++++ b/src/ui/mod.rs	2026-12-19 17:31:08
+@@ -113,6 +113,20 @@
  
- fn main() {
-+    dbg_t("main");
-     let spec = AppSpec::<State> {
-         scenes: &[
-             ("later", |s| s.seek(2.0)),
-@@ -594,3 +622,11 @@ mod tests {
-         assert_eq!(s.clock.speed(), 1.0);
-     }
- }
-+
-+// DEBUG-REPRO (vorübergehend)
-+pub fn dbg_t(what: &str) {
-+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-+    let t0 = *T0.get_or_init(std::time::Instant::now);
-+    eprintln!("DBG {:>8.1} ms {what}", t0.elapsed().as_secs_f64() * 1000.0);
-+}
-+static KICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-diff --git a/src/ui.rs b/src/ui.rs
-index c3f6a4d..e7e77b3 100644
---- a/src/ui.rs
-+++ b/src/ui.rs
-@@ -83,19 +83,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
      s.view_builds.set(s.view_builds.get() + 1);
-     let t = tok::theme(true);
-     let (win_w, win_h) = cx.window_size();
-+    crate::dbg_t(&format!("view {win_w}x{win_h}"));
-+    if s.view_builds.get() == 2 {
-+        eprintln!("BT {}", std::backtrace::Backtrace::force_capture());
++    // DEBUG (tools/blank-window, NIE committen): minimaler Fall = Wurzel mit Padding und Füllung
++    // + ein großes schlichtes Rechteck (kein Radius, kein live_offset, kein clip_soft).
++    if std::env::var("MYPIANO_VIEW").as_deref() == Ok("r")
++        && std::env::var("MYPIANO_ROLL").as_deref() == Ok("x")
++    {
++        let fill = if std::env::var_os("MYPIANO_RED").is_some() { 0xff0000 } else { st::BG };
++        let radius = if std::env::var_os("MYPIANO_R0").is_some() { 0.0 } else { 8.0 };
++        return col()
++            .w_full()
++            .h_full()
++            .padding(16.0)
++            .fill(rgb(fill))
++            .child(el().w_full().grow(1.0).radius(radius).fill(rgb(st::SURFACE)));
 +    }
-     let layout = KeyLayout::fit(s.timeline.range, win_w - 2.0 * PADDING, MAX_WHITE_KEY_W);
-     let white_h = (layout.white_w * 5.0).clamp(80.0, 150.0);
-     let roll_h = (win_h - 2.0 * PADDING - CONTROLS_H - white_h - 2.0 * GAP).max(MIN_ROLL_H);
--    col()
-+    // DEBUG-REPRO (vorübergehend): Teile der View abschalten.
-+    let parts = std::env::var("MYPIANO_VIEW").unwrap_or_else(|_| "crk".into());
-+    let mut c = col()
-         .w_full()
-         .h_full()
-         .padding(PADDING)
-         .gap(GAP)
-         .items_center()
--        .fill(t.bg)
--        .child(controls(s))
--        .child(note_roll(s, &layout, roll_h))
--        .child(keyboard(s, &layout, white_h))
-+        .fill(if std::env::var_os("MYPIANO_RED").is_some() { Color::srgb(0xff0000) } else { t.bg });
-+    if parts.contains('c') {
-+        c = c.child(controls(s));
-+    }
-+    if parts.contains('r') {
-+        c = c.child(note_roll(s, &layout, roll_h));
-+    }
-+    if parts.contains('k') {
-+        c = c.child(keyboard(s, &layout, white_h));
-+    }
-+    c
- }
- 
- fn button(key: &'static str, label: &'static str, on_press: fn(&mut State)) -> El {
-@@ -166,13 +179,16 @@ fn controls(s: &State) -> El {
- fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
-     let pps = s.timeline.px_per_s;
-     let layer_h = (s.timeline.duration_s as f32 * pps).max(roll_h);
-+    let rf = std::env::var("MYPIANO_ROLL").unwrap_or_else(|_| "osn".into());
-     let mut layer = el()
-         .key("roll-layer")
-         .size(layout.width(), layer_h)
--        .absolute(0.0, roll_h - layer_h)
--        .live_offset(&s.live.roll_offset);
-+        .absolute(0.0, roll_h - layer_h);
-+    if rf.contains('o') {
-+        layer = layer.live_offset(&s.live.roll_offset);
-+    }
-     let inset = (layout.black_w * 0.08).clamp(1.0, 3.0);
--    for note in s.notes.iter() {
-+    for note in s.notes.iter().filter(|_| rf.contains('n')) {
-         let height = (note.duration * pps).max(4.0);
-         let width = layout.key_w(note.midi) - inset * 2.0;
-         let top = layer_h - note.start * pps - height;
-@@ -191,13 +207,15 @@ fn note_roll(s: &State, layout: &KeyLayout, roll_h: f32) -> El {
-         }
-         layer = layer.child(bar);
-     }
--    let roll = el()
-+    let mut roll = el()
-         .key("roll")
-         .size(layout.width(), roll_h)
-         .fill(Color::srgb(ROLL_BG))
--        .radius(8.0)
--        .clip_soft(0.0)
--        .child(layer);
-+        .radius(if std::env::var_os("MYPIANO_R0").is_some() { 0.0 } else { 8.0 });
-+    if rf.contains('s') {
-+        roll = roll.clip_soft(0.0);
-+    }
-+    let roll = if rf.contains('x') { roll } else { roll.child(layer) };
-     match &s.audio_notice {
-         Some(notice) => roll.child(
-             el().key("audio-notice")
+     // Ampel: Rune misst die rechte Kante des Zoom-Knopfs (0 im Vollbild). Davon geht der
+     // Innenabstand der Leiste schon ab, der Rest kommt als Freiraum vor „Öffnen“.
+     let insets = cx.chrome_insets();

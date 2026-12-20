@@ -1,6 +1,9 @@
 //! Song öffnen und wechseln, Akkord-Zeitleiste.
 
+use std::time::Instant;
+
 use super::*;
+use crate::perf;
 
 /// Akkord-Zeitleiste eines Songs. Mit `--chords` zusätzlich als Liste auf stderr (Takt:Schlag,
 /// Sekunde, Name), zum Vergleich mit den Noten.
@@ -65,15 +68,17 @@ impl State {
     /// Startbildschirm), mit Hinweis. Kennt die Bibliothek den Song (per Hash, sonst per
     /// Pfad), kommen seine Einstellungen zurück; vorher gehen die des alten Songs hinein.
     pub fn open_song(&mut self, path: &Path) {
-        let loaded = std::fs::read(path)
-            .map_err(song::LoadError::Io)
-            .and_then(|bytes| {
-                Ok((
-                    song::Song::from_bytes(&bytes)?,
-                    library_file::song_key(&bytes),
-                ))
-            });
-        let (song, key) = match loaded {
+        // Zeiten der Schritte für `scripts/perf.sh` (nur mit `MYPIANO_PERF` geschrieben).
+        let t0 = Instant::now();
+        let bytes = std::fs::read(path).map_err(song::LoadError::Io);
+        let read_ms = perf::ms_since(t0);
+        let loaded = bytes.and_then(|bytes| {
+            let (song, times) = song::Song::from_bytes_timed(&bytes)?;
+            let t = Instant::now();
+            let key = library_file::song_key(&bytes);
+            Ok((song, times, key, perf::ms_since(t)))
+        });
+        let (song, times, key, hash_ms) = match loaded {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{}: {e}", path.display());
@@ -86,19 +91,47 @@ impl State {
             eprint!("{}", hands::report(&song));
         }
         // Der alte Song mit seiner Position (auch mitten in der Wiedergabe).
+        let t = Instant::now();
         self.commit(self.clock.position());
         let title = title_of(path);
         let (_, saved) = self
             .library
             .open(&key, path, &title, song.duration_s, unix_now());
+        let library_ms = perf::ms_since(t);
         self.song_key = Some(key);
         self.start_screen = false;
         // Erste Schritte (auch auf Wunsch aus dem Menü) enden mit dem ersten Song.
         self.welcome_requested = false;
         self.info = None;
-        self.replace_song(song, title, saved.as_ref());
+        let notes = song.notes.len() as f64;
+        let t = Instant::now();
+        let replaced = self.replace_song(song, title, saved.as_ref());
+        let replace_ms = perf::ms_since(t);
         self.library_dirty = true;
+        let t = Instant::now();
         self.refresh_recent();
+        let recent_ms = perf::ms_since(t);
+        if perf::on() {
+            perf::event(
+                "open",
+                &[
+                    ("read", read_ms),
+                    ("parse", times.parse_s * 1000.0),
+                    ("build", times.build_s * 1000.0),
+                    ("hands", times.hands_s * 1000.0),
+                    ("hash", hash_ms),
+                    ("chords", replaced.chords_ms),
+                    ("view_data", replaced.view_data_ms),
+                    ("audio_switch", replaced.audio_switch_ms),
+                    ("replace", replace_ms),
+                    ("library", library_ms),
+                    ("recent", recent_ms),
+                    ("total", perf::ms_since(t0)),
+                    ("notes", notes),
+                ],
+                &[("song", &self.song_title)],
+            );
+        }
     }
 
     /// Neuer Song: Wiedergabe stoppt. Mit gespeicherten Einstellungen gelten diese, sonst
@@ -109,7 +142,7 @@ impl State {
         song: song::Song,
         title: String,
         saved: Option<&SongSettings>,
-    ) {
+    ) -> ReplaceTimes {
         self.clock.pause();
         self.clock.seek(0.0);
         self.song = Arc::new(song);
@@ -117,7 +150,9 @@ impl State {
         self.song_notice = None;
         self.mix = mix::suggest_mix(&self.song.voices);
         self.hand_mode = HandMode::Both;
+        let t = Instant::now();
         self.chords = Arc::new(song_chords(&self.song));
+        let chords_ms = perf::ms_since(t);
         self.bars = Arc::new(Bars::of(&self.song));
         self.loop_range = None;
         self.loop_on = false;
@@ -130,6 +165,7 @@ impl State {
         if let Some(saved) = saved {
             self.apply_settings(saved);
         }
+        let t = Instant::now();
         if let Driver::Threaded { switch, .. } = &self.driver {
             // Stumm weiter, bis der neue Stream läuft: Die alte AudioClock spielte noch den
             // alten Song. Sie (und ihr Stream) fällt hier, im UI-Thread.
@@ -143,7 +179,23 @@ impl State {
                 self.start_audio_loading(self.wake.clone());
             }
         }
+        let audio_switch_ms = perf::ms_since(t);
+        let t = Instant::now();
         self.rebuild_view_data();
+        let view_data_ms = perf::ms_since(t);
         self.clock_changed();
+        ReplaceTimes {
+            chords_ms,
+            view_data_ms,
+            audio_switch_ms,
+        }
     }
+}
+
+/// Dauer der Schritte von [`State::replace_song`] in ms (für `scripts/perf.sh`).
+pub(crate) struct ReplaceTimes {
+    pub chords_ms: f64,
+    pub view_data_ms: f64,
+    /// Alte Uhr gegen die Wanduhr tauschen (der alte Stream fällt hier) und Laden starten.
+    pub audio_switch_ms: f64,
 }

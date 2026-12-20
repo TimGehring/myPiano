@@ -7,6 +7,14 @@ impl Song {
     /// Format 0 und 1 werden gleich behandelt (alle Spuren laufen parallel).
     /// Format 2 (sequenzielle Spuren) ist selten und wird ebenfalls parallel gelesen.
     pub fn from_smf(smf: &Smf) -> Song {
+        let (mut song, track_names) = Song::from_smf_unsplit(smf);
+        song.separate_hands(&track_names);
+        song
+    }
+
+    /// [`Song::from_smf`] ohne die Trennung der Hände; dazu die Spurnamen, die
+    /// `hands::separate` braucht (nur für Spuren mit genau einer Stimme).
+    pub(super) fn from_smf_unsplit(smf: &Smf) -> (Song, Vec<Option<String>>) {
         let tempo = TempoMap::from_smf(smf);
         let meters = meters_of(smf);
         let mut voices = Vec::new();
@@ -162,9 +170,9 @@ impl Song {
             Timing::Timecode(..) => None,
         };
         // Spurnamen nur für Spuren mit genau einer Stimme (wie beim Namen der Stimme).
-        let track_names: Vec<Option<&str>> = voice_tracks
-            .iter()
-            .map(|(name, in_track)| name.as_deref().filter(|_| *in_track == 1))
+        let track_names: Vec<Option<String>> = voice_tracks
+            .into_iter()
+            .map(|(name, in_track)| name.filter(|_| in_track == 1))
             .collect();
         let signatures = key_signatures(smf)
             .into_iter()
@@ -183,8 +191,12 @@ impl Song {
         if song.keys.source == KeySource::Unknown {
             song.keys = KeyMap::estimated(&song.pitch_class_weights());
         }
-        crate::hands::separate(&mut song, &track_names);
-        song
+        (song, track_names)
+    }
+
+    pub(super) fn separate_hands(&mut self, track_names: &[Option<String>]) {
+        let names: Vec<Option<&str>> = track_names.iter().map(Option::as_deref).collect();
+        crate::hands::separate(self, &names);
     }
 }
 

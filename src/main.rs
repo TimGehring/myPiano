@@ -52,6 +52,7 @@ mod cli;
 mod display;
 mod icons;
 mod menu;
+mod perf;
 mod style;
 #[cfg(test)]
 mod test_support;
@@ -68,6 +69,8 @@ pub use app::{
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
 fn main() {
+    // Messpunkte nur mit `MYPIANO_PERF=DATEI` (`scripts/perf.sh`), sonst ohne Wirkung.
+    perf::init();
     // Erst die Kommandozeile: Ein unbekannter Schalter öffnet kein Fenster (siehe `cli`).
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let cli = cli::early(&raw).unwrap_or_else(|| cli::check(rune::extra_args()));
@@ -109,6 +112,11 @@ fn main() {
         .on_key_capture(on_key_capture)
         .on_open_files(on_open_files)
         .on_quit(on_quit);
+    let app = if perf::on() {
+        app.on_frame_encoded(perf::frame)
+    } else {
+        app
+    };
     // Das Menü „Zuletzt geöffnet“ ändert sich zur Laufzeit: Der State bekommt die Handle.
     let handle = app.handle();
     // Der echte Speicherort der Bibliothek wird nur hier bestimmt und hineingereicht (Tests bauen

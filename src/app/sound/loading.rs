@@ -63,6 +63,8 @@ pub(crate) fn load_audio(
     source: FontSource,
     (starter, midi_starter): (AudioStarter, MidiStarter),
 ) -> AudioResult {
+    let t0 = std::time::Instant::now();
+    let reused = matches!(source, FontSource::Reuse(_));
     let font = match source {
         FontSource::Midi(port) => return midi_starter(song, &port),
         FontSource::Reuse(font) => font,
@@ -78,7 +80,24 @@ pub(crate) fn load_audio(
         }
         FontSource::Missing(reason) => return Err(reason),
     };
-    starter(song, font)
+    if !crate::perf::on() {
+        return starter(song, font);
+    }
+    // Messung (`scripts/perf.sh`): SoundFont lesen, dann Synth + Stream starten.
+    let load_ms = crate::perf::ms_since(t0);
+    let name = font.name.clone();
+    let t1 = std::time::Instant::now();
+    let result = starter(song, font);
+    crate::perf::event(
+        "font_load",
+        &[
+            ("load", load_ms),
+            ("start", crate::perf::ms_since(t1)),
+            ("reused", f64::from(u8::from(reused))),
+        ],
+        &[("font", &name)],
+    );
+    result
 }
 
 /// Eine abgelöste Uhr: kurz ausklingen lassen (Release der losgelassenen Noten), dann fällt sie
@@ -300,6 +319,10 @@ impl State {
                     // endet: nicht sofort fallen lassen. Die neue schlägt an derselben Stelle an,
                     // was gerade gehalten wird.
                     retire_clock(switch.switch_to(clock));
+                }
+                if crate::perf::on() {
+                    let font = self.font.as_ref().map_or("", |f| f.name.as_str());
+                    crate::perf::event("audio_ready", &[], &[("font", font)]);
                 }
                 self.audio_live = true;
                 self.audio_notice = None;

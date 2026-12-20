@@ -111,6 +111,15 @@ impl Default for SongInfo {
     }
 }
 
+/// Dauer der Schritte von [`Song::from_bytes_timed`], in Sekunden: MIDI parsen (`midly`),
+/// Song bauen (Paarung, Tempo, Stimmen, Schlagraster, Tonart), Hände trennen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImportTimes {
+    pub parse_s: f64,
+    pub build_s: f64,
+    pub hands_s: f64,
+}
+
 #[derive(Debug)]
 pub enum LoadError {
     Io(std::io::Error),
@@ -140,6 +149,26 @@ impl Song {
     pub fn from_bytes(bytes: &[u8]) -> Result<Song, LoadError> {
         let smf = Smf::parse(bytes).map_err(LoadError::Midi)?;
         Ok(Song::from_smf(&smf))
+    }
+
+    /// Wie [`Song::from_bytes`], dazu die Dauer der Schritte (für die Messung beim Öffnen,
+    /// `scripts/perf.sh`). Gleiches Ergebnis.
+    pub fn from_bytes_timed(bytes: &[u8]) -> Result<(Song, ImportTimes), LoadError> {
+        let t0 = std::time::Instant::now();
+        let smf = Smf::parse(bytes).map_err(LoadError::Midi)?;
+        let t1 = std::time::Instant::now();
+        let (mut song, track_names) = Song::from_smf_unsplit(&smf);
+        let t2 = std::time::Instant::now();
+        song.separate_hands(&track_names);
+        let t3 = std::time::Instant::now();
+        Ok((
+            song,
+            ImportTimes {
+                parse_s: (t1 - t0).as_secs_f64(),
+                build_s: (t2 - t1).as_secs_f64(),
+                hands_s: (t3 - t2).as_secs_f64(),
+            },
+        ))
     }
 
     /// Akkord-Zeitleiste aus allen Stimmen außer Schlagzeug, unabhängig von der Sichtbarkeit,

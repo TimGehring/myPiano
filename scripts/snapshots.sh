@@ -29,6 +29,7 @@ mkdir -p "$out"
 (cd "$root" && cargo build --quiet)
 bin="$root/target/debug/mypiano"
 boh="$root/assets/midi/Queen - Bohemian Rhapsody.mid"
+solo="$root/assets/midi/bohemian rhapsody piano solo.mid"
 
 # name | Argumente
 while IFS='|' read -r name args; do
@@ -51,5 +52,20 @@ sync|--scene sync
 format0|--scene later --song "$root/assets/midi/test-format0.mid"
 review|--scene review --song "$boh"
 review-narrow|--scene review --song "$boh" --size 960x640
+welcome|--scene welcome
+shortcuts|--scene shortcuts
+hint|--scene hint
+chip-presskey|--scene chip-presskey
+chip-loading|--scene chip-loading
+chip-lost|--scene chip-lost
+count-in|--scene count-in
+aids|--scene aids
+aids-noloop|--scene aids-noloop
+hands|--scene hands --song "$solo"
+info|--scene info --song "$solo"
+marks|--scene marks --song "$solo"
+no-marks|--scene no-marks --song "$solo"
+volume-hover|--scene volume-hover --song "$solo" --size 960x640
+playing-boh|--scene playing --at 30 --song "$boh" --size 1440x900
 EOF
 echo "ok: $(ls "$out"/*.png | wc -l | tr -d ' ') Snapshots in $out"

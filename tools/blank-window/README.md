@@ -10,35 +10,35 @@ Voraussetzungen: macOS, Xcode-Command-Line-Tools (`swiftc`), Freigabe **Bildschi
 tools/blank-window/build-helpers.sh                    # einmalig: target/tools/{winid,colors}
 git apply tools/blank-window/debug-knobs.patch          # Debug-Knöpfe (NIE committen)
 cargo build --release --features rune/tooling
+# Nie die echte library.json (CLAUDE.md): eigener Ordner, SoundFont per Symlink
+export MYPIANO_LIBRARY_DIR=$PWD/target/blank-window-lib
+mkdir -p $MYPIANO_LIBRARY_DIR/soundfonts
+ln -sf ~/Library/Application\ Support/myPiano/soundfonts/GeneralUser-GS.sf2 $MYPIANO_LIBRARY_DIR/soundfonts/
 
 # minimaler Fall: Wurzel + ein großes schlichtes Rechteck, ohne setup
 MYPIANO_R0=1 MYPIANO_ROLL=x MYPIANO_VIEW=r MYPIANO_NO_SETUP=1 \
   tools/blank-window/shot.sh min 20 | awk '{print $6}' | sort | uniq -c
-# echte App
-tools/blank-window/shot.sh app 20 | awk '{print $6}' | sort | uniq -c
+# echte App (Test-Song, mit SoundFont)
+tools/blank-window/shot.sh app 20 --song assets/midi/test.mid | awk '{print $6}' | sort | uniq -c
 
-git checkout src/main.rs src/ui.rs                      # Patch wieder entfernen
+git apply -R tools/blank-window/debug-knobs.patch       # Patch wieder entfernen
 rm -f target/shot-* target/heal-*
 ```
 
-Ausgabe: Anteil der häufigsten Farbe pro Start. **~99 % = leer**, gut ist ~60 % (App) bzw. ~63 % (minimal). Wenn sich die View ändert, verschieben sich die Werte. Dann einmal ein Bild ansehen.
+Ausgabe: Anteil der häufigsten Farbe pro Start. **~99 % = leer**, gut ist ~61 % (App) bzw. ~92 % (minimal, seit dem neu erzeugten Patch in Schritt 17: das Rechteck füllt fast das ganze Fenster, der Rand hat die Wurzelfarbe; vorher ~63 %). Wenn sich die View ändert, verschieben sich die Werte. Dann einmal ein Bild ansehen.
 
-Wenn der Patch nach Code-Änderungen nicht mehr passt: Die Knöpfe sind klein (Umgebungsvariablen in `setup`, `poll`, `load_audio` und `ui::view`), einfach neu von Hand einbauen und den Patch mit `git diff src > tools/blank-window/debug-knobs.patch` erneuern.
+Wenn der Patch nach Code-Änderungen nicht mehr passt: Die Knöpfe sind klein (`setup` in `src/app/hooks.rs`, `view` in `src/ui/mod.rs`), einfach neu von Hand einbauen und den Patch aus einer Kopie der beiden Dateien neu erzeugen (`diff -u a/src/… b/src/…`, Pfade mit `a/`/`b/`, damit `git apply` ihn nimmt). Nie zusammen mit anderen Änderungen committen.
 
 ## Knöpfe im Debug-Patch
+
+Seit Schritt 17 (Rune-Bump `98390fe`) enthält der Patch nur noch die Knöpfe der beiden gezählten Fälle; die übrigen aus der Untersuchung (`MYPIANO_AUDIO_DELAY_MS`, `MYPIANO_KICK_*`, Zeitstempel, Backtrace) stehen in der Git-Geschichte (`git log -p -- tools/blank-window/debug-knobs.patch`).
 
 | Variable | Wirkung |
 |---|---|
 | `MYPIANO_NO_SETUP=1` | `setup` macht nichts: kein Display-Clock-Thread, kein SoundFont-Laden, keine Wakes |
-| `MYPIANO_AUDIO_DELAY_MS=n` | SoundFont-Laden künstlich um n ms verzögern |
-| `MYPIANO_VIEW=crk` | welche View-Teile: `c` Bedienleiste, `r` Notenrolle, `k` Klaviatur |
-| `MYPIANO_ROLL=osn` / `x` | Rolle: `o` `live_offset`, `s` `clip_soft`, `n` Noten. `x` = Rolle ohne Ebene |
-| `MYPIANO_R0=1` | Rolle ohne Eckenradius |
+| `MYPIANO_VIEW=r` + `MYPIANO_ROLL=x` | minimale View: Wurzel mit Padding und Füllung + ein großes schlichtes Rechteck (kein `live_offset`, kein `clip_soft`) |
+| `MYPIANO_R0=1` | Rechteck ohne Eckenradius |
 | `MYPIANO_RED=1` | Wurzel rot füllen (zeigt, ob die Wurzel gezeichnet wird oder nur der Fensterhintergrund) |
-| `MYPIANO_KICK_MS=n` | nach n ms wecken, `poll` liefert einmal `true` (View-Rebuild) |
-| `MYPIANO_KICK_LIVE=1` | beim Kick zusätzlich `roll_offset` ändern |
-
-Außerdem: Zeitstempel `DBG … ms` auf stderr (`main`, `setup`, jeder `poll`, `view BxH`, `install_audio`) und ein Backtrace beim zweiten View-Build (`BT …`).
 
 Nützliche Rune-Schalter: `RUNE_CPU_FIRST=0|only`, `RUNE_GPU_LOG=1`, `MTL_DEBUG_LAYER=1`.
 

@@ -26,9 +26,9 @@ mypiano-core = { path = "crates/mypiano-core" }
 # Bump: neue rev aus `git ls-remote https://github.com/anomalyco/rune dev`, dann in docs/rune-notes.md notieren.
 # Feature `native-file-dialog`: ohne es liefert `Tx::open_files` nur einen Fehler („file dialogs need
 # Rune's native-file-dialog feature“).
-rune = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3", features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f9a311d12433aa5456f05ad9c", features = ["native-file-dialog"] }
 # Fertige Controls (Slider); gleiche rev wie rune.
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3", default-features = false }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f9a311d12433aa5456f05ad9c", default-features = false }
 # MIDI-Dateien parsen; ohne Default-Feature "parallel" (zieht rayon nach sich).
 midly = { workspace = true }
 # SoundFont-Synthesizer (nur SF2, kein SF3), siehe docs/decisions/0005-soundfont.md
@@ -40,8 +40,8 @@ rtrb = { workspace = true }
 triple_buffer = { workspace = true }
 # Bibliothek (library.json): SHA-256 des Dateiinhalts als Schlüssel, JSON lesen/schreiben.
 # Beide aus Runes Workspace in derselben rev, ohne weitere Abhängigkeiten.
-rune-sha = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "4434ae9f6e82bdee833be66cec7bae3db52e33b3" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f9a311d12433aa5456f05ad9c" }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "98390fee5707b65f9a311d12433aa5456f05ad9c" }
 # MIDI-Keyboard-Eingang (CoreMIDI), siehe docs/decisions/0012-midi-keyboard-und-warte-modus.md.
 midir = "0.11.2"
 

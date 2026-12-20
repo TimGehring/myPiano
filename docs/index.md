@@ -4,6 +4,7 @@
 - [[roadmap|Roadmap & Backlog]]
 - [[architecture-refactoring|Architektur-Refactoring (Schritt 12, Plan)]]
 - [[rune-notes|Rune-Notizen]]
+- [[performance|Performance (Schritt 17)]]
 - Entscheidungen:
   - [[0001-midi-statt-audio]]
   - [[0002-rune-gepinnt]]
@@ -20,4 +21,5 @@
   - [[0013-externes-midi-geraet-als-klangquelle]]
   - [[0014-soundfont-auswahl]]
   - [[0015-ports-und-adapters]]
+  - [[0021-messpunkte-und-budgets]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]]

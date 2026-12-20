@@ -94,6 +94,12 @@ impl<S: Synth> Engine<S> {
         }
     }
 
+    /// Läuft die Wiedergabe (auch im Vorzähler)? Für die Messung im Callback
+    /// (`scripts/perf.sh`), getrennt nach Wiedergabe und Stand.
+    pub fn is_playing(&self) -> bool {
+        self.transport.is_playing()
+    }
+
     /// Ein cpal-Callback: Befehle anwenden, `data` (interleaved) füllen, Anker veröffentlichen.
     /// `playback_s`: Stream-Zeit, zu der das erste Frame von `data` zu hören ist.
     pub fn process(&mut self, data: &mut [f32], playback_s: f64, latency_s: f64) {
