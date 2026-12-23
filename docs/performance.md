@@ -446,3 +446,131 @@ Werte: Mittel / p50 / p95 über die Läufe (bei Frames und Song öffnen über al
 - **120 Hz:** Ohne Deckel zeichnet das Fenster im Mittel ~96 Bilder/s (nicht volle 120). Die Frame-Budgets hielten (p95 3,5–3,7 ms, p99 4,4–4,5 ms, Ausschnittswechsel max 4,9–6,0 ms < 8,3 ms), **das CPU-Budget nicht**: 31–37 % statt < 30 %. Der Grund ist wie in Teil 2 der feste Preis pro Bild, nicht die Roll. 120 Hz läge also nur mit einem höheren CPU-Budget (~40 %) im Rahmen.
 - **Entscheidung: bei 60 Hz bleiben** (`PLAYBACK_FPS`). Die Roll bewegt sich mit 110 px/s, bei 60 Hz also ~1,8 px pro Bild (bei 100 % Tempo, langsamer entsprechend weniger). Mehr als 60 Hz ist bei so kleinen Schritten nicht sichtbar, kostet aber ~10 Punkte CPU (24–25 → 32–36 %).
 
+
+## Rune-Bump `98390fe` → `080b627` (2026-12-23)
+1149 Commits, keine API-Anpassungen. Vorher/Nachher direkt nacheinander mit den gesicherten Binaries (`target/perf-bin/mypiano-98390fe`, `…-080b627`), gleicher Commit `e3a89de`, Bildschirm entsperrt.
+
+### Vorher/Nachher (`bump-vorher-98390fe` → `bump-nachher-080b627`, je 3 Läufe)
+
+**Audio-Callback, GeneralUser GS, Bohemian alle Stimmen**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,218 / 0,244 / 0,255 |  | 0,251 / 0,252 / 0,253 |  |  |
+| Dauer p50 (ms) | 0,203 / 0,220 / 0,240 |  | 0,232 / 0,235 / 0,235 |  |  |
+| Dauer p99 (ms) | 0,518 / 0,560 / 0,570 → 5 % | ✅ | 0,532 / 0,535 / 0,535 → 5 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 0,652 → 6 % | ✅ | 0,675 → 6 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 1 von 13 820 | ✅ | 0 / 0 von 16 037 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,005 / 0,232 |  | 0,005 / 0,277 |  |  |
+
+**Audio-Callback, Salamander, Bohemian alle Stimmen**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,356 / 0,358 / 0,360 |  | 0,345 / 0,344 / 0,347 |  |  |
+| Dauer p50 (ms) | 0,325 / 0,325 / 0,330 |  | 0,312 / 0,310 / 0,315 |  |  |
+| Dauer p99 (ms) | 0,743 / 0,740 / 0,750 → 6 % | ✅ | 0,725 / 0,725 / 0,730 → 6 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 0,869 → 7 % | ✅ | 0,841 → 7 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 0 von 16 041 | ✅ | 0 / 0 von 16 041 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,005 / 0,472 |  | 0,005 / 0,467 |  |  |
+
+**Audio**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| cpal-Meldungen „underrun/overrun“ insgesamt (alle Läufe) | 9 |  | 9 |  |  |
+
+**Frames im Fenster (update + encode, Wiedergabe)**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| GeneralUser: Mittel / p50 / p95 (ms) | 2,56 / 2,58 / 3,65 | ✅ | 2,76 / 2,85 / 3,39 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| GeneralUser: p99 / max (ms) | 4,10 / 8,35 | ✅ | 3,73 / 6,90 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| GeneralUser: Frames mit Ausschnittswechsel (Neubau bzw. Remount) pro Lauf · p50 / max (ms) | 11 · 3,80 / 5,22 | ✅ | 15 · 5,00 / 6,16 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Salamander: Mittel / p50 / p95 (ms) | 2,49 / 2,29 / 3,54 | ✅ | 2,98 / 3,07 / 3,59 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| Salamander: p99 / max (ms) | 3,83 / 7,26 | ✅ | 3,87 / 7,28 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| Salamander: Frames mit Ausschnittswechsel (Neubau bzw. Remount) pro Lauf · p50 / max (ms) | 15 · 3,66 / 7,26 | ✅ | 16 · 4,89 / 7,28 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Bilder pro Sekunde (GeneralUser) | 40 / 59 / 61 |  | 60 / 60 / 60 |  |  |
+
+**Frame-Zeit headless (wie bisher)**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| `--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe) | 0,297 / 0,286 / 0,335 | ✅ | 0,249 / 0,248 / 0,283 | ✅ | < 4 ms |
+| p99 (ms) · Instanzen · Layout-Knoten | 0,730 · 1 046 · 1 135 |  | 0,443 · 1 046 · 1 135 |  |  |
+
+**CPU**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| Wiedergabe GeneralUser, ganzer Prozess (% eines Kerns) | 16,3 / 24,3 / 24,6 | ✅ | 26,2 / 26,3 / 26,3 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe GeneralUser (% eines Kerns · Ticks/s) | 0,125 / 0,179 / 0,191 · 66 | ✅ | 0,204 / 0,202 / 0,208 · 95 | ✅ | < 1 % |
+| Wiedergabe Salamander, ganzer Prozess (% eines Kerns) | 23,1 / 24,3 / 26,0 | ✅ | 27,5 / 27,6 / 27,6 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe Salamander (% eines Kerns · Ticks/s) | 0,233 / 0,218 / 0,264 · 100 | ✅ | 0,203 / 0,202 / 0,223 · 95 | ✅ | < 1 % |
+| Ruhe: pausiert, Fenster offen, Ton an (%) | 4,48 / 0,23 / 13,00 | ❌ | 0,14 / 0,13 / 0,17 | ✅ | < 1 % |
+| Ruhe: Display-Clock (%) · gezeichnete Bilder | 0,061 / 0,000 / 0,184 · 347 |  | 0,000 / 0,000 / 0,000 · 0 |  |  |
+
+**Speicher (Physical footprint, MB)**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| nach Start (Startbildschirm, ohne SoundFont) | 63 / 63 / 63 | ✅ | 63 / 63 / 63 | ✅ | < 100 MB |
+| Bohemian + GeneralUser (32 MB Datei) | 123 / 103 / 164 | ✅ | 103 / 103 / 103 | ✅ | < 200 MB |
+| Bohemian + Salamander (1208 MB Datei) | 1331 / 1331 / 1331 | ✅ | 1331 / 1331 / 1331 | ✅ | < Datei + 300 MB |
+| Spitze bis vor dem Wechsel (vmmap peak) | 184 / 184 / 186 |  | 180 / 180 / 180 |  |  |
+| Spitze beim Wechsel GeneralUser → Salamander (vmmap peak) · über dem Stand danach | 1434 / 1434 / 1434 · 102 | ✅ | 1434 / 1434 / 1434 · 102 | ✅ | < 150 MB über dem Stand danach |
+| RSS-Maximum während des Wechsels (ps, alle 50 ms) | 938 / 945 / 1130 |  | 1000 / 1120 / 1125 |  |  |
+
+**Zeiten (ms)**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| Start bis erstes Bild, Startbildschirm (in der App ab `main` · ab Prozessstart) | 229 / 121 / 683 · 243 / 135 / 694 | ❌ | 234 / 120 / 697 · 245 / 130 / 709 | ❌ | < 500 ms |
+| Start bis erstes Bild, mit `--song` Bohemian (ab `main` · ab Prozessstart) | 322 / 134 / 717 · 334 / 144 / 734 | ❌ | 311 / 120 / 694 · 321 / 130 / 705 | ❌ | < 500 ms |
+| Start bis Ton bereit (GeneralUser, ab `main`) | 370 / 196 / 759 | ✅ | 375 / 195 / 751 | ✅ | < 1 s |
+| SoundFont laden GeneralUser: lesen · Synth + Stream | 10,6 / 7,6 / 17,5 · 68,3 / 55,3 / 95,9 | ✅ | 10,1 / 7,2 / 16,2 · 66,6 / 58,6 / 87,4 | ✅ | < 300 ms |
+| SoundFont laden Salamander: lesen · Synth + Stream | 325 / 324 / 367 · 4,3 / 4,2 / 5,1 | ✅ | 264 / 258 / 326 · 4,2 / 4,0 / 4,6 | ✅ | < 3 s |
+
+**Song öffnen: Bohemian (5925 Noten), ms**
+
+| Messung | Vorher (bump-vorher-98390fe) | | Nachher (bump-nachher-080b627) | | Budget |
+|---|---|---|---|---|---|
+| Datei lesen | 0,288 / 0,284 / 0,463 |  | 0,268 / 0,287 / 0,381 |  |  |
+| MIDI parsen (midly) | 0,401 / 0,454 / 0,510 |  | 0,454 / 0,474 / 0,542 |  |  |
+| Song bauen (Paarung, Tempo, Stimmen, Raster, Tonart) | 2,682 / 2,745 / 3,422 |  | 2,653 / 2,653 / 3,459 |  |  |
+| Hände trennen | 1,970 / 1,948 / 2,693 |  | 2,094 / 1,858 / 3,898 |  |  |
+| Hash (SHA-256) | 0,035 / 0,036 / 0,045 |  | 0,035 / 0,032 / 0,073 |  |  |
+| Akkorde | 0,608 / 0,581 / 0,689 |  | 0,569 / 0,565 / 0,675 |  |  |
+| View-Daten (Timeline, Roll-Noten, Live-Ziele) | 0,372 / 0,367 / 0,479 |  | 0,370 / 0,367 / 0,447 |  |  |
+| alte Uhr/Stream ablösen + Laden starten | 0,080 / 0,077 / 0,155 |  | 0,067 / 0,064 / 0,110 |  |  |
+| Bibliothek (alter Song, Eintrag) | 0,008 / 0,007 / 0,014 |  | 0,006 / 0,006 / 0,009 |  |  |
+| Zuletzt geöffnet + Menü | 0,078 / 0,077 / 0,125 |  | 0,073 / 0,079 / 0,102 |  |  |
+| Summe im UI-Thread | 6,570 / 6,543 / 7,999 | ✅ | 6,636 / 6,416 / 9,206 | ✅ | < 100 ms |
+| nächstes Bild (update + encode) | 17,152 / 17,099 / 18,859 |  | 18,361 / 18,307 / 21,242 |  |  |
+| bis spielbereit (neuer Stream, Ton) | 52,095 / 58,695 / 66,647 | ✅ | 43,090 / 28,615 / 67,074 | ✅ | < 200 ms |
+
+
+### Nachmessung CPU beim Abspielen (abwechselnd, je 2 Läufe: `cpu1-*`, `cpu2-*`)
+Im Hauptlauf zeichnete die alte rev in Lauf 1 nur ~40 Bilder/s (CPU 16 %) und hatte einen Ruhe-Ausreißer (13 %); das verzerrt die Mittel. Deshalb noch zweimal abwechselnd alt/neu:
+
+| Messung (Mittel / p50 / p95) | `98390fe` Runde 1 | `080b627` Runde 1 | `98390fe` Runde 2 | `080b627` Runde 2 | Budget |
+|---|---|---|---|---|---|
+| CPU Wiedergabe GeneralUser (%) | 22,6 / 21,2 / 24,0 | 25,4 / 25,0 / 25,7 | 24,0 / 23,7 / 24,4 | 25,1 / 25,1 / 25,2 | < 30 % |
+| CPU Wiedergabe Salamander (%) | 24,3 / 24,3 / 24,3 | 27,2 / 26,9 / 27,4 | 24,2 / 24,1 / 24,3 | 26,5 / 26,5 / 26,6 | < 30 % |
+| Bilder pro Sekunde (GeneralUser) | 56 / 53 / 60 | 60 / 60 / 60 | 60 / 60 / 60 | 60 / 60 / 60 | |
+| Frame GeneralUser (ms) | 2,56 / 2,49 / 3,48 | 2,78 / 2,87 / 3,42 | 2,57 / 2,55 / 3,48 | 2,74 / 2,84 / 3,42 | p95 < 4 ms |
+| Frame Salamander (ms) | 2,49 / 2,28 / 3,47 | 2,92 / 3,00 / 3,52 | 2,49 / 2,27 / 3,53 | 2,83 / 2,95 / 3,56 | p95 < 4 ms |
+| Ruhe-CPU (%) | 0,17 | 0,18 | 0,17 | 0,13 | < 1 % |
+
+### Einschätzung
+- **CPU beim Abspielen +1 bis +3 Punkte** (GeneralUser ~24 → 25 %, Salamander ~24 → 26,5–27,5 %), auch in Runde 2, in der beide revs volle 60 Bilder/s zeichnen. Ein Frame kostet im Mittel/p50 +0,2–0,7 ms, p95 bleibt gleich (3,4–3,6 ms). Budget < 30 % hält, der Abstand bei Salamander schrumpft aber auf ~2,5–3,5 Punkte. Ursache nicht untersucht (Kandidaten aus dem CHANGELOG: Partial-Redraw/Damage-Planung, Loop-only-Frames). Beim nächsten Bump wieder ansehen; wird es knapp, Profil mit `sample` wie in Teil 2.
+- **Gleichmäßiger:** Die neue rev hält 60 Bilder/s in jedem Lauf, die alte fiel teils darunter. Kein Überlauf im Audio-Callback, verspätete Callbacks 1 → 0.
+- **Woher der CPU-Anstieg kommt:** Vermutlich zum Teil von mehr gezeichneten Bildern (alte rev im Hauptlauf 40/59/61, Runde 1 56/53/60 Bilder/s, neue immer 60), nicht von teureren Frames. Das erklärt ihn aber **nicht ganz**: In Runde 2 zeichnen beide konstant 60 Bilder/s, und die neue rev liegt trotzdem +1,1 (GeneralUser) bzw. +2,3 Punkte (Salamander) höher; Frame p50 dort +0,3–0,7 ms bei gleichem p95. Ein kleiner Teil liegt also auch im Frame selbst.
+- **Ausschnittswechsel** p50 3,7–3,8 → 4,9–5,0 ms, max 5,2 / 7,3 → 6,2 / 7,3 ms: teurer, aber weit unter 16,7 ms.
+- **Headless** 0,30 → 0,25 ms pro Frame (Mittel), p99 0,73 → 0,44 ms.
+- **Langsame Starts unverändert:** p95 ~700 ms (Budget 500 ms) bei beiden revs, gleiche Zweiteilung ~120 ms / ~700 ms. Liegt also weiter nicht an Runes Änderungen dieses Bumps.
+- Speicher, SoundFont laden, Song öffnen: gleich (Salamander lesen 325 → 264 ms, vermutlich Dateicache).

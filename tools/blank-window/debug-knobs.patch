@@ -1,6 +1,6 @@
---- a/src/app/hooks.rs	2026-12-19 17:31:03
-+++ b/src/app/hooks.rs	2026-12-19 17:31:03
-@@ -93,6 +93,10 @@
+--- a/src/app/hooks.rs	2026-12-23 10:54:32
++++ b/src/app/hooks.rs	2026-12-23 10:54:32
+@@ -126,6 +126,10 @@
  /// Fenster: Display-Clock-Thread starten und die SoundFont im Hintergrund laden. Headless
  /// treibt `poll` die virtuelle Uhr.
  pub(crate) fn setup(s: &mut State, wake: Waker) {
@@ -11,12 +11,12 @@
      if let Driver::Threaded {
          display: display @ None,
          ..
---- a/src/ui/mod.rs	2026-12-19 17:31:03
-+++ b/src/ui/mod.rs	2026-12-19 17:31:08
-@@ -113,6 +113,20 @@
- 
+--- a/src/ui/mod.rs	2026-12-23 10:54:32
++++ b/src/ui/mod.rs	2026-12-23 10:54:32
+@@ -224,6 +224,20 @@
  pub fn view(s: &State, cx: &mut Cx<State>) -> El {
      s.view_builds.set(s.view_builds.get() + 1);
+     crate::perf::view_built();
 +    // DEBUG (tools/blank-window, NIE committen): minimaler Fall = Wurzel mit Padding und Füllung
 +    // + ein großes schlichtes Rechteck (kein Radius, kein live_offset, kein clip_soft).
 +    if std::env::var("MYPIANO_VIEW").as_deref() == Ok("r")
