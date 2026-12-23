@@ -1,0 +1,61 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		A1000000000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000002 /* main.swift */; };
+		A1000000000000000000002 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A1000000000000000000003 /* Stub.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Stub.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000010 = {isa = PBXGroup; children = (A1000000000000000000011, A1000000000000000000012); sourceTree = "<group>"; };
+		A1000000000000000000011 /* Stub */ = {isa = PBXGroup; children = (A1000000000000000000002); path = Stub; sourceTree = "<group>"; };
+		A1000000000000000000012 /* Products */ = {isa = PBXGroup; children = (A1000000000000000000003); name = Products; sourceTree = "<group>"; };
+		A1000000000000000000020 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A1000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+		A1000000000000000000030 /* Stub */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000040;
+			buildPhases = (A1000000000000000000020);
+			buildRules = ();
+			dependencies = ();
+			name = Stub;
+			productName = Stub;
+			productReference = A1000000000000000000003;
+			productType = "com.apple.product-type.application";
+		};
+		A1000000000000000000050 /* Project */ = {
+			isa = PBXProject;
+			attributes = {LastUpgradeCheck = 1600; };
+			buildConfigurationList = A1000000000000000000060;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = de;
+			hasScannedForEncodings = 0;
+			knownRegions = (de, Base);
+			mainGroup = A1000000000000000000010;
+			productRefGroup = A1000000000000000000012;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (A1000000000000000000030);
+		};
+		A1000000000000000000041 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "$(STUB_TEAM)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				PRODUCT_BUNDLE_IDENTIFIER = de.timgehring.mypiano;
+				PRODUCT_NAME = Stub;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A1000000000000000000040 = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000041); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A1000000000000000000061 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; }; name = Release; };
+		A1000000000000000000060 = {isa = XCConfigurationList; buildConfigurations = (A1000000000000000000061); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = A1000000000000000000050;
+}

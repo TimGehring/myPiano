@@ -15,3 +15,14 @@ assets/midi/*
 *.sf3
 *.SF2
 *.SF3
+
+# Xcode-Nutzerdateien (ios/signing-stub) und Signier-Material: nie ins Repo
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+DerivedData/
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.cer
+*.certSigningRequest

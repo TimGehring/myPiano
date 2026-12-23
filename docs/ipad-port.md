@@ -1,6 +1,6 @@
 # iPad-Port
 
-> Stand: 20.12.2026, Schritt 20 Teil 2 (Touch-UI und iOS-Verhalten im Simulator, nach [[ipad-touch]]). Teil 1 Analyse und Simulator, Teil 3 echtes iPad mit Signatur. Entscheidung: [[0024-ipad-port]]. Rune `98390fe`, Xcode 27.3, iOS-Simulator 27.0 und 26.5.
+> Stand: 23.12.2026, Schritt 20 Teil 3 begonnen und pausiert (läuft am echten iPad, siehe „Zwischenstand Teil 3“); Teil 2 Touch-UI und iOS-Verhalten im Simulator nach [[ipad-touch]]. Teil 1 Analyse und Simulator, Teil 3 echtes iPad mit Signatur. Entscheidung: [[0024-ipad-port]]. Rune `98390fe`, Xcode 27.3, iOS-Simulator 27.0 und 26.5.
 
 **Zielgerät:** iPad Pro 11" (4. Generation), M2, 8 GB RAM, USB-C (Thunderbolt), ProMotion 120 Hz, 1194 × 834 pt quer, 834 × 1194 pt hoch. Im Simulator genau dieses Modell (`iPad-Pro-11-inch-4th-generation-8GB`).
 
@@ -70,7 +70,27 @@ Umgesetzt nach der abgestimmten Spezifikation [[ipad-touch]] (Mockup „iPad que
 - **Snapshots:** `scripts/snapshots.sh` hat 8 iPad-Bilder dazu (`ipad`, `ipad-portrait`, `ipad-panel`, `ipad-tempo`, `ipad-split` 590, `ipad-slim` 375 mit Panel, `ipad-start`, `ipad-welcome`).
 - **Im Simulator (2026-12-20, hochkant):** sicherer Bereich oben richtig, Panel und Lautstärke-Regler, Tempo-Popover per Inspect-`tap`; Ton mit GeneralUser aus `Documents/SoundFonts`; „Öffnen in…“ per `xcrun simctl openurl … file:///…/Documents/Inbox/Mein%20Lied.mid`: Song offen, Kopie in `Documents/Songs`, Inbox leer.
 
-**Offen für Teil 3 (am Gerät):** kurz bestätigen, dass „Teilen › myPiano“ aus der Dateien-App eine Kopie in `Documents/Inbox` liefert (erwartet mit `LSSupportsOpeningDocumentsInPlace = NO`; im Simulator ist dieser Weg mit `simctl openurl` geprüft) und dass „SoundFont hinzufügen…“ `.sf2` im Picker anbietet; echte Unterbrechung (Anruf/Siri) und Speicherwarnung (im Simulator nicht auslösbar, per Test geprüft); Punkt 3 unten (Wechsel ohne Doppelbelegung bei einem vom Nutzer gewählten Wechsel zwischen großen SoundFonts) ist **nicht** gebaut, nur der Weg der Speicherwarnung gibt erst frei und lädt dann; `setPreferredIOBufferDuration` fehlt in `rune-objc`. Aus dem Teil-1-Konzept nicht übernommen, weil die Spezifikation es nicht vorsieht: Takt-Knöpfe ←/→ und größere Trefferfläche für Noten in der Roll.
+## Zwischenstand Teil 3 (echtes iPad, pausiert 23.12.2026)
+
+Am Gerät (iPad Pro 11", 4. Gen., per USB-C) läuft der **Release-Build**. Prüfungen auf Wunsch pausiert; weiter mit `scripts/ios-device.sh`.
+
+- **Signatur: Personal Team statt Team eines Familienmitglieds.** Im bezahlten Team eines Familienmitglieds (`<TEAM_ID>`) hat die Rolle *Developer* keinen Zugriff auf *Zertifikate, IDs und Profile* (rotes ⓧ in Xcode › Settings › Apple Accounts); Geräte, App-IDs und Profile anlegen darf dort nur ein Admin oder wer den Haken bekommt. Außerdem kannte `xcodebuild` das Team erst nach einem Neustart von Xcode („No Account for Team“). Deshalb vorerst das kostenlose **Personal Team** (`<PERSONAL_TEAM_ID>`), Bundle-ID **`de.timgehring.mypiano.dev`**. App-IDs sind teamübergreifend eindeutig: `de.timgehring.mypiano` bleibt so für das bezahlte Team frei. Profil 7 Tage gültig (erstes: bis 27.12.2026), danach `scripts/ios-device.sh` erneut; Daten in `Documents` bleiben erhalten.
+- **Ablauf** (`scripts/ios-device.sh`): Xcodes automatische Signierung über das Wegwerf-Projekt `ios/signing-stub` (`xcodebuild -allowProvisioningUpdates -allowProvisioningDeviceRegistration`, legt Zertifikat/Profil/Gerät nur an, wenn sie fehlen; das Stub-Programm wird nie installiert) → passendes Profil mit dem iPad suchen, Entitlements daraus (ohne `keychain-access-groups`), Identität zum Zertifikat im Profil → Runes `ios-app --target device --release --sign … --provisioning-profile … --entitlements …` mit einer Kopie von `ios/Info.plist`, in der die Bundle-ID ersetzt ist (siehe [[rune-notes]]) → `devicectl device install app` und `process launch`. Beim ersten Mal am iPad: *Einstellungen › Allgemein › VPN & Geräteverwaltung › Entwickler-App vertrauen*. Andere Werte über `MYPIANO_TEAM`, `MYPIANO_BUNDLE_ID`, `MYPIANO_DEVICE`.
+- **Für das bezahlte Team später:** Dessen Admin setzt in App Store Connect › Benutzer und Zugriff den Haken „Zugriff auf Zertifikate, IDs und Profile“; dann `MYPIANO_TEAM=<TEAM_ID> MYPIANO_BUNDLE_ID=de.timgehring.mypiano scripts/ios-device.sh` (Xcode vorher einmal beenden, damit es die Teamliste speichert).
+
+| Prüfung | Ergebnis |
+|---|---|
+| Installieren, Starten | ✔ (Release, nach „Vertrauen“) |
+| Ton (GeneralUser per `devicectl device copy to` nach `Documents/SoundFonts`), Abspielen, Tempo | ✔ „geht alles“ |
+| Song über „Teilen › myPiano“ (Butterfly.mid) | ✔ Kopie in `Documents/Songs`, Eintrag in der Bibliothek, Inbox geräumt |
+| SoundFont hinzufügen (Salamander), Picker bietet `.sf2` | offen |
+| MIDI-Keyboard über USB-C mit Warte-Modus | offen |
+| MB PRO.DX als Klangquelle über USB-C (ggf. Hub) | offen |
+| Speicher mit Salamander (Footprint, Speicherwarnung) | offen |
+| Drehen quer/hoch, Split View | offen |
+| Unterbrechung (Anruf/Siri), Stumm-Schalter, Latenz, CPU/Akku 60/120 Hz | offen |
+
+**Offen für Teil 3 (am Gerät):** „Teilen › myPiano“ liefert eine Kopie (am Gerät bestätigt, siehe „Zwischenstand Teil 3“); noch bestätigen, dass „SoundFont hinzufügen…“ `.sf2` im Picker anbietet; echte Unterbrechung (Anruf/Siri) und Speicherwarnung (im Simulator nicht auslösbar, per Test geprüft); Punkt 3 unten (Wechsel ohne Doppelbelegung bei einem vom Nutzer gewählten Wechsel zwischen großen SoundFonts) ist **nicht** gebaut, nur der Weg der Speicherwarnung gibt erst frei und lädt dann; `setPreferredIOBufferDuration` fehlt in `rune-objc`. Aus dem Teil-1-Konzept nicht übernommen, weil die Spezifikation es nicht vorsieht: Takt-Knöpfe ←/→ und größere Trefferfläche für Noten in der Roll.
 
 ### Speicher und `App::on_memory_warning`
 Gemessen (Simulator, Debug): GeneralUser GS ~30 MB, Salamander `phys_footprint` 1233 MB. Die SoundFont liegt nur einmal im Speicher (`State::font` und der Synth im Stream teilen dasselbe `Arc<SoundFont>`); doppelt nur während eines Wechsels und beim Import (Kopie lesen + Laden).
