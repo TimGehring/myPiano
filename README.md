@@ -1,6 +1,6 @@
 # myPiano
 
-A desktop app that turns MIDI songs into falling-notes piano exercises: notes fall onto a keyboard, you pick which voices to see and hear, slow the song down and loop the hard parts. Note and chord names are shown along the way.
+A falling-notes piano practice app for macOS and iPad: notes from a MIDI song fall onto a keyboard, you pick which voices to see and hear, slow the song down and loop the hard parts. Note and chord names are shown along the way.
 
 ![myPiano with the bundled test song: falling notes with names, wait mode with a connected MIDI keyboard](docs/media/screenshot.png)
 
@@ -27,7 +27,7 @@ Pre-release, personal project. Built on [Rune](https://github.com/anomalyco/rune
 
 | Platform | State |
 | --- | --- |
-| macOS | main platform, used daily |
+| macOS | main platform |
 | iPad | runs on a real device (release build). You sign it with your own Apple account |
 | Windows | **experimental**: builds and passes CI, not yet tested on a real PC |
 
@@ -52,10 +52,7 @@ The bundle is signed ad-hoc and not notarized. That is fine for a build on your 
 
 ## SoundFont
 
-myPiano ships no SoundFont. You need a General MIDI SoundFont (`.sf2`), for example:
-
-- [GeneralUser GS](https://github.com/mrbumpy409/GeneralUser-GS) (own license, about 31 MB), good piano, used during development
-- FluidR3_GM (MIT)
+myPiano ships no SoundFont. You need a General MIDI SoundFont (`.sf2`), for example [GeneralUser GS](https://github.com/mrbumpy409/GeneralUser-GS) (own license, about 31 MB, good piano), which was used during development.
 
 Add it in the app ("SoundFont hinzufügen…") or put it into the `soundfonts` folder next to the library:
 
@@ -106,6 +103,18 @@ Headless screenshots: `cargo run -- --snap target/roll.png --scene later` (debug
 - **Audio output is the master clock:** the song position comes from the samples actually played, and the graphics follow the sound. The audio thread is lock-free (`rtrb` for commands, `triple_buffer` for the clock).
 
 Details are in [`docs/`](docs/): [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [decisions (ADRs)](docs/decisions/) and Rune notes. **Docs and code comments are in German**; identifiers are in English. The folder can be opened as an Obsidian vault.
+
+## Performance
+
+Measured on a MacBook Pro: release build, Rune `080b627`, a full multi-track song with all voices audible and GeneralUser GS, 3 runs (23 Dec 2026). Method, budgets and all values are in [docs/performance.md](docs/performance.md).
+
+| Metric | Measured | Budget |
+| --- | --- | --- |
+| Frame rate while playing | 60 fps in every run (deliberately capped at 60) | – |
+| Frame time p95 (UI-thread CPU time per frame) | 3.39 ms | < 4 ms |
+| CPU at rest (paused, window open, sound on) | 0.14 % of one core | < 1 % |
+
+Known gap: start to first frame has a p95 of about 700 ms (budget 500 ms). Some starts take about 120 ms, others about 700 ms, also without a song. The cause is not yet found.
 
 ## How it was built
 
