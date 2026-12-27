@@ -206,7 +206,7 @@ pub const EN: Menus = Menus {
     hint_press_key_title: "Not connected yet",
     hint_press_key_body: |name| {
         format!(
-            "Press a key on “{name}” so myPiano uses it as your keyboard. That way, devices              that send no notes (sound modules, for example) aren't mistaken for one."
+            "Press a key on “{name}” so myPiano uses it as your keyboard. That way, devices that send no notes (sound modules, for example) aren't mistaken for one."
         )
     },
     hint_connected_title: |name| format!("MIDI keyboard: {name}"),
@@ -222,15 +222,15 @@ pub const EN: Menus = Menus {
     no_input: "No MIDI input found",
     play_own: "Play my notes through the app",
     sound_header: "Sound",
-    font_info: "SoundFonts are files on your Mac. MIDI outputs send the notes to a device such                 as the MB PRO.DX.",
-    font_info_touch: "Add SoundFonts with “Add SoundFont…” or from the Files app with                       “Share › myPiano”. MIDI outputs send the notes to a device such as the                       MB PRO.DX.",
+    font_info: "SoundFonts are files on your Mac. MIDI outputs send the notes to a device such as the MB PRO.DX.",
+    font_info_touch: "Add SoundFonts with “Add SoundFont…” or from the Files app with “Share › myPiano”. MIDI outputs send the notes to a device such as the MB PRO.DX.",
     no_font: "No SoundFont in the folder – choose “Add SoundFont…”",
     font_loading: |title| format!("{title} (loading…)"),
     output: |port, suffix| format!("{port} (MIDI output){suffix}"),
     output_opening: " (opening…)",
     output_missing: |port| format!("{port} (MIDI output, not connected)"),
     latency: |ms| format!("Latency offset: {ms} ms"),
-    latency_info: "External devices sound slightly later. Set the value so the sound and the                    key lighting up happen together (typically 10–20 ms).",
+    latency_info: "External devices sound slightly later. Set the value so the sound and the key lighting up happen together (typically 10–20 ms).",
     latency_less: "1 ms less",
     latency_less_zero: "1 ms less (already 0 ms)",
     latency_more: "1 ms more",
