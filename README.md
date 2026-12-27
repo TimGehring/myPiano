@@ -1,5 +1,7 @@
 # myPiano
 
+[![CI](https://github.com/TimGehring/myPiano/actions/workflows/ci.yml/badge.svg)](https://github.com/TimGehring/myPiano/actions/workflows/ci.yml)
+
 A falling-notes piano practice app for macOS and iPad: notes from a MIDI song fall onto a keyboard, you pick which voices to see and hear, slow the song down and loop the hard parts. Note and chord names are shown along the way.
 
 **Why:** I wanted to build something with Rust and the new Rune UI toolkit, and combined it with music. I play piano but can't read sheet music, so I mostly learn from falling-notes videos on YouTube. myPiano is my own take on that, and a way to learn how MIDI files, audio timing and synthesis actually work.
