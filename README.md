@@ -2,10 +2,11 @@
 
 A falling-notes piano practice app for macOS and iPad: notes from a MIDI song fall onto a keyboard, you pick which voices to see and hear, slow the song down and loop the hard parts. Note and chord names are shown along the way.
 
-![myPiano with the bundled test song: falling notes with names, wait mode with a connected MIDI keyboard](docs/media/screenshot.png)
+**Why:** I wanted to build something with Rust and the new Rune UI toolkit, and combined it with music. I play piano but can't read sheet music, so I mostly learn from falling-notes videos on YouTube. myPiano is my own take on that, and a way to learn how MIDI files, audio timing and synthesis actually work.
 
-<!-- Demo GIF, recorded separately: -->
-<!-- ![Demo](docs/media/demo.gif) -->
+![Demo: the bundled test song playing, notes fall onto the keyboard](docs/media/demo.gif)
+
+![myPiano with the bundled test song: falling notes with names, wait mode with a connected MIDI keyboard](docs/media/screenshot.png)
 
 The UI is in German, and so are note names (H instead of B).
 
@@ -94,7 +95,7 @@ MYPIANO_PRIVATE_MIDI=1 cargo test           # also runs the tests that need priv
 
 Some tests use copyrighted MIDI files that are not in the repository. Without `MYPIANO_PRIVATE_MIDI=1` they are reported as `ignored`.
 
-Headless screenshots: `cargo run -- --snap target/roll.png --scene later` (debug builds).
+Headless screenshots: `cargo run -- --snap target/roll.png --scene later` (debug builds). The demo GIF above is rendered the same way, without a screen recording: `scripts/demo-gif.sh`.
 
 ## Architecture
 
