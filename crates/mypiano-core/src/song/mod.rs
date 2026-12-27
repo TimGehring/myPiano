@@ -26,6 +26,7 @@ use std::fmt;
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
 use crate::hands::{Hand, HandEdits, Hands};
+use crate::theory::NoteNaming;
 use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
 use crate::theory::key::KeyMap;
 
@@ -179,14 +180,16 @@ impl Song {
 
     /// Akkord-Zeitleiste aus allen Stimmen außer Schlagzeug, unabhängig von der Sichtbarkeit,
     /// ein Fenster pro Schlag, geglättet.
-    /// Namen in der Schreibweise der Tonart.
-    pub fn chords(&self) -> ChordTimeline {
-        ChordTimeline::build(&self.sounding(), &self.beat_marks()).spelled(&self.keys)
+    /// Namen in der Schreibweise der Tonart und im gewählten Notennamen-System.
+    pub fn chords(&self, naming: NoteNaming) -> ChordTimeline {
+        ChordTimeline::build(&self.sounding(), &self.beat_marks()).spelled(&self.keys, naming)
     }
 
-    /// Wie [`Self::chords`], aber ungeglättet (rohes Ergebnis pro Schlag).
+    /// Wie [`Self::chords`], aber ungeglättet (rohes Ergebnis pro Schlag, deutsche Namen; nur
+    /// für Diagnose).
     pub fn chords_per_beat(&self) -> ChordTimeline {
-        ChordTimeline::per_beat(&self.sounding(), &self.beat_marks()).spelled(&self.keys)
+        ChordTimeline::per_beat(&self.sounding(), &self.beat_marks())
+            .spelled(&self.keys, NoteNaming::German)
     }
 
     /// Klingdauer pro Tonklasse (ohne Schlagzeug), für die Schätzung der Tonart.
@@ -199,8 +202,10 @@ impl Song {
     }
 
     /// Name einer Note in der Schreibweise der Tonart an ihrem Beginn.
-    pub fn note_name(&self, note: &Note) -> &'static str {
-        self.keys.spelling_at(note.start_s).note_name(note.midi)
+    pub fn note_name(&self, note: &Note, naming: NoteNaming) -> &'static str {
+        self.keys
+            .spelling_at(note.start_s)
+            .note_name(naming, note.midi)
     }
 
     fn beat_marks(&self) -> Vec<BeatMark> {
@@ -346,7 +351,7 @@ mod tests {
     #[test]
     fn chords_of_test_mid() {
         let song = Song::load(TEST_MID).expect("test.mid lesbar");
-        let chords = song.chords();
+        let chords = song.chords(NoteNaming::German);
         let spans: Vec<(f64, f64, &str)> = chords
             .spans
             .iter()
@@ -378,8 +383,8 @@ mod tests {
         song.notes = vec![note(48, 0), note(52, 0), note(55, DRUM_CHANNEL)];
         song.duration_s = 1.0;
         song.beats = Beat::regular(0.5, 4, 1.0);
-        assert!(song.chords().spans.is_empty());
+        assert!(song.chords(NoteNaming::German).spans.is_empty());
         song.notes[2].channel = 1;
-        assert_eq!(&*song.chords().spans[0].name, "C");
+        assert_eq!(&*song.chords(NoteNaming::German).spans[0].name, "C");
     }
 }

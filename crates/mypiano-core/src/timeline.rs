@@ -233,7 +233,7 @@ pub mod tests {
         Timeline::new(
             &s,
             &[],
-            Arc::new(s.chords()),
+            Arc::new(s.chords(crate::theory::NoteNaming::German)),
             KeyRange::for_notes([60, 64, 67]),
             100.0,
         )

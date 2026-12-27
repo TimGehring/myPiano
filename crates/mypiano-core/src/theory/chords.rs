@@ -6,6 +6,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use super::NoteNaming;
 use super::key::{KeyMap, Spelling};
 
 /// Eine Tonklasse gilt als vorhanden, wenn sie mindestens diesen Anteil des Fensters klingt.
@@ -129,21 +130,23 @@ impl Chord {
         self.kind.intervals().contains(&interval)
     }
 
-    /// Anzeigename, z. B. `Am7`, `C/E`, `Fsus4` (Schreibweise ohne Tonart).
+    /// Anzeigename, z. B. `Am7`, `C/E`, `Fsus4` (deutsch, Schreibweise ohne Tonart).
     pub fn name(&self) -> String {
         self.to_string()
     }
 
     /// Anzeigename in der Schreibweise einer Tonart, z. B. `Desmaj7` in As-Dur, `D#m` in E-Dur.
-    pub fn name_in(&self, spelling: Spelling) -> String {
+    /// Englisch ändern sich nur Grund- und Basston (`Hm` → `Bm`, `Esm` → `Ebm`), die Endung
+    /// bleibt.
+    pub fn name_in(&self, spelling: Spelling, naming: NoteNaming) -> String {
         let mut name = format!(
             "{}{}",
-            spelling.pitch_class_name(self.root),
+            spelling.pitch_class_name(naming, self.root),
             self.kind.suffix()
         );
         if let Some(bass) = self.bass {
             name.push('/');
-            name.push_str(spelling.pitch_class_name(bass));
+            name.push_str(spelling.pitch_class_name(naming, bass));
         }
         name
     }
@@ -151,7 +154,7 @@ impl Chord {
 
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name_in(Spelling::Neutral))
+        f.write_str(&self.name_in(Spelling::Neutral, NoteNaming::German))
     }
 }
 
@@ -491,9 +494,12 @@ impl ChordTimeline {
     }
 
     /// Namen in der Schreibweise der Tonart, die am Beginn jeder Spanne gilt.
-    pub fn spelled(mut self, keys: &KeyMap) -> ChordTimeline {
+    pub fn spelled(mut self, keys: &KeyMap, naming: NoteNaming) -> ChordTimeline {
         for span in &mut self.spans {
-            span.name = span.chord.name_in(keys.spelling_at(span.start)).into();
+            span.name = span
+                .chord
+                .name_in(keys.spelling_at(span.start), naming)
+                .into();
         }
         self
     }
@@ -536,8 +542,12 @@ impl ChordTimeline {
 mod tests {
     use super::*;
     use crate::theory::key::Key;
-    use crate::theory::pitch_class_name;
     use ChordKind::*;
+    use NoteNaming::{English, German};
+
+    fn pitch_class_name(pc: u8) -> &'static str {
+        German.pitch_class_name(pc)
+    }
 
     /// Noten, die das ganze Fenster 0..1 klingen.
     fn block(midis: &[u8]) -> Vec<Sounding> {
@@ -604,16 +614,41 @@ mod tests {
     #[test]
     fn names_in_sharp_and_flat_keys() {
         use Spelling::*;
-        assert_eq!(Chord::new(3, Minor).name_in(Sharp), "D#m");
-        assert_eq!(Chord::new(8, Dom7).name_in(Sharp), "G#7");
-        assert_eq!(Chord::new(11, Major).over(3).name_in(Sharp), "H/D#");
-        assert_eq!(Chord::new(10, Minor).name_in(Sharp), "A#m");
-        assert_eq!(Chord::new(1, Maj7).name_in(Flat), "Desmaj7");
-        assert_eq!(Chord::new(6, Major).name_in(Flat), "Ges");
-        assert_eq!(Chord::new(8, Major).over(3).name_in(Flat), "As/Es");
-        assert_eq!(Chord::new(10, Major).name_in(Flat), "B");
-        assert_eq!(Chord::new(11, Dim).name_in(Flat), "Hdim", "H bleibt H");
-        assert_eq!(Chord::new(1, Major).name_in(Neutral), "C#");
+        assert_eq!(Chord::new(3, Minor).name_in(Sharp, German), "D#m");
+        assert_eq!(Chord::new(8, Dom7).name_in(Sharp, German), "G#7");
+        assert_eq!(Chord::new(11, Major).over(3).name_in(Sharp, German), "H/D#");
+        assert_eq!(Chord::new(10, Minor).name_in(Sharp, German), "A#m");
+        assert_eq!(Chord::new(1, Maj7).name_in(Flat, German), "Desmaj7");
+        assert_eq!(Chord::new(6, Major).name_in(Flat, German), "Ges");
+        assert_eq!(Chord::new(8, Major).over(3).name_in(Flat, German), "As/Es");
+        assert_eq!(Chord::new(10, Major).name_in(Flat, German), "B");
+        assert_eq!(
+            Chord::new(11, Dim).name_in(Flat, German),
+            "Hdim",
+            "H bleibt H"
+        );
+        assert_eq!(Chord::new(1, Major).name_in(Neutral, German), "C#");
+    }
+
+    /// Englisch: nur Grund- und Basston übersetzt, die Endung bleibt (Hm → Bm, Esm → Ebm).
+    #[test]
+    fn english_names_translate_only_root_and_bass() {
+        use Spelling::*;
+        assert_eq!(Chord::new(11, Minor).name_in(Neutral, English), "Bm");
+        assert_eq!(Chord::new(10, Major).name_in(Neutral, English), "Bb");
+        assert_eq!(Chord::new(3, Minor).name_in(Neutral, English), "Ebm");
+        assert_eq!(Chord::new(11, HalfDim7).name_in(Neutral, English), "Bm7b5");
+        assert_eq!(
+            Chord::new(11, Major).over(3).name_in(Sharp, English),
+            "B/D#"
+        );
+        assert_eq!(Chord::new(1, Maj7).name_in(Flat, English), "Dbmaj7");
+        assert_eq!(Chord::new(8, Major).over(3).name_in(Flat, English), "Ab/Eb");
+        assert_eq!(Chord::new(6, Sus4).name_in(Flat, English), "Gbsus4");
+        assert_eq!(
+            Chord::new(0, Major).over(4).name_in(Neutral, English),
+            "C/E"
+        );
     }
 
     /// Ein Tonartwechsel im Song: jede Spanne in der Schreibweise an ihrem Beginn.
@@ -654,7 +689,7 @@ mod tests {
             plain.spans
         );
         // Über den Wechsel hinweg gilt die Tonart am Beginn der Spanne.
-        assert_eq!(&*plain.clone().spelled(&keys).spans[0].name, "Des");
+        assert_eq!(&*plain.clone().spelled(&keys, German).spans[0].name, "Des");
         let split = ChordTimeline {
             spans: vec![
                 ChordSpan {
@@ -667,7 +702,7 @@ mod tests {
                 },
             ],
         }
-        .spelled(&keys);
+        .spelled(&keys, German);
         let names: Vec<&str> = split.spans.iter().map(|s| &*s.name).collect();
         assert_eq!(names, ["Des", "C#"]);
     }

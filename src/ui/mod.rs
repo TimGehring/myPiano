@@ -20,7 +20,7 @@ use crate::platform;
 use crate::song::mix::Preset;
 use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
-use crate::theory::note_label;
+use crate::theory::NoteNaming;
 use crate::{
     DROP_EXTENSIONS, InfoTopic, MIDI_EXTENSIONS, ProgressDrag, RecentItem, RollNote, State,
     voice_looks,

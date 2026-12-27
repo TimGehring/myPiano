@@ -9,6 +9,7 @@ use crate::hands::{Hand, HandEdits, HandMode, NoteHand, SectionSplit};
 use crate::library::*;
 use crate::playback::LoopSpan;
 use crate::song::mix::VoiceMix;
+use crate::theory::NoteNaming;
 
 /// Schlüssel eines Songs: SHA-256 des Dateiinhalts (hex, klein). Bleibt beim Umbenennen und
 /// Verschieben gleich.
@@ -223,6 +224,7 @@ pub fn to_json(lib: &Library) -> String {
             "globals",
             obj(vec![
                 ("note_names", Value::Bool(lib.globals.note_names)),
+                ("note_naming", naming_json(lib.globals.note_naming)),
                 ("chord_marks", Value::Bool(lib.globals.chord_marks)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
                 ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
@@ -268,6 +270,24 @@ pub fn to_json(lib: &Library) -> String {
     // sie aus Uhr und Regler kommen. Zur Sicherheit trotzdem ohne Panic.
     doc.to_string_pretty()
         .unwrap_or_else(|_| format!("{{\"schema\": {SCHEMA}, \"songs\": []}}"))
+}
+
+/// Notennamen-System als `"german"`/`"english"`, nicht gewählt: `null`.
+fn naming_json(naming: Option<NoteNaming>) -> Value {
+    match naming {
+        None => Value::Null,
+        Some(NoteNaming::German) => Value::String("german".into()),
+        Some(NoteNaming::English) => Value::String("english".into()),
+    }
+}
+
+/// Fehlt das Feld (Bibliothek vor i18n Phase a) oder ist es unbrauchbar: nicht gewählt.
+fn naming_from(v: Option<&Value>) -> Option<NoteNaming> {
+    match v.and_then(Value::as_str)? {
+        "german" => Some(NoteNaming::German),
+        "english" => Some(NoteNaming::English),
+        _ => None,
+    }
 }
 
 fn get_bool(v: &Value, key: &str, default: bool) -> bool {
@@ -469,6 +489,7 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
     let globals = doc.get("globals");
     let globals = Globals {
         note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
+        note_naming: globals.and_then(|g| naming_from(g.get("note_naming"))),
         chord_marks: globals.is_none_or(|g| get_bool(g, "chord_marks", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
         play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
@@ -516,6 +537,7 @@ mod tests {
         let mut lib = Library {
             globals: Globals {
                 note_names: false,
+                note_naming: Some(NoteNaming::English),
                 chord_marks: false,
                 sidebar: Some(SidebarChoice {
                     open: false,
@@ -610,6 +632,7 @@ mod tests {
         )
         .unwrap();
         assert!(lib.globals.chord_marks && !lib.globals.note_names);
+        assert_eq!(lib.globals.note_naming, None, "vor i18n: nicht gewählt");
         let old = lib.songs[0].settings.as_ref().unwrap();
         assert!(!old.volumes_saved);
         let mixes: Vec<VoiceMix> = old.voices.iter().map(|v| v.1).collect();
@@ -673,7 +696,7 @@ mod tests {
     fn bad_fields_fall_back_to_defaults() {
         let text = r#"{
           "schema": 1,
-          "globals": { "note_names": "ja", "sidebar": { "open": 1 }, "play_own_notes": 1,
+          "globals": { "note_names": "ja", "note_naming": "klingonisch", "sidebar": { "open": 1 }, "play_own_notes": 1,
                        "soundfont": "../../etc/passwd", "midi_out": "  ", "keyboard": 3,
                        "midi_latency_ms": { "A": "x", "": 4 } },
           "songs": [

@@ -380,10 +380,11 @@ pub(super) fn hand_panel(c: Ctl, s: &State) -> Option<El> {
     if hands.adjustable() {
         // Im Loop der Wert für seine Takte (Schritt 18).
         let split = s.hand_split();
-        let value = split.map_or_else(|| "Auto".to_string(), note_label);
+        let naming = s.note_naming();
+        let value = split.map_or_else(|| "Auto".to_string(), |k| naming.note_label(k));
         let value_hint = match split {
             Some(k) => Hint::new(
-                format!("Ab {} spielt die rechte Hand", note_label(k)),
+                format!("Ab {} spielt die rechte Hand", naming.note_label(k)),
                 "Darunter spielt die linke. „Auto“ trennt wieder automatisch.",
             ),
             None => Hint::new(

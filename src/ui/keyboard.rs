@@ -105,7 +105,7 @@ pub(super) fn keyboard(s: &State, m: &Metrics) -> El {
         };
         if labeled {
             key = key.child(label(
-                text(note_label(midi))
+                text(s.note_naming().note_label(midi))
                     .font(st::KEY_NAME)
                     .color(rgb(st::KEY_LABEL)),
             ));
@@ -126,7 +126,7 @@ pub(super) fn keyboard(s: &State, m: &Metrics) -> El {
                 );
             if labeled {
                 feedback = feedback.child(label(
-                    text(note_label(midi))
+                    text(s.note_naming().note_label(midi))
                         .key(format!("feedback-label-{midi}"))
                         .font(st::KEY_NAME)
                         .live_text_color(&s.live.key_feedback_label[i]),

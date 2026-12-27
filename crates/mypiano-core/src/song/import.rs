@@ -503,15 +503,25 @@ mod key_tests {
             .keys
             .changes
             .iter()
-            .map(|&(t, k)| (t, k.name()))
+            .map(|&(t, k)| (t, k.name(NoteNaming::German)))
             .collect();
         assert_eq!(keys.len(), 2);
         assert!(close(keys[0].0, 0.0) && keys[0].1 == "Es-Dur");
         assert!(close(keys[1].0, 2.0) && keys[1].1 == "E-Dur");
         assert!(!song.keys.is_estimated());
         // Dieselbe Taste vor und nach dem Wechsel: Es, dann D#.
-        let names: Vec<&str> = song.notes.iter().map(|n| song.note_name(n)).collect();
+        let names: Vec<&str> = song
+            .notes
+            .iter()
+            .map(|n| song.note_name(n, NoteNaming::German))
+            .collect();
         assert_eq!(names, ["Es", "D#"]);
+        let english: Vec<&str> = song
+            .notes
+            .iter()
+            .map(|n| song.note_name(n, NoteNaming::English))
+            .collect();
+        assert_eq!(english, ["Eb", "D#"]);
         assert_eq!(song.keys.spelling_at(1.9), Spelling::Flat);
         assert_eq!(song.keys.spelling_at(2.0), Spelling::Sharp);
     }
@@ -523,7 +533,11 @@ mod key_tests {
         smf.tracks[0].pop(); // Es-Dur weg: nur E-Dur bei 2 s
         let song = Song::from_smf(&smf);
         assert_eq!(song.keys.changes.len(), 1);
-        let names: Vec<&str> = song.notes.iter().map(|n| song.note_name(n)).collect();
+        let names: Vec<&str> = song
+            .notes
+            .iter()
+            .map(|n| song.note_name(n, NoteNaming::German))
+            .collect();
         assert_eq!(names, ["D#", "D#"]);
     }
 
@@ -542,7 +556,10 @@ mod key_tests {
             let song = Song::load(path).expect("lesbar");
             assert!(song.keys.is_estimated(), "{path}");
             assert_eq!(
-                song.keys.first().map(|k| k.name()).as_deref(),
+                song.keys
+                    .first()
+                    .map(|k| k.name(NoteNaming::German))
+                    .as_deref(),
                 Some(expected),
                 "{path}"
             );
@@ -562,11 +579,14 @@ mod key_tests {
     )]
     fn bohemian_is_spelled_with_flats() {
         let song = Song::load(BOHEMIAN).expect("lesbar");
-        let names: std::collections::BTreeSet<&str> =
-            song.notes.iter().map(|n| song.note_name(n)).collect();
+        let names: std::collections::BTreeSet<&str> = song
+            .notes
+            .iter()
+            .map(|n| song.note_name(n, NoteNaming::German))
+            .collect();
         assert!(names.contains("Es") && names.contains("As") && names.contains("B"));
         assert!(!names.iter().any(|n| n.contains('#')), "{names:?}");
-        let chords = song.chords();
+        let chords = song.chords(NoteNaming::German);
         assert!(chords.spans.iter().all(|s| !s.name.contains('#')));
     }
 }

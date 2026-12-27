@@ -11,6 +11,7 @@ use crate::hands::{Hand, HandEdits, HandMode};
 use crate::playback::LoopSpan;
 use crate::song::Voice;
 use crate::song::mix::{VoiceMix, suggest_mix};
+use crate::theory::NoteNaming;
 
 /// Die Seitenleiste per Button auf- oder zugeklappt, bei schmalem oder breitem Fenster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +137,9 @@ pub struct SongEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     pub note_names: bool,
+    /// Notennamen-System (Menü „Aa“). `None`: nicht gewählt, es gilt der Standard (deutsch;
+    /// später die Oberflächensprache, [[0026-zwei-sprachen-texttabelle]]).
+    pub note_naming: Option<NoteNaming>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“, Schritt 16; Standard an).
     pub chord_marks: bool,
     /// Wahl der Seitenleiste per Button (`None`: Automatik).
@@ -158,6 +162,7 @@ impl Default for Globals {
     fn default() -> Globals {
         Globals {
             note_names: true,
+            note_naming: None,
             chord_marks: true,
             sidebar: None,
             play_own_notes: false,

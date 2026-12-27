@@ -35,6 +35,7 @@ use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSet
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::ports::{KeyboardWatcher, LibraryStore};
 use crate::song::mix::{self, Preset, VoiceMix};
+use crate::theory::NoteNaming;
 use crate::theory::chords::ChordTimeline;
 use crate::timeline::Timeline;
 use crate::{engine, hands, input, library, menu, practice, song, soundfonts, style};
@@ -137,6 +138,8 @@ pub struct State {
     driver: Driver,
     pub live: LiveTargets,
     pub show_note_names: bool,
+    /// Gewähltes Notennamen-System (Menü „Aa“), `None`: Standard, siehe [`State::note_naming`].
+    pub note_naming_choice: Option<NoteNaming>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“).
     pub show_chord_marks: bool,
     /// Gibt es das native Menü (Ablage, Hilfe)? Startwert [`crate::platform::NATIVE_MENU`]
@@ -240,6 +243,7 @@ fn build_view_data(
     mix: &[VoiceMix],
     chords: &Arc<ChordTimeline>,
     mode: HandMode,
+    naming: NoteNaming,
 ) -> (Arc<Timeline>, Arc<Vec<RollNote>>, Vec<style::VoiceLook>) {
     let range = mix::visible_range(song, mix);
     let timeline =
@@ -267,7 +271,7 @@ fn build_view_data(
             index,
             edited: song.note_hand_edited(index),
             midi: n.midi,
-            name: song.note_name(n),
+            name: song.note_name(n, naming),
             start: n.start_s as f32,
             duration: n.duration_s as f32,
             voice: n.voice,
@@ -286,8 +290,10 @@ impl State {
     fn new(song: song::Song, title: String, headless: bool) -> State {
         let song = Arc::new(song);
         let mix = mix::suggest_mix(&song.voices);
-        let chords = Arc::new(song_chords(&song));
-        let (timeline, notes, looks) = build_view_data(&song, &mix, &chords, HandMode::Both);
+        let naming = NoteNaming::default();
+        let chords = Arc::new(song_chords(&song, naming));
+        let (timeline, notes, looks) =
+            build_view_data(&song, &mix, &chords, HandMode::Both, naming);
         let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
             let clock = Arc::new(VirtualClock::new());
             (clock.clone(), Driver::Virtual(clock), None)
@@ -312,6 +318,7 @@ impl State {
             clock,
             driver,
             show_note_names: true,
+            note_naming_choice: None,
             show_chord_marks: true,
             native_menu: crate::platform::NATIVE_MENU,
             voice_hover: None,

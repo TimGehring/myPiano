@@ -64,7 +64,7 @@ fn with_a_loop_the_split_applies_only_to_the_loop() {
     assert_eq!(s.global_hand_split(), None, "global bleibt automatisch");
     assert_eq!(
         text_of(&rt, "hand-split-value"),
-        crate::theory::note_label(suggested + 1),
+        crate::theory::NoteNaming::German.note_label(suggested + 1),
         "angezeigt wird der Wert im Loop"
     );
     let right = s.song.hands.unwrap().right;

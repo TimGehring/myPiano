@@ -27,6 +27,7 @@ pub(crate) struct Persisted {
     loop_on: bool,
     position_s: f64,
     note_names: bool,
+    note_naming: Option<NoteNaming>,
     chord_marks: bool,
     sidebar: Option<SidebarChoice>,
     play_own: bool,
@@ -52,6 +53,7 @@ impl Persisted {
             && self.loop_range == s.loop_range
             && self.loop_on == s.loop_on
             && self.note_names == s.show_note_names
+            && self.note_naming == s.note_naming_choice
             && self.chord_marks == s.show_chord_marks
             && self.sidebar == s.sidebar_choice.get()
             && self.play_own == s.input.play_own
@@ -76,6 +78,7 @@ impl Persisted {
         self.loop_range = s.loop_range;
         self.loop_on = s.loop_on;
         self.note_names = s.show_note_names;
+        self.note_naming = s.note_naming_choice;
         self.chord_marks = s.show_chord_marks;
         self.sidebar = s.sidebar_choice.get();
         self.play_own = s.input.play_own;
@@ -113,6 +116,7 @@ impl State {
         notice: Option<String>,
     ) {
         self.show_note_names = library.globals.note_names;
+        self.set_note_naming(library.globals.note_naming);
         self.show_chord_marks = library.globals.chord_marks;
         self.sidebar_choice.set(library.globals.sidebar);
         self.set_play_own(library.globals.play_own_notes);
@@ -163,6 +167,7 @@ impl State {
         }
         self.library.globals = Globals {
             note_names: self.show_note_names,
+            note_naming: self.note_naming_choice,
             chord_marks: self.show_chord_marks,
             sidebar: self.sidebar_choice.get(),
             play_own_notes: self.input.play_own,

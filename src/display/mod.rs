@@ -198,7 +198,7 @@ mod tests {
         let t = Timeline::new(
             &s,
             &mix,
-            Arc::new(s.chords()),
+            Arc::new(s.chords(crate::theory::NoteNaming::German)),
             KeyRange::for_notes([72]),
             100.0,
         );

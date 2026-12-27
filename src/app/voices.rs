@@ -237,10 +237,38 @@ impl State {
         }
     }
 
+    /// Notennamen-System, das gilt: das gewählte, sonst deutsch (ab i18n Phase c die
+    /// Oberflächensprache).
+    pub fn note_naming(&self) -> NoteNaming {
+        self.note_naming_choice.unwrap_or_default()
+    }
+
+    /// Notennamen-System wählen (`None`: Standard). Ändert sich das geltende, bekommen Akkorde
+    /// und Notenbalken neue Namen; die Erkennung selbst läuft nicht neu.
+    pub(crate) fn set_note_naming(&mut self, choice: Option<NoteNaming>) {
+        let before = self.note_naming();
+        self.note_naming_choice = choice;
+        let naming = self.note_naming();
+        if naming != before {
+            self.chords = Arc::new(
+                self.chords
+                    .as_ref()
+                    .clone()
+                    .spelled(&self.song.keys, naming),
+            );
+            self.rebuild_view_data();
+        }
+    }
+
     /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.
     pub(crate) fn rebuild_view_data(&mut self) {
-        let (timeline, notes, looks) =
-            build_view_data(&self.song, &self.mix, &self.chords, self.hand_mode);
+        let (timeline, notes, looks) = build_view_data(
+            &self.song,
+            &self.mix,
+            &self.chords,
+            self.hand_mode,
+            self.note_naming(),
+        );
         let live = live_targets(&timeline, &looks);
         // Sofort auf die aktuelle Position, bevor die View die neuen Werte bindet: sonst stünde
         // die Roll einen Frame lang bei 0.

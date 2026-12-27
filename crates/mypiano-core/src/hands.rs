@@ -531,7 +531,10 @@ pub fn report(song: &Song) -> String {
     let source = match hands.source {
         HandSource::Tracks => "Spuren mit Hand-Namen".to_string(),
         HandSource::Auto => "automatisch".to_string(),
-        HandSource::Split(k) => format!("Trennpunkt {}", crate::theory::note_label(k)),
+        HandSource::Split(k) => format!(
+            "Trennpunkt {}",
+            crate::theory::NoteNaming::German.note_label(k)
+        ),
     };
     let mut out = format!("Hände: {source}\n");
     for hand in [Hand::Right, Hand::Left] {
@@ -559,7 +562,7 @@ pub fn report(song: &Song) -> String {
             }
             i = j;
         }
-        let label = |k: u8| crate::theory::note_label(k);
+        let label = |k: u8| crate::theory::NoteNaming::German.note_label(k);
         out.push_str(&format!(
             "  {}: {} Noten, {}–{}, {} auf der anderen Seite von C4, {} Griffe weiter als {} Halbtöne\n",
             hand.label(),
@@ -588,7 +591,7 @@ pub fn report(song: &Song) -> String {
             .count();
         out.push_str(&format!(
             "  passender fester Trennpunkt: {} ({wrong} Noten wichen davon ab)\n",
-            crate::theory::note_label(k)
+            crate::theory::NoteNaming::German.note_label(k)
         ));
     }
     out

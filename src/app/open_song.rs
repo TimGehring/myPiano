@@ -7,8 +7,8 @@ use crate::perf;
 
 /// Akkord-Zeitleiste eines Songs. Mit `--chords` zusätzlich als Liste auf stderr (Takt:Schlag,
 /// Sekunde, Name), zum Vergleich mit den Noten.
-pub(crate) fn song_chords(song: &song::Song) -> ChordTimeline {
-    let chords = song.chords();
+pub(crate) fn song_chords(song: &song::Song, naming: NoteNaming) -> ChordTimeline {
+    let chords = song.chords(naming);
     if has_flag("--chords") {
         eprint!("{}", chord_listing(song, &chords));
     }
@@ -46,8 +46,8 @@ fn key_listing(keys: &crate::theory::key::KeyMap) -> String {
         .iter()
         .enumerate()
         .map(|(i, (t, k))| match i {
-            0 => k.name(),
-            _ => format!("ab {t:.1} s {}", k.name()),
+            0 => k.name(NoteNaming::German),
+            _ => format!("ab {t:.1} s {}", k.name(NoteNaming::German)),
         })
         .collect();
     let source = match keys.source {
@@ -153,7 +153,7 @@ impl State {
         self.mix = mix::suggest_mix(&self.song.voices);
         self.hand_mode = HandMode::Both;
         let t = Instant::now();
-        self.chords = Arc::new(song_chords(&self.song));
+        self.chords = Arc::new(song_chords(&self.song, self.note_naming()));
         let chords_ms = perf::ms_since(t);
         self.bars = Arc::new(Bars::of(&self.song));
         self.loop_range = None;

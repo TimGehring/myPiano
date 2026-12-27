@@ -185,7 +185,7 @@ pub(super) fn song_info(s: &State) -> String {
 pub(super) fn key_info(s: &State) -> Option<String> {
     let key = s.song.keys.first()?;
     let mark = if s.song.keys.is_estimated() { "?" } else { "" };
-    Some(format!(" · {}{mark}", key.name()))
+    Some(format!(" · {}{mark}", key.name(s.note_naming())))
 }
 
 /// Tooltip an einer geschätzten Tonart.

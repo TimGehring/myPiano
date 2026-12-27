@@ -196,9 +196,19 @@ pub fn pick_app_menu(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 pub fn view_menu(s: &State) -> PopupMenu {
+    let naming = s.note_naming();
     PopupMenu::new()
         .item(PopupItem::new("note-names", "Notennamen").checked(s.show_note_names))
         .item(PopupItem::new("chord-marks", "Akkorde in der Roll").checked(s.show_chord_marks))
+        .separator()
+        .item(PopupItem::new("naming-header", "Tonnamen").enabled(false))
+        .item(
+            PopupItem::new("naming-german", "Deutsch (H, B)").checked(naming == NoteNaming::German),
+        )
+        .item(
+            PopupItem::new("naming-english", "Englisch (B, Bb)")
+                .checked(naming == NoteNaming::English),
+        )
 }
 
 /// Wahl im Menü „Aa“ (Ids siehe [`view_menu`]).
@@ -206,6 +216,8 @@ pub fn pick_view_menu(s: &mut State, id: &str) {
     match id {
         "note-names" => s.show_note_names = !s.show_note_names,
         "chord-marks" => s.show_chord_marks = !s.show_chord_marks,
+        "naming-german" => s.set_note_naming(Some(NoteNaming::German)),
+        "naming-english" => s.set_note_naming(Some(NoteNaming::English)),
         _ => {}
     }
 }

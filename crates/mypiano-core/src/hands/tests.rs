@@ -838,7 +838,7 @@ fn rock_part_of_bohemian_rhapsody_with_its_own_split() {
     for key in [60, 59, 57, 55] {
         println!(
             "Trennpunkt {} für T. 137–203: {} von {total} Noten wechseln die Hand",
-            crate::theory::note_label(key),
+            crate::theory::NoteNaming::German.note_label(key),
             changed_by_split(&auto, start, end, key)
         );
     }

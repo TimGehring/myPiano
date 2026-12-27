@@ -357,3 +357,80 @@ fn a_key_from_the_file_spells_with_sharps() {
         "aus der Datei: kein Tooltip"
     );
 }
+
+/// Tonnamen im Menü „Aa“: Englisch benennt Notenbalken, Akkorde und Tonart sofort um (ohne
+/// neue Erkennung), global gespeichert. Ohne Wahl bleibt es deutsch und die Datei hat `null`.
+#[test]
+fn the_aa_menu_switches_note_naming_live_and_saves_it() {
+    use crate::theory::NoteNaming::{self, English, German};
+    let dir = TempDir::new("note-naming");
+    let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+    let mut rt = runtime_with(&dir);
+    open(&mut rt, &song);
+    let names_match = |s: &State, naming: NoteNaming| {
+        s.notes
+            .iter()
+            .all(|n| n.name == s.song.note_name(&s.song.notes[n.index], naming))
+    };
+    assert_eq!(rt.state.note_naming(), German);
+    assert!(names_match(&rt.state, German));
+    let spans = rt.state.chords.spans.len();
+    assert!(spans > 0);
+    click(&mut rt, "view-menu");
+    let menu = rt.popup_menu().expect("Menü offen").clone();
+    assert!(menu.find("naming-german").unwrap().is_checked());
+    assert!(!menu.find("naming-english").unwrap().is_checked());
+    rt.resolve_popup(Some("naming-english")).unwrap();
+    rt.frame(0.0);
+    let s = &rt.state;
+    assert_eq!(s.note_naming(), English);
+    assert!(names_match(s, English));
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| n.name != s.song.note_name(&s.song.notes[n.index], German)),
+        "test.mid hat Töne, die englisch anders heißen (H → B)"
+    );
+    assert_eq!(
+        *s.chords,
+        s.song.chords(English),
+        "dieselben Spannen, englisch"
+    );
+    assert_eq!(s.chords.spans.len(), spans);
+    assert!(
+        rt.elements().iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains(" major") || t.contains(" minor"))),
+        "Tonart englisch"
+    );
+    let rt = restart(rt, &dir);
+    assert!(saved_text(&dir).contains(r#""note_naming": "english""#));
+    assert_eq!(rt.state.note_naming_choice, Some(English));
+    let mut rt = rt;
+    open(&mut rt, &song);
+    assert!(
+        names_match(&rt.state, English),
+        "nach dem Neustart englisch"
+    );
+    assert_eq!(*rt.state.chords, rt.state.song.chords(English));
+    click(&mut rt, "view-menu");
+    rt.resolve_popup(Some("naming-german")).unwrap();
+    rt.frame(0.0);
+    assert!(names_match(&rt.state, German));
+    assert_eq!(*rt.state.chords, rt.state.song.chords(German));
+}
+
+/// Eine Bibliothek ohne Wahl speichert `null` und bleibt deutsch.
+#[test]
+fn without_a_choice_note_naming_is_german_and_saved_as_null() {
+    let dir = TempDir::new("note-naming-default");
+    let song = copy_song(&dir, DEFAULT_SONG, "song.mid");
+    let mut rt = runtime_with(&dir);
+    open(&mut rt, &song);
+    change(&mut rt, |s| s.show_chord_marks = false);
+    let rt = restart(rt, &dir);
+    assert!(saved_text(&dir).contains(r#""note_naming": null"#));
+    assert_eq!(rt.state.note_naming_choice, None);
+    assert_eq!(rt.state.note_naming(), crate::theory::NoteNaming::German);
+}

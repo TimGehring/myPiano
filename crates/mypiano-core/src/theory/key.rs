@@ -3,7 +3,7 @@
 //! der Notennamen und Akkorde (Kreuz oder b). Reines Rust. Begründung:
 //! [[0020-tonart-und-schreibweise]].
 
-use super::PITCH_CLASS_NAMES;
+use super::NoteNaming;
 
 /// Schreibweise der fünf schwarzen Tasten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -17,31 +17,20 @@ pub enum Spelling {
     Flat,
 }
 
-const SHARP_NAMES: [&str; 12] = [
-    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
-];
 /// Grundtöne von Kreuz-Tonarten in deutscher Tradition (nur für Tonartnamen).
-const GERMAN_SHARP_NAMES: [&str; 12] = [
+const GERMAN_SHARP_KEY_NAMES: [&str; 12] = [
     "C", "Cis", "D", "Dis", "E", "F", "Fis", "G", "Gis", "A", "Ais", "H",
-];
-const FLAT_NAMES: [&str; 12] = [
-    "C", "Des", "D", "Es", "E", "F", "Ges", "G", "As", "A", "B", "H",
 ];
 
 impl Spelling {
     /// Name einer Tonklasse (`pc` modulo 12) in dieser Schreibweise.
-    pub fn pitch_class_name(self, pc: u8) -> &'static str {
-        let table = match self {
-            Spelling::Neutral => &PITCH_CLASS_NAMES,
-            Spelling::Sharp => &SHARP_NAMES,
-            Spelling::Flat => &FLAT_NAMES,
-        };
-        table[usize::from(pc % 12)]
+    pub fn pitch_class_name(self, naming: NoteNaming, pc: u8) -> &'static str {
+        naming.table(self)[usize::from(pc % 12)]
     }
 
     /// Name einer MIDI-Note ohne Oktave.
-    pub fn note_name(self, midi: u8) -> &'static str {
-        self.pitch_class_name(midi % 12)
+    pub fn note_name(self, naming: NoteNaming, midi: u8) -> &'static str {
+        self.pitch_class_name(naming, midi % 12)
     }
 }
 
@@ -87,20 +76,25 @@ impl Key {
         }
     }
 
-    /// Anzeigename in deutscher Tradition, z. B. `Es-Dur`, `c-Moll`, `Fis-Dur`, `cis-Moll`,
-    /// `b-Moll`. Nur für die Tonart selbst; Noten und Akkorde behalten ihre Schreibweise
+    /// Anzeigename. Deutsch in deutscher Tradition, z. B. `Es-Dur`, `c-Moll`, `Fis-Dur`,
+    /// `cis-Moll`, `b-Moll`; englisch `Eb major`, `C minor`, `F# major`, `C# minor`,
+    /// `Bb minor`. Nur für die Tonart selbst; Noten und Akkorde behalten ihre Schreibweise
     /// ([`Spelling`]: `F#`, nicht `Fis`).
-    pub fn name(self) -> String {
-        let tonic = match (self.fifths, self.minor) {
+    pub fn name(self, naming: NoteNaming) -> String {
+        let tonic = match (self.fifths, self.minor, naming) {
             // Ces-Dur: der einzige Grundton, den die Tabellen nicht kennen (H bleibt H).
-            (-7, false) => "Ces",
-            _ if self.fifths > 0 => GERMAN_SHARP_NAMES[usize::from(self.tonic())],
-            _ => self.spelling().pitch_class_name(self.tonic()),
+            (-7, false, NoteNaming::German) => "Ces",
+            (-7, false, NoteNaming::English) => "Cb",
+            (f, _, NoteNaming::German) if f > 0 => {
+                GERMAN_SHARP_KEY_NAMES[usize::from(self.tonic())]
+            }
+            _ => self.spelling().pitch_class_name(naming, self.tonic()),
         };
-        if self.minor {
-            format!("{}-Moll", tonic.to_lowercase())
-        } else {
-            format!("{tonic}-Dur")
+        match (naming, self.minor) {
+            (NoteNaming::German, true) => format!("{}-Moll", tonic.to_lowercase()),
+            (NoteNaming::German, false) => format!("{tonic}-Dur"),
+            (NoteNaming::English, true) => format!("{tonic} minor"),
+            (NoteNaming::English, false) => format!("{tonic} major"),
         }
     }
 }
@@ -226,40 +220,41 @@ impl KeyMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use NoteNaming::{English, German};
 
     #[test]
     fn spellings_follow_the_key() {
         let black = [1, 3, 6, 8, 10];
-        let names = |s: Spelling| black.map(|pc| s.pitch_class_name(pc));
+        let names = |s: Spelling| black.map(|pc| s.pitch_class_name(German, pc));
         assert_eq!(names(Spelling::Neutral), ["C#", "Es", "F#", "As", "B"]);
         assert_eq!(names(Spelling::Sharp), ["C#", "D#", "F#", "G#", "A#"]);
         assert_eq!(names(Spelling::Flat), ["Des", "Es", "Ges", "As", "B"]);
         for s in [Spelling::Neutral, Spelling::Sharp, Spelling::Flat] {
-            assert_eq!(s.note_name(71), "H", "H bleibt H");
-            assert_eq!(s.note_name(60), "C");
+            assert_eq!(s.note_name(German, 71), "H", "H bleibt H");
+            assert_eq!(s.note_name(German, 60), "C");
         }
     }
 
     #[test]
     fn keys_from_signatures() {
         let k = |sf, mi| Key::from_signature(sf, mi);
-        assert_eq!(k(0, false).name(), "C-Dur");
-        assert_eq!(k(0, true).name(), "a-Moll");
-        assert_eq!(k(-3, false).name(), "Es-Dur");
-        assert_eq!(k(-3, true).name(), "c-Moll");
-        assert_eq!(k(-4, false).name(), "As-Dur");
-        assert_eq!(k(-6, false).name(), "Ges-Dur");
-        assert_eq!(k(-7, false).name(), "Ces-Dur");
-        assert_eq!(k(-1, false).name(), "F-Dur");
-        assert_eq!(k(-2, true).name(), "g-Moll");
-        assert_eq!(k(2, true).name(), "h-Moll");
-        assert_eq!(k(6, false).name(), "Fis-Dur");
-        assert_eq!(k(4, true).name(), "cis-Moll");
-        assert_eq!(k(7, false).name(), "Cis-Dur");
-        assert_eq!(k(-6, true).name(), "es-Moll");
-        assert_eq!(k(-7, true).name(), "as-Moll");
-        assert_eq!(k(7, true).name(), "ais-Moll");
-        assert_eq!(k(6, true).name(), "dis-Moll");
+        assert_eq!(k(0, false).name(German), "C-Dur");
+        assert_eq!(k(0, true).name(German), "a-Moll");
+        assert_eq!(k(-3, false).name(German), "Es-Dur");
+        assert_eq!(k(-3, true).name(German), "c-Moll");
+        assert_eq!(k(-4, false).name(German), "As-Dur");
+        assert_eq!(k(-6, false).name(German), "Ges-Dur");
+        assert_eq!(k(-7, false).name(German), "Ces-Dur");
+        assert_eq!(k(-1, false).name(German), "F-Dur");
+        assert_eq!(k(-2, true).name(German), "g-Moll");
+        assert_eq!(k(2, true).name(German), "h-Moll");
+        assert_eq!(k(6, false).name(German), "Fis-Dur");
+        assert_eq!(k(4, true).name(German), "cis-Moll");
+        assert_eq!(k(7, false).name(German), "Cis-Dur");
+        assert_eq!(k(-6, true).name(German), "es-Moll");
+        assert_eq!(k(-7, true).name(German), "as-Moll");
+        assert_eq!(k(7, true).name(German), "ais-Moll");
+        assert_eq!(k(6, true).name(German), "dis-Moll");
         assert_eq!(k(9, false), k(7, false), "geklemmt");
         assert_eq!(k(0, true).spelling(), Spelling::Neutral);
         assert_eq!(k(1, false).spelling(), Spelling::Sharp);
@@ -275,10 +270,10 @@ mod tests {
                 assert!((-5..=6).contains(&key.fifths), "{key:?}");
             }
         }
-        assert_eq!(Key::from_tonic(1, false).name(), "Des-Dur");
-        assert_eq!(Key::from_tonic(6, false).name(), "Fis-Dur");
-        assert_eq!(Key::from_tonic(3, true).name(), "dis-Moll");
-        assert_eq!(Key::from_tonic(10, true).name(), "b-Moll");
+        assert_eq!(Key::from_tonic(1, false).name(German), "Des-Dur");
+        assert_eq!(Key::from_tonic(6, false).name(German), "Fis-Dur");
+        assert_eq!(Key::from_tonic(3, true).name(German), "dis-Moll");
+        assert_eq!(Key::from_tonic(10, true).name(German), "b-Moll");
     }
 
     /// Alle 24 Tonarten (Grundton mit den wenigsten Vorzeichen) in deutscher Tradition; Noten
@@ -295,11 +290,11 @@ mod tests {
         ];
         for tonic in 0..12u8 {
             assert_eq!(
-                Key::from_tonic(tonic, false).name(),
+                Key::from_tonic(tonic, false).name(German),
                 major[usize::from(tonic)]
             );
             // es-Moll hat 6 b, dis-Moll 6 Kreuze: bei Gleichstand gelten Kreuze.
-            let m = Key::from_tonic(tonic, true).name();
+            let m = Key::from_tonic(tonic, true).name(German);
             let want = if tonic == 3 {
                 "dis-Moll"
             } else {
@@ -308,11 +303,50 @@ mod tests {
             assert_eq!(m, want);
         }
         // Die Noten bleiben bei # bzw. b.
-        assert_eq!(Key::from_signature(6, false).spelling().note_name(66), "F#");
         assert_eq!(
-            Key::from_signature(-3, false).spelling().note_name(63),
+            Key::from_signature(6, false)
+                .spelling()
+                .note_name(German, 66),
+            "F#"
+        );
+        assert_eq!(
+            Key::from_signature(-3, false)
+                .spelling()
+                .note_name(German, 63),
             "Es"
         );
+    }
+
+    /// Alle 30 Vorzeichen-Tonarten (−7 … +7, Dur und Moll) in beiden Systemen. Englisch: Grundton
+    /// groß, `#`/`b` wie bei den Noten, H heißt B.
+    #[test]
+    fn all_30_key_names_in_both_namings() {
+        let german_major = [
+            "Ces-Dur", "Ges-Dur", "Des-Dur", "As-Dur", "Es-Dur", "B-Dur", "F-Dur", "C-Dur",
+            "G-Dur", "D-Dur", "A-Dur", "E-Dur", "H-Dur", "Fis-Dur", "Cis-Dur",
+        ];
+        let german_minor = [
+            "as-Moll", "es-Moll", "b-Moll", "f-Moll", "c-Moll", "g-Moll", "d-Moll", "a-Moll",
+            "e-Moll", "h-Moll", "fis-Moll", "cis-Moll", "gis-Moll", "dis-Moll", "ais-Moll",
+        ];
+        let english_major = [
+            "Cb major", "Gb major", "Db major", "Ab major", "Eb major", "Bb major", "F major",
+            "C major", "G major", "D major", "A major", "E major", "B major", "F# major",
+            "C# major",
+        ];
+        let english_minor = [
+            "Ab minor", "Eb minor", "Bb minor", "F minor", "C minor", "G minor", "D minor",
+            "A minor", "E minor", "B minor", "F# minor", "C# minor", "G# minor", "D# minor",
+            "A# minor",
+        ];
+        for (i, sf) in (-7..=7i8).enumerate() {
+            let major = Key::from_signature(sf, false);
+            let minor = Key::from_signature(sf, true);
+            assert_eq!(major.name(German), german_major[i]);
+            assert_eq!(minor.name(German), german_minor[i]);
+            assert_eq!(major.name(English), english_major[i]);
+            assert_eq!(minor.name(English), english_minor[i]);
+        }
     }
 
     /// Tonleiter-Gewichte (Grundton und Quinte betont) ergeben die Tonart.
