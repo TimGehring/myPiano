@@ -110,18 +110,14 @@ fn open_stream<S: Synth + Send + 'static>(
     label: &str,
     make: impl FnOnce(u32) -> Result<(Sequencer, S, S), String>,
 ) -> Result<OpenStream, String> {
+    let t = &crate::i18n::current().errors;
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or("kein Audio-Ausgabegerät")?;
+    let device = host.default_output_device().ok_or(t.no_audio_device)?;
     let supported = device
         .default_output_config()
-        .map_err(|e| format!("Audiogerät: {e}"))?;
+        .map_err(|e| (t.audio_device)(&e.to_string()))?;
     if supported.sample_format() != cpal::SampleFormat::F32 {
-        return Err(format!(
-            "Audiogerät: Sample-Format {} nicht unterstützt",
-            supported.sample_format()
-        ));
+        return Err((t.sample_format)(&supported.sample_format().to_string()));
     }
     let config: cpal::StreamConfig = supported.into();
     let sample_rate = config.sample_rate;

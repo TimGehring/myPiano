@@ -237,6 +237,11 @@ impl State {
         }
     }
 
+    /// Texte der Oberfläche in der geltenden Sprache (bis i18n Phase c immer deutsch).
+    pub fn texts(&self) -> &'static crate::i18n::Texts {
+        &crate::i18n::DE
+    }
+
     /// Notennamen-System, das gilt: das gewählte, sonst deutsch (ab i18n Phase c die
     /// Oberflächensprache).
     pub fn note_naming(&self) -> NoteNaming {

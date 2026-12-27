@@ -6,11 +6,6 @@ use super::*;
 
 pub use loading::*;
 
-/// Hinweis, wenn der MIDI-Ausgang verschwindet (bleibt bis zum nächsten Play oder einer Wahl).
-pub(crate) fn output_lost_notice(port: &str) -> String {
-    format!("MIDI-Ausgang „{port}“ getrennt – Wiedergabe angehalten, zurück auf die SoundFont")
-}
-
 /// Stufen im Untermenü „Latenz-Ausgleich“ (ms), dazu ±1 ms.
 pub const LATENCY_STEPS_MS: [u32; 14] = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200];
 
@@ -264,7 +259,7 @@ impl State {
         if self.clock.is_playing() {
             self.clock.pause();
         }
-        self.output_notice = Some(output_lost_notice(port));
+        self.output_notice = Some((self.texts().sound.output_lost)(port));
         self.lost_output = Some(port.to_owned());
         if self.fonts.wanted_output() == Some(port) {
             self.fonts.drop_output();
@@ -338,9 +333,8 @@ impl State {
     /// im Hintergrund (erst lesen, dann kopieren, dann umschalten), headless sofort ohne Ton.
     pub fn add_soundfont(&mut self, path: &Path) {
         let Some(dir) = self.fonts.dir.clone() else {
-            self.fonts.set_notice(Some(
-                "SoundFont nicht hinzugefügt: kein SoundFont-Ordner".into(),
-            ));
+            self.fonts
+                .set_notice(Some(self.texts().sound.font_not_added_no_dir.into()));
             return;
         };
         if matches!(self.driver, Driver::Threaded { .. }) {
@@ -359,7 +353,7 @@ impl State {
             }
             Err(e) => self
                 .fonts
-                .set_notice(Some(format!("SoundFont nicht hinzugefügt: {e}"))),
+                .set_notice(Some((self.texts().sound.font_not_added)(&e))),
         }
     }
 

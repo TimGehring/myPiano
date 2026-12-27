@@ -232,7 +232,10 @@ fn losing_the_device_while_waiting_pauses_with_a_notice() {
     rt.frame(0.0);
     unplug(&mut rt);
     assert!(!rt.state.clock.is_playing());
-    assert_eq!(rt.state.input.notice.as_deref(), Some(DEVICE_LOST));
+    assert_eq!(
+        rt.state.input.notice.as_deref(),
+        Some(crate::i18n::DE.sound.keyboard_lost)
+    );
     assert!(rt.find("input-notice").is_some());
     assert!(element(&rt, "wait").disabled);
     assert!(rt.state.clock.wait_plan().is_none());

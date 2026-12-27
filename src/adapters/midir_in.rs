@@ -55,7 +55,9 @@ pub fn spawn_watcher(
                     .iter()
                     .map(|p| PortInfo {
                         id: p.id(),
-                        name: scanner.port_name(p).unwrap_or_else(|_| "MIDI-Gerät".into()),
+                        name: scanner
+                            .port_name(p)
+                            .unwrap_or_else(|_| crate::i18n::current().errors.midi_device.into()),
                     })
                     .collect();
                 let outputs: Vec<String> = out_scanner

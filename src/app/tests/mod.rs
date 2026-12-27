@@ -271,7 +271,8 @@ use crate::test_support::{TempDir, write_test_sf2};
 fn runtime_with(dir: &TempDir) -> Runtime<State> {
     let mut s = State::start_screen_state(true);
     let loaded = dir.store().load();
-    s.attach_library(loaded.library, Some(Box::new(dir.store())), loaded.notice);
+    let notice = loaded.notice.map(|n| (crate::i18n::DE.errors.library)(&n));
+    s.attach_library(loaded.library, Some(Box::new(dir.store())), notice);
     let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.hooks.on_key_capture = Some(on_key_capture);
@@ -447,7 +448,8 @@ fn font_runtime(dir: &TempDir) -> Runtime<State> {
     s.starter = fake_start;
     s.midi_starter = fake_midi_start;
     let loaded = dir.store().load();
-    s.attach_library(loaded.library, Some(Box::new(dir.store())), loaded.notice);
+    let notice = loaded.notice.map(|n| (crate::i18n::DE.errors.library)(&n));
+    s.attach_library(loaded.library, Some(Box::new(dir.store())), notice);
     let mut rt = Runtime::new(s, ui::view, WIDE, Env::new(true, 1.0));
     rt.poll = Some(poll);
     rt.frame(0.0);

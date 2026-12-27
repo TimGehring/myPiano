@@ -3,17 +3,6 @@
 //! Schritt 19. Geräte und Dateien bleiben in ihren Adaptern (`adapters/`), dort mit eigenem
 //! `cfg`.
 
-/// Name des Dateimanagers in Texten („Ordner im Finder zeigen“, „Doppelklick im Finder“).
-pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
-    "Finder"
-} else if cfg!(target_os = "ios") {
-    "Dateien-App"
-} else if cfg!(target_os = "windows") {
-    "Explorer"
-} else {
-    "Dateimanager"
-};
-
 /// Gibt es das native Menü der Menüleiste (Ablage, Hilfe)? Nur auf macOS. Windows hängt bei
 /// eigener Titelleiste (`App::titlebar`) keine Win32-Menüleiste an (Rune, `App::menu_item`).
 /// Ohne natives Menü zeigt die Bedienleiste links den Menü-Knopf (`app-menu`) mit denselben
@@ -35,20 +24,6 @@ pub const FILE_ARGS: bool = !cfg!(target_os = "macos");
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub const INSTANCE_ID: &str = "de.timgehring.mypiano";
 
-/// Tastenkappe für „Song öffnen“ in der Übersicht und in Tooltips.
-/// iPad mit Hardware-Tastatur: ⌘ wie am Mac (ohne natives Menü).
-pub const OPEN_CAP: &str = if NATIVE_MENU || TOUCH {
-    "⌘ O"
-} else {
-    "Strg O"
-};
-/// Dasselbe ohne Leerzeichen, für Tooltips („Song öffnen (⌘O)“).
-pub const OPEN_KEYS: &str = if NATIVE_MENU || TOUCH {
-    "⌘O"
-} else {
-    "Strg+O"
-};
-
 /// MIDI-Schnittstelle des Systems, als Vorsatz in Fehlermeldungen von midir.
 pub const MIDI_API: &str = if cfg!(any(target_os = "macos", target_os = "ios")) {
     "CoreMIDI"
@@ -56,15 +31,6 @@ pub const MIDI_API: &str = if cfg!(any(target_os = "macos", target_os = "ios")) 
     "Windows MIDI"
 } else {
     "ALSA"
-};
-
-/// Der SoundFont-Ordner, wie er im Hinweis „Ohne Ton“ steht.
-pub const SOUNDFONT_DIR_TEXT: &str = if cfg!(target_os = "windows") {
-    r"%APPDATA%\myPiano\soundfonts"
-} else if cfg!(target_os = "ios") {
-    "myPiano › SoundFonts (Finder über USB)"
-} else {
-    "~/Library/Application Support/myPiano/soundfonts"
 };
 
 #[cfg(test)]
@@ -75,10 +41,11 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_keeps_its_texts() {
-        assert_eq!(FILE_MANAGER, "Finder");
+        let t = &crate::i18n::DE.platform;
+        assert_eq!(t.file_manager, "Finder");
         const { assert!(NATIVE_MENU) };
-        assert_eq!(OPEN_CAP, "⌘ O");
-        assert_eq!(OPEN_KEYS, "⌘O");
+        assert_eq!(t.open_cap, "⌘ O");
+        assert_eq!(t.open_keys, "⌘O");
         assert_eq!(MIDI_API, "CoreMIDI");
         const { assert!(!TOUCH) };
     }
@@ -86,18 +53,20 @@ mod tests {
     #[cfg(target_os = "ios")]
     #[test]
     fn ipad_has_its_own_texts() {
-        assert_eq!(FILE_MANAGER, "Dateien-App");
+        let t = &crate::i18n::DE.platform;
+        assert_eq!(t.file_manager, "Dateien-App");
         const { assert!(TOUCH && !NATIVE_MENU) };
-        assert_eq!(OPEN_KEYS, "⌘O");
+        assert_eq!(t.open_keys, "⌘O");
         assert_eq!(MIDI_API, "CoreMIDI");
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_has_its_own_texts() {
-        assert_eq!(FILE_MANAGER, "Explorer");
+        let t = &crate::i18n::DE.platform;
+        assert_eq!(t.file_manager, "Explorer");
         const { assert!(!NATIVE_MENU) };
-        assert_eq!(OPEN_CAP, "Strg O");
-        assert_eq!(SOUNDFONT_DIR_TEXT, r"%APPDATA%\myPiano\soundfonts");
+        assert_eq!(t.open_cap, "Strg O");
+        assert_eq!(t.soundfont_dir, r"%APPDATA%\myPiano\soundfonts");
     }
 }

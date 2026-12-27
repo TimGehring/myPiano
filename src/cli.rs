@@ -5,25 +5,11 @@
 //! öffnete sonst einfach das Fenster, mit der echten Bibliothek. Jetzt: Meldung mit den gültigen
 //! Schaltern, Exit-Code 2, kein Fenster.
 
-/// Schalter mit Wert (`--song PFAD`).
-pub const WITH_VALUE: [(&str, &str); 2] = [
-    ("--song", "PFAD  öffnet diese MIDI-Datei"),
-    (
-        "--soundfont",
-        "PFAD  diese SoundFont (*.sf2), bis im Menü gewählt wird",
-    ),
-];
+/// Schalter mit Wert (`--song PFAD`); die Beschreibungen stehen in der Texttabelle.
+pub const WITH_VALUE: [&str; 2] = ["--song", "--soundfont"];
 
 /// Schalter ohne Wert.
-pub const FLAGS: [(&str, &str); 4] = [
-    (
-        "--sync-test",
-        "Klick-Spur statt Song, druckt Puffer und Latenz",
-    ),
-    ("--chords", "druckt die erkannten Akkorde beim Laden"),
-    ("--help", "diese Hilfe (auch -h)"),
-    ("--version", "Version (auch -V)"),
-];
+pub const FLAGS: [&str; 4] = ["--sync-test", "--chords", "--help", "--version"];
 
 /// Was `main` tun soll.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,21 +45,22 @@ pub fn check_with(extra: &[String], file_args: bool) -> Cli {
     let mut args = extra.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_str();
-        if WITH_VALUE.iter().any(|(name, _)| *name == arg) {
+        let t = &crate::i18n::current().cli;
+        if WITH_VALUE.contains(&arg) {
             match args.next() {
                 Some(v) if !v.starts_with("--") => {}
-                _ => return Cli::Invalid(format!("{arg} braucht einen Wert\n\n{}", usage())),
+                _ => return Cli::Invalid(format!("{}\n\n{}", (t.needs_value)(arg), usage())),
             }
-        } else if FLAGS.iter().any(|(name, _)| *name == arg) || ["-h", "-V"].contains(&arg) {
+        } else if FLAGS.contains(&arg) || ["-h", "-V"].contains(&arg) {
         } else if arg.starts_with("-psn_") {
             // macOS hängt beim Start aus dem Finder manchmal eine Prozessnummer an.
         } else if file_args && is_midi_path(arg) {
             // Windows: Datei per Doppelklick oder „Öffnen mit“.
         } else {
             let what = if arg.starts_with('-') {
-                "Unbekannter Schalter"
+                t.unknown_flag
             } else {
-                "Unerwartetes Argument"
+                t.unexpected_arg
             };
             return Cli::Invalid(format!("{what}: {arg}\n\n{}", usage()));
         }
@@ -95,7 +82,7 @@ fn is_midi_path(arg: &str) -> bool {
 pub fn file_arg(extra: &[String]) -> Option<&str> {
     let mut args = extra.iter();
     while let Some(arg) = args.next() {
-        if WITH_VALUE.iter().any(|(name, _)| *name == arg) {
+        if WITH_VALUE.contains(&arg.as_str()) {
             args.next();
         } else if is_midi_path(arg) {
             return Some(arg);
@@ -106,17 +93,15 @@ pub fn file_arg(extra: &[String]) -> Option<&str> {
 
 /// Liste der gültigen Schalter.
 pub fn usage() -> String {
-    let mut out = String::from("Aufruf: mypiano [SCHALTER]\n\nSchalter:\n");
-    for (name, help) in WITH_VALUE.iter().chain(&FLAGS) {
-        out.push_str(&format!("  {name} {help}\n"));
+    let t = &crate::i18n::current().cli;
+    let mut out = format!("{}\n\n{}\n", t.usage, t.flags);
+    for name in WITH_VALUE.iter().chain(&FLAGS) {
+        out.push_str(&format!("  {name} {}\n", (t.flag)(name)));
     }
     if crate::platform::FILE_ARGS {
-        out.push_str("\nAußerdem: mypiano DATEI.mid öffnet diese MIDI-Datei.\n");
+        out.push_str(&format!("\n{}\n", t.file_args));
     }
-    out.push_str(
-        "\nIn Builds mit Runes Werkzeugen (Debug, --features rune/tooling) zusätzlich Runes \
-         Schalter, z. B. --snap DATEI.png --scene NAME --at S --size BxH.\n",
-    );
+    out.push_str(&format!("\n{}\n", t.tooling));
     out
 }
 
@@ -156,7 +141,7 @@ mod tests {
             let Cli::Invalid(msg) = check_with(&args(bad), false) else {
                 panic!("{bad:?} gilt als gültig");
             };
-            for (name, _) in WITH_VALUE.iter().chain(&FLAGS) {
+            for name in WITH_VALUE.iter().chain(&FLAGS) {
                 assert!(msg.contains(name), "{bad:?}: {name} fehlt in\n{msg}");
             }
         }

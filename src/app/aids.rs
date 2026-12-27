@@ -33,35 +33,31 @@ impl AidsState {
 /// Was der Kontext-Satz der Übe-Hilfen sagt (mit `**fett**`), `None` = nichts an. `ramp_on`
 /// ohne `ramp` (kein Loop): Steigern wartet auf einen Loop.
 pub fn aids_context(
+    t: &crate::i18n::Texts,
     count_in: CountInSettings,
     ramp_on: bool,
     ramp: Option<RampStatus>,
     keys: bool,
 ) -> Option<String> {
+    let t = &t.aids;
     let mut parts = Vec::new();
     if count_in.on() {
         let bars = if count_in.bars == 1 {
-            "1 Takt"
+            t.one_bar
         } else {
-            "2 Takte"
+            t.two_bars
         };
         parts.push(if count_in.each_pass {
-            format!("myPiano zählt **{bars}** vor, auch vor jedem Loop-Durchlauf.")
+            (t.count_in_each)(bars)
         } else {
-            format!("myPiano zählt vor dem Start **{bars}** vor.")
+            (t.count_in_start)(bars)
         });
     }
     match ramp {
-        Some(status) => parts.push(format!("Tempo steigern: **{}**", status.text())),
-        None if ramp_on && keys => parts.push(
-            "Tempo steigern wirkt erst mit einem Loop: setze ihn mit **A** und **B**.".into(),
-        ),
+        Some(status) => parts.push((t.ramp_status)(status)),
+        None if ramp_on && keys => parts.push(t.ramp_needs_loop_keys.into()),
         // Touch ohne Tastatur: Loop per langem Druck auf die Leiste.
-        None if ramp_on => parts.push(
-            "Tempo steigern wirkt erst mit einem Loop: halte dazu die **Fortschrittsleiste** \
-             gedrückt."
-                .into(),
-        ),
+        None if ramp_on => parts.push(t.ramp_needs_loop_touch.into()),
         None => {}
     }
     (!parts.is_empty()).then(|| parts.join(" "))

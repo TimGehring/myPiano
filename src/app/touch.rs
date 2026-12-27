@@ -9,15 +9,9 @@ use super::*;
 use crate::adapters::app_files;
 use crate::bars::LoopEdge;
 
-/// Hinweis über der Roll, wenn der Ton unterbrochen wurde (Anruf, Siri, App-Wechsel).
-pub const INTERRUPTED_NOTICE: &str = "Ton unterbrochen – Play spielt weiter";
-
 /// Eine SoundFont ab dieser Dateigröße gilt als groß (Speicherwarnung, kein Wechsel mit
 /// Doppelbelegung; [[ipad-port]] „Speicher“).
 pub const LARGE_FONT_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Hinweis, wenn eine große SoundFont wegen Speichermangel entladen wurde.
-pub const MEMORY_NOTICE: &str = "Klänge wegen Speichermangel entladen – Play lädt sie neu";
 
 #[derive(Debug, Default, Clone)]
 pub struct TouchState {
@@ -158,7 +152,7 @@ impl State {
         if self.clock.is_playing() {
             self.clock.pause();
             self.clock_changed();
-            self.tap.notice = Some(INTERRUPTED_NOTICE.to_string());
+            self.tap.notice = Some(self.texts().sound.interrupted.to_string());
         }
     }
 
@@ -223,11 +217,11 @@ impl State {
         } else if is_midi(&path) {
             self.open_song(&path);
         } else {
-            self.song_notice = Some(format!(
-                "{} nicht geöffnet: keine MIDI-Datei",
-                path.file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-            ));
+            let t = &self.texts().songs;
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            self.song_notice = Some((t.not_opened)(&name, t.no_midi_file));
         }
     }
 
@@ -283,14 +277,14 @@ impl State {
                 self.fonts.cli = Some(path);
                 self.fonts.load_kind = sound::LoadKind::Start;
                 self.start_audio_loading(self.wake.clone());
-                self.tap.notice = Some(SMALL_FONT_NOTICE.to_string());
+                self.tap.notice = Some(self.texts().sound.small_font.to_string());
             }
-            None => self.tap.notice = Some(MEMORY_NOTICE.to_string()),
+            None => self.tap.notice = Some(self.texts().sound.memory.to_string()),
         }
         true
     }
 
-    /// Play nach [`MEMORY_NOTICE`]: die gewählte SoundFont wieder laden.
+    /// Play nach dem Speicher-Hinweis: die gewählte SoundFont wieder laden.
     pub(crate) fn reload_after_memory(&mut self) {
         if self.touch && self.font.is_none() && !self.audio_live && self.audio_load.is_none() {
             self.fonts.load_kind = sound::LoadKind::Start;
@@ -304,10 +298,6 @@ pub const SONGS_DIR: &str = "Songs";
 pub const SOUNDFONTS_DIR: &str = "SoundFonts";
 /// Hierhin legt iOS Dateien aus „Öffnen in…“.
 const INBOX_DIR: &str = "Inbox";
-
-/// Hinweis, wenn statt der großen eine kleine SoundFont spielt.
-pub const SMALL_FONT_NOTICE: &str =
-    "Wenig Speicher: spielt mit kleinerer SoundFont, bis die App neu startet";
 
 fn file_size(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |m| m.len())

@@ -22,12 +22,31 @@ pub use crate::playback::Synth;
 /// UI wecken (View neu bauen). Genau der Typ von `rune::Waker`.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Warum die Bibliothek nicht gelesen wurde.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryProblem {
+    /// Systemfehler beim Lesen.
+    Unreadable(String),
+    /// Kein JSON oder ohne Schema (mit Grund).
+    Corrupt(String),
+    /// Von einer neueren Version (Schema).
+    TooNew(u64),
+}
+
+/// Hinweis für die UI, wenn die Bibliothek nicht gelesen wurde: Grund und ob die Datei
+/// gesichert wurde (Name der Sicherung bzw. Systemfehler). Den Text baut die App.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryNotice {
+    pub problem: LibraryProblem,
+    pub backup: Result<String, String>,
+}
+
 /// Ergebnis von [`LibraryStore::load`].
 #[derive(Debug)]
 pub struct Loaded {
     pub library: Library,
-    /// Hinweis für die UI (Datei kaputt, gesichert, …).
-    pub notice: Option<String>,
+    /// Datei kaputt, zu neu oder unlesbar.
+    pub notice: Option<LibraryNotice>,
     /// `false`, wenn eine unlesbare Datei nicht gesichert werden konnte: dann wird sie auch
     /// nicht überschrieben.
     pub writable: bool,

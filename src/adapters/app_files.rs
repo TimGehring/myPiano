@@ -14,7 +14,7 @@ pub fn copy_into(src: &Path, dir: &Path) -> Result<PathBuf, String> {
     let name = src
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("{}: kein Dateiname", src.display()))?;
+        .ok_or_else(|| (crate::i18n::current().errors.no_file_name)(&src.display().to_string()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if let (Ok(a), Ok(b)) = (src.canonicalize(), dir.canonicalize())
         && a.parent() == Some(b.as_path())

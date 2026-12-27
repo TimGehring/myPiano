@@ -4,27 +4,42 @@
 
 use super::welcome::keycap;
 use super::*;
-use crate::{Group, SHORTCUTS};
+use crate::i18n::Texts;
+use crate::{Cap, Group, SHORTCUTS, Shortcut};
+
+/// Beschriftung der Tastenkappen einer Zeile („A“, „Leertaste“, „⌘ O“).
+pub fn shortcut_caps(t: &Texts, shortcut: &Shortcut) -> String {
+    shortcut
+        .caps
+        .iter()
+        .map(|&cap| match cap {
+            Cap::Plain(cap) => cap,
+            Cap::Space => t.shortcuts.space,
+            Cap::Open => t.platform.open_cap,
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
 
 /// Zeilen einer Gruppe: (Tastenkappen, Beschreibung).
-pub fn shortcut_rows(group: Group) -> Vec<(String, &'static str)> {
+pub fn shortcut_rows(t: &Texts, group: Group) -> Vec<(String, &'static str)> {
     SHORTCUTS
         .iter()
         .filter(|s| s.group == group)
-        .map(|s| (s.caps.join("  "), s.what))
+        .map(|s| (shortcut_caps(t, s), (t.shortcuts.what)(s.action)))
         .collect()
 }
 
-fn group_block(group: Group) -> El {
+fn group_block(t: &Texts, group: Group) -> El {
     let mut block = col()
         .key(format!("shortcut-group-{group:?}"))
         .gap(8.0)
         .child(
-            text(group.title().to_uppercase())
+            text((t.shortcuts.group)(group).to_uppercase())
                 .font(st::GROUP_HEADING)
                 .color(rgb(st::TEXT_3)),
         );
-    for (i, (caps, what)) in shortcut_rows(group).into_iter().enumerate() {
+    for (i, (caps, what)) in shortcut_rows(t, group).into_iter().enumerate() {
         block = block.child(
             row()
                 .key(format!("shortcut-{group:?}-{i}"))
@@ -39,21 +54,22 @@ fn group_block(group: Group) -> El {
 }
 
 /// Die Übersicht über dem ganzen Fenster. Klick daneben, Esc oder ? schließt sie.
-pub(super) fn shortcuts_overlay(_: &State, (w, h): (f32, f32)) -> El {
+pub(super) fn shortcuts_overlay(s: &State, (w, h): (f32, f32)) -> El {
+    let t = s.texts();
     // Gruppen zeilenweise auf zwei Spalten verteilt (Wiedergabe | Üben, Datei | Hilfe).
     let mut left = col().grow(1.0).min_w(0.0).gap(24.0);
     let mut right = col().grow(1.0).min_w(0.0).gap(24.0);
     for (i, group) in Group::ALL.into_iter().enumerate() {
         if i % 2 == 0 {
-            left = left.child(group_block(group));
+            left = left.child(group_block(t, group));
         } else {
-            right = right.child(group_block(group));
+            right = right.child(group_block(t, group));
         }
     }
     let card = col()
         .key("shortcuts")
         .role("dialog")
-        .label("Tastenkürzel")
+        .label(t.shortcuts.title)
         .w(st::SHORTCUTS_W.min(w - 32.0))
         .px(32.0)
         .py(28.0)
@@ -68,13 +84,13 @@ pub(super) fn shortcuts_overlay(_: &State, (w, h): (f32, f32)) -> El {
                 .w_full()
                 .items_center()
                 .child(
-                    text("Tastenkürzel")
+                    text(t.shortcuts.title)
                         .font(st::DIALOG_TITLE)
                         .color(rgb(st::TEXT))
                         .grow(1.0),
                 )
                 .child(
-                    text("Schließen mit Esc oder ?")
+                    text(t.shortcuts.close_hint)
                         .font(st::SMALL)
                         .color(rgb(st::TEXT_3)),
                 ),

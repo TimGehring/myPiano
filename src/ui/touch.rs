@@ -13,6 +13,7 @@ use super::aids::{aids_panel, ramp_section};
 use super::sidebar::{Segment, hand_panel, role_of, role_tag, segments};
 use super::*;
 use crate::bars::LoopEdge;
+use crate::i18n::Texts;
 
 /// Overlay-Ebene für das Tempo-Popover (über der Roll, unter den Tooltips).
 const POPOVER_LAYER: &str = "popovers";
@@ -171,9 +172,10 @@ pub(super) fn touch_toolbar(s: &State, m: &Metrics) -> El {
 
 fn panel_button(s: &State) -> El {
     let open = s.tap.panel_open;
+    let t = &s.texts().touch;
     let btn = touch_button(
         "panel-toggle",
-        "Stimmen und Üben",
+        t.panel_label,
         &icons::PANEL,
         st::TEXT,
         if open { Look::Accent } else { Look::Neutral },
@@ -181,15 +183,7 @@ fn panel_button(s: &State) -> El {
     .role("switch")
     .checked(open)
     .on_press(|s: &mut State| s.toggle_panel());
-    hinted(
-        btn,
-        s,
-        "panel-toggle",
-        Hint::new(
-            "Stimmen & Üben",
-            "Stimmen, Übemodus, Trennpunkt, Übe-Hilfen; dazu Öffnen und Zuletzt geöffnet.",
-        ),
-    )
+    hinted(btn, s, "panel-toggle", Hint::new(t.panel, t.panel_body))
 }
 
 fn touch_file_group(s: &State, m: &Metrics) -> El {
@@ -222,7 +216,7 @@ fn touch_file_group(s: &State, m: &Metrics) -> El {
                     .font(st::TOUCH_INFO)
                     .color(rgb(st::TEXT_2));
                 if s.song.keys.is_estimated() {
-                    label = hinted(label, s, "song-key", key_hint());
+                    label = hinted(label, s, "song-key", key_hint(s));
                 }
                 info = info.child(label);
             }
@@ -234,15 +228,13 @@ fn touch_file_group(s: &State, m: &Metrics) -> El {
 }
 
 fn no_song_hint(s: &State) -> Hint {
+    let t = s.texts();
     Hint::new(
-        "Kein Song geöffnet",
+        t.toolbar.no_song_title,
         if s.keys_known() {
-            format!(
-                "Öffne zuerst einen Song ({}): im Panel ☰ unter „Songs & Hilfe“.",
-                platform::OPEN_KEYS
-            )
+            (t.touch.no_song_body_keys)(t.platform.open_keys)
         } else {
-            "Öffne zuerst einen Song: im Panel ☰ unter „Songs & Hilfe“.".to_string()
+            t.touch.no_song_body.to_string()
         },
     )
 }
@@ -252,10 +244,11 @@ fn no_song_hint(s: &State) -> Hint {
 fn touch_transport(s: &State, m: &Metrics) -> El {
     let no_song = s.start_screen;
     let playing = s.clock.is_playing();
+    let t = &s.texts().toolbar;
     let (play_label, play_icon) = if playing {
-        ("Pause", &icons::PAUSE)
+        (t.pause, &icons::PAUSE)
     } else {
-        ("Play", &icons::PLAY)
+        (t.play, &icons::PLAY)
     };
     let play = el()
         .key("play")
@@ -271,7 +264,7 @@ fn touch_transport(s: &State, m: &Metrics) -> El {
         hinted_disabled(grayed(play), s, "play", no_song_hint(s))
     } else {
         let label = if s.keys_known() {
-            format!("{play_label} (Leertaste)")
+            (t.with_space_key)(play_label)
         } else {
             play_label.to_string()
         };
@@ -313,7 +306,7 @@ fn touch_transport(s: &State, m: &Metrics) -> El {
 fn rewind_button(s: &State) -> El {
     let btn = touch_button(
         "rewind",
-        "Zum Anfang",
+        s.texts().toolbar.rewind,
         &icons::SKIP_BACK,
         st::TEXT_2,
         Look::Bare,
@@ -325,16 +318,17 @@ fn rewind_button(s: &State) -> El {
             btn.on_press(|s: &mut State| s.rewind()),
             s,
             "rewind",
-            Hint::short("Zum Anfang"),
+            Hint::short(s.texts().toolbar.rewind),
         )
     }
 }
 
 fn loop_button(s: &State) -> El {
     let on = s.loop_on;
+    let t = &s.texts().touch;
     let btn = touch_button(
         "loop",
-        "Loop",
+        t.loop_label,
         &icons::LOOP,
         if on { st::ACCENT } else { st::TEXT },
         if on { Look::Accent } else { Look::Neutral },
@@ -345,17 +339,15 @@ fn loop_button(s: &State) -> El {
         return hinted_disabled(grayed(btn), s, "loop", no_song_hint(s));
     }
     let body = if s.keys_known() {
-        "Wiederholt die Takte zwischen A und B (L). Langer Druck auf die Leiste setzt einen \
-         Loop, die Griffe A und B verschieben ihn."
+        t.loop_body_keys
     } else {
-        "Wiederholt die Takte zwischen A und B. Langer Druck auf die Leiste setzt einen Loop, \
-         die Griffe A und B verschieben ihn."
+        t.loop_body
     };
     hinted(
         btn.on_press(|s: &mut State| s.toggle_loop()),
         s,
         "loop",
-        Hint::new("Loop", body),
+        Hint::new(t.loop_label, body),
     )
 }
 
@@ -368,7 +360,7 @@ fn touch_wait_button(s: &State) -> El {
         (false, true) => (st::ACCENT, Look::Accent),
         (false, false) => (st::TEXT, Look::Neutral),
     };
-    let btn = touch_button("wait", "Warte-Modus", &icons::WAIT, color, look)
+    let btn = touch_button("wait", s.texts().toolbar.wait, &icons::WAIT, color, look)
         .role("switch")
         .checked(on);
     if blocked {
@@ -400,11 +392,12 @@ fn touch_view_group(s: &State, m: &Metrics) -> El {
 /// „Tempo steigern“.
 fn tempo_button(s: &State, compact: bool) -> El {
     let open = s.tap.tempo_open;
-    let value = format!("{:.0} %", s.speed_pct);
+    let t = s.texts();
+    let value = (t.toolbar.percent)(s.speed_pct);
     let mut btn = row()
         .key("tempo")
         .role("button")
-        .label(format!("Tempo {value}"))
+        .label((t.touch.tempo_with)(&value))
         .checked(open)
         .focusable(true)
         .h(st::TOUCH_TARGET)
@@ -434,17 +427,19 @@ fn tempo_button(s: &State, compact: bool) -> El {
         btn,
         s,
         "tempo",
-        Hint::new("Tempo", "Übe-Tempo und „Tempo steigern“."),
+        Hint::new(t.toolbar.tempo, t.touch.tempo_body),
     )
 }
 
 /// Popover unter dem Tempo-Knopf: Wert, großer Regler (25–100 %, 5er-Schritte), „Tempo
 /// steigern“. Tipp daneben schließt (modal).
 fn tempo_popover(s: &State) -> El {
+    let t = s.texts();
+    let value = (t.toolbar.percent)(s.speed_pct);
     col()
         .key("tempo-popover")
         .role("dialog")
-        .label("Tempo")
+        .label(t.toolbar.tempo)
         .w(st::POPOVER_W)
         .padding(16.0)
         .gap(10.0)
@@ -462,13 +457,13 @@ fn tempo_popover(s: &State) -> El {
                 .w_full()
                 .items_center()
                 .child(
-                    text("Tempo")
+                    text(t.toolbar.tempo)
                         .font(st::PANEL_HEADING)
                         .color(rgb(st::TEXT))
                         .grow(1.0),
                 )
                 .child(
-                    text(format!("{:.0} %", s.speed_pct))
+                    text(value.as_str())
                         .key("tempo-value")
                         .font(st::TOUCH_TIME)
                         .color(rgb(st::TEXT)),
@@ -477,7 +472,7 @@ fn tempo_popover(s: &State) -> El {
         .child(
             big_slider(
                 "speed".into(),
-                format!("Tempo {:.0} %", s.speed_pct),
+                (t.touch.tempo_with)(&value),
                 s.speed_pct,
                 (25.0, 100.0),
                 5.0,
@@ -494,7 +489,7 @@ fn tempo_popover(s: &State) -> El {
 fn touch_chip(s: &State, compact: bool) -> El {
     let state = s.chip_state();
     let look = super::menus::chip_look(&state);
-    let (main, suffix) = chip_text(&state);
+    let (main, suffix) = chip_text(s.texts(), &state);
     let full = match suffix {
         Some(rest) => format!("{main} – {rest}"),
         None => main.clone(),
@@ -502,7 +497,7 @@ fn touch_chip(s: &State, compact: bool) -> El {
     let mut chip = row()
         .key("device")
         .role("button")
-        .label(format!("MIDI-Keyboard und Klangquelle: {full}"))
+        .label((s.texts().menus.device_label)(&full))
         .focusable(true)
         .h(st::TOUCH_TARGET)
         .min_w(st::TOUCH_TARGET)
@@ -542,16 +537,17 @@ fn touch_chip(s: &State, compact: bool) -> El {
                 .max_w(st::DEVICE_MAX_W),
         );
     }
-    hinted(chip, s, "device", chip_hint(&state))
+    hinted(chip, s, "device", chip_hint(s.texts(), &state))
 }
 
 /// „Aa“: Menü wie am Mac (Notennamen, Akkorde in der Roll).
 fn aa_button(s: &State) -> El {
     let on = s.show_note_names || s.show_chord_marks;
+    let t = &s.texts().toolbar;
     let btn = el()
         .key("view-menu")
         .role("button")
-        .label("Beschriftung")
+        .label(t.labels)
         .focusable(true)
         .size(st::TOUCH_TARGET, st::TOUCH_TARGET)
         .radius(st::TOUCH_RADIUS)
@@ -572,10 +568,7 @@ fn aa_button(s: &State) -> El {
         if on { Look::Neutral } else { Look::Bare }.apply(btn),
         s,
         "view-menu",
-        Hint::new(
-            "Beschriftung",
-            "Notennamen und Akkorde in der Roll ein- oder ausblenden.",
-        ),
+        Hint::new(t.labels, t.labels_body),
     )
 }
 
@@ -665,7 +658,7 @@ fn touch_progress_bar(s: &State, width: f32) -> El {
     let mut area = el()
         .key("progress-area")
         .role("slider")
-        .label("Position im Song")
+        .label(s.texts().touch.progress)
         .size(width, area_h)
         .child(track)
         .child(
@@ -695,8 +688,20 @@ fn touch_progress_bar(s: &State, width: f32) -> El {
         && let Some((span, on)) = shown
     {
         area = area
-            .child(loop_handle(LoopEdge::Start, x_of(span.start), width, on))
-            .child(loop_handle(LoopEdge::End, x_of(span.end), width, on));
+            .child(loop_handle(
+                s.texts(),
+                LoopEdge::Start,
+                x_of(span.start),
+                width,
+                on,
+            ))
+            .child(loop_handle(
+                s.texts(),
+                LoopEdge::End,
+                x_of(span.end),
+                width,
+                on,
+            ));
     }
     area
 }
@@ -704,10 +709,10 @@ fn touch_progress_bar(s: &State, width: f32) -> El {
 /// Griff A oder B: sichtbar 18 × 34 pt, Trefferfläche 44 × 44 pt um die Kante. Ziehen
 /// verschiebt die Kante, gerastet auf Takte. Auch nach langem Halten (dann über
 /// `on_long_press_drag`, sonst setzte der lange Druck der Leiste einen neuen Loop).
-fn loop_handle(edge: LoopEdge, x: f32, width: f32, on: bool) -> El {
+fn loop_handle(t: &Texts, edge: LoopEdge, x: f32, width: f32, on: bool) -> El {
     let (key, caption, label) = match edge {
-        LoopEdge::Start => ("loop-handle-a", "A", "Loop-Beginn A"),
-        LoopEdge::End => ("loop-handle-b", "B", "Loop-Ende B"),
+        LoopEdge::Start => ("loop-handle-a", "A", t.touch.loop_start),
+        LoopEdge::End => ("loop-handle-b", "B", t.touch.loop_end),
     };
     let left = x - st::TOUCH_TARGET / 2.0;
     let at = move |d: &Drag| (left + d.x) / width.max(1.0);
@@ -772,7 +777,7 @@ fn voices_panel(s: &State, m: &Metrics, w: f32, h: f32) -> El {
         .w_full()
         .items_center()
         .child(
-            text("Stimmen & Üben")
+            text(s.texts().touch.panel)
                 .font(st::PANEL_HEADING)
                 .color(rgb(st::TEXT))
                 .grow(1.0),
@@ -780,7 +785,7 @@ fn voices_panel(s: &State, m: &Metrics, w: f32, h: f32) -> El {
         .child(
             el().key("panel-close")
                 .role("button")
-                .label("Schließen")
+                .label(s.texts().touch.close)
                 .focusable(true)
                 .size(st::TOUCH_TARGET, st::TOUCH_TARGET)
                 .radius(st::TOUCH_TARGET / 2.0)
@@ -810,7 +815,7 @@ fn voices_panel(s: &State, m: &Metrics, w: f32, h: f32) -> El {
     col()
         .key("voices")
         .role("dialog")
-        .label("Stimmen & Üben")
+        .label(s.texts().touch.panel)
         .size(w, h)
         .padding(st::PANEL_PAD)
         .gap(st::PANEL_GAP)
@@ -836,10 +841,11 @@ fn voices_panel(s: &State, m: &Metrics, w: f32, h: f32) -> El {
 
 /// „Songs & Hilfe“: das Menü wie unter Windows (Öffnen, Zuletzt geöffnet, Erste Schritte).
 fn menu_row(s: &State) -> El {
+    let t = &s.texts().touch;
     let btn = row()
         .key("app-menu")
         .role("button")
-        .label("Songs und Hilfe")
+        .label(t.songs_help_label)
         .focusable(true)
         .w_full()
         .h(st::TOUCH_TARGET)
@@ -858,13 +864,13 @@ fn menu_row(s: &State) -> El {
         })
         .child(icon(&icons::FOLDER, st::TOUCH_ICON).color(rgb(st::TEXT_2)))
         .child(
-            text("Songs & Hilfe")
+            text(t.songs_help)
                 .font(st::TOUCH_BODY_MEDIUM)
                 .color(rgb(st::TEXT))
                 .grow(1.0),
         )
         .child(
-            text("Öffnen, Zuletzt geöffnet …")
+            text(t.songs_help_caption)
                 .font(st::TOUCH_SMALL)
                 .color(rgb(st::TEXT_3)),
         );
@@ -872,15 +878,14 @@ fn menu_row(s: &State) -> El {
         btn,
         s,
         "app-menu",
-        Hint::new(
-            "Songs & Hilfe",
-            "Song öffnen, zuletzt geöffnete Songs, Erste Schritte.",
-        ),
+        Hint::new(t.songs_help, t.songs_help_body),
     )
 }
 
 /// Ganz schmale Leiste (Split View unter 590 pt): was dort fehlt, steht hier.
 fn playback_rows(s: &State) -> El {
+    let t = s.texts();
+    let tempo = (t.touch.tempo_with)(&(t.toolbar.percent)(s.speed_pct));
     col()
         .key("panel-playback")
         .w_full()
@@ -903,7 +908,7 @@ fn playback_rows(s: &State) -> El {
                 .gap(10.0)
                 .items_center()
                 .child(
-                    text(format!("Tempo {:.0} %", s.speed_pct))
+                    text(tempo.as_str())
                         .font(st::TOUCH_LABEL)
                         .color(rgb(st::TEXT_2))
                         .w(96.0),
@@ -911,7 +916,7 @@ fn playback_rows(s: &State) -> El {
                 .child(
                     big_slider(
                         "speed".into(),
-                        format!("Tempo {:.0} %", s.speed_pct),
+                        tempo.clone(),
                         s.speed_pct,
                         (25.0, 100.0),
                         5.0,
@@ -926,18 +931,19 @@ fn playback_rows(s: &State) -> El {
 fn voice_section(s: &State) -> El {
     let shown = s.mix.iter().filter(|x| x.visible).count();
     let heard = s.mix.iter().filter(|x| x.sounds()).count();
+    let t = &s.texts().voices;
     let mut section = col().key("voice-section").w_full().gap(6.0).child(
         row()
             .w_full()
             .items_center()
             .child(
-                text("Stimmen")
+                text(t.heading)
                     .font(st::TOUCH_LABEL)
                     .color(rgb(st::TEXT_3))
                     .grow(1.0),
             )
             .child(
-                text(format!("{shown} sichtbar · {heard} hörbar"))
+                text((t.counts)(shown, heard))
                     .key("voice-counts")
                     .font(st::TOUCH_SMALL)
                     .color(rgb(st::TEXT_3)),
@@ -947,7 +953,7 @@ fn voice_section(s: &State) -> El {
         section = section.child(segments(
             Ctl::TOUCH,
             "presets",
-            "Vorauswahl",
+            t.presets,
             Preset::ALL
                 .iter()
                 .enumerate()
@@ -960,7 +966,7 @@ fn voice_section(s: &State) -> El {
                         .eq(s.mix.iter().map(|m| m.choice()));
                     Segment {
                         key: preset.key(),
-                        label: preset.label(),
+                        label: (t.preset)(preset),
                         selected,
                         action: pick,
                         arg: i,
@@ -977,9 +983,9 @@ fn voice_section(s: &State) -> El {
     if s.song.voices.is_empty() {
         list = list.child(
             text(if s.start_screen {
-                "Noch kein Song geöffnet"
+                t.no_song
             } else {
-                "Keine Noten im Song"
+                t.no_notes
             })
             .font(st::TOUCH_BODY)
             .color(rgb(st::TEXT_2)),
@@ -995,6 +1001,7 @@ fn voice_row(s: &State, i: usize, look: st::VoiceLook) -> El {
     let voice = &s.song.voices[i];
     let mix = s.mix[i];
     let open = s.tap.volume_open == Some(i);
+    let t = &s.texts().voices;
     let alpha = if mix.visible {
         1.0
     } else {
@@ -1018,12 +1025,9 @@ fn voice_row(s: &State, i: usize, look: st::VoiceLook) -> El {
                 .truncate(),
         )
         .child(
-            text(match voice.note_count {
-                1 => "1 Note".to_string(),
-                n => format!("{n} Noten"),
-            })
-            .font(st::TOUCH_SMALL)
-            .color(rgb(st::TEXT_3)),
+            text((t.notes)(voice.note_count))
+                .font(st::TOUCH_SMALL)
+                .color(rgb(st::TEXT_3)),
         );
     let mut line = row()
         .w_full()
@@ -1033,7 +1037,7 @@ fn voice_row(s: &State, i: usize, look: st::VoiceLook) -> El {
         .child(dot)
         .child(names);
     if let Some(role) = role_of(s.hand_mode, voice) {
-        line = line.child(role_tag(i, role, look));
+        line = line.child(role_tag(s.texts(), i, role, look));
     }
     let (eye, eye_color) = if mix.visible {
         (&icons::EYE, st::TEXT)
@@ -1041,26 +1045,16 @@ fn voice_row(s: &State, i: usize, look: st::VoiceLook) -> El {
         (&icons::EYE_OFF, st::MUTED_ICON)
     };
     let see_key = format!("see-{i}");
-    let see = touch_button(
-        &see_key,
-        &format!("{} sehen", voice.name),
-        eye,
-        eye_color,
-        Look::Bare,
-    )
-    .role("switch")
-    .checked(mix.visible)
-    .on_press(move |s: &mut State| s.toggle_visible(i));
+    let see = touch_button(&see_key, &(t.see)(&voice.name), eye, eye_color, Look::Bare)
+        .role("switch")
+        .checked(mix.visible)
+        .on_press(move |s: &mut State| s.toggle_visible(i));
     let line = line
         .child(hinted(
             see,
             s,
             &see_key,
-            Hint::short(if mix.visible {
-                "Ausblenden"
-            } else {
-                "Einblenden"
-            }),
+            Hint::short(if mix.visible { t.hide } else { t.show }),
         ))
         .child(volume_button(s, i, mix, open));
     let row_fill = if mix.visible || open {
@@ -1091,15 +1085,16 @@ fn voice_row(s: &State, i: usize, look: st::VoiceLook) -> El {
 /// Lautstärke-Knopf mit Wert („100“, stumm „stumm“), 56 × 44 pt; offen in Akzent.
 fn volume_button(s: &State, i: usize, mix: crate::song::mix::VoiceMix, open: bool) -> El {
     let key = format!("volume-value-{i}");
+    let t = &s.texts().voices;
     let caption = if mix.audible {
         mix.volume_pct.to_string()
     } else {
-        "stumm".to_string()
+        t.muted_caption.to_string()
     };
     let label = if mix.audible {
-        format!("Lautstärke {} %", mix.volume_pct)
+        (t.volume_pct)(mix.volume_pct)
     } else {
-        "Stumm".to_string()
+        t.muted.to_string()
     };
     let btn = el()
         .key(key.as_str())
@@ -1120,15 +1115,7 @@ fn volume_button(s: &State, i: usize, mix: crate::song::mix::VoiceMix, open: boo
             st::MUTED_ICON
         })));
     let btn = if open { Look::Accent } else { Look::Neutral }.apply(btn);
-    hinted(
-        btn,
-        s,
-        &key,
-        Hint::new(
-            "Lautstärke",
-            "Tippen: Regler auf und zu. Doppeltippen: stumm oder wieder hörbar.",
-        ),
-    )
+    hinted(btn, s, &key, Hint::new(t.volume, t.volume_touch_body))
 }
 
 /// Unter der Zeile: Lautsprecher (Tipp: stumm/hörbar), großer Regler 0–100 % in 5er-Schritten,
@@ -1140,19 +1127,14 @@ fn volume_slider_row(s: &State, i: usize, name: &str, mix: crate::song::mix::Voi
         (&icons::SPEAKER_OFF, st::MUTED_ICON)
     };
     let hear_key = format!("hear-{i}");
-    let hear = touch_button(
-        &hear_key,
-        &format!("{name} hören"),
-        speaker,
-        color,
-        Look::Bare,
-    )
-    .role("switch")
-    .checked(mix.sounds())
-    .on_press(move |s: &mut State| s.toggle_audible(i));
+    let t = &s.texts().voices;
+    let hear = touch_button(&hear_key, &(t.hear)(name), speaker, color, Look::Bare)
+        .role("switch")
+        .checked(mix.sounds())
+        .on_press(move |s: &mut State| s.toggle_audible(i));
     let slider = big_slider(
         format!("volume-{i}"),
-        format!("{name} Lautstärke {} %", mix.volume_pct),
+        (t.volume_of_pct)(name, mix.volume_pct),
         f32::from(mix.volume_pct),
         (0.0, 100.0),
         5.0,
@@ -1172,11 +1154,7 @@ fn volume_slider_row(s: &State, i: usize, name: &str, mix: crate::song::mix::Voi
             hear,
             s,
             &hear_key,
-            Hint::short(if mix.audible {
-                "Stumm schalten"
-            } else {
-                "Wieder hören"
-            }),
+            Hint::short(if mix.audible { t.mute } else { t.unmute }),
         ))
         .child(slider.grow(1.0))
         .child(icon(&icons::SPEAKER_LOUD, 18.0).color(rgb(st::TEXT_2)))

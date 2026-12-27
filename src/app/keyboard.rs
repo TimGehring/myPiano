@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Hinweis, wenn das Keyboard im Warte-Modus abgezogen wurde.
-pub(crate) const DEVICE_LOST: &str = "MIDI-Keyboard getrennt – Wiedergabe angehalten";
-
 /// Wie weit der Watcher ist.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum WatcherState {
@@ -202,7 +199,7 @@ impl State {
             if self.clock.is_playing() {
                 self.clock.pause();
             }
-            self.input.notice = Some(DEVICE_LOST.into());
+            self.input.notice = Some(self.texts().sound.keyboard_lost.into());
         }
         self.apply_wait();
         true

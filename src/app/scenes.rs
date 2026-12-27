@@ -12,10 +12,10 @@ pub const SCENES: &[Scene] = &[
     ("chords", |s| s.seek(17.0)),
     // Wie ohne SoundFont (headless gibt es nie Audio, nur der Hinweis ist zu sehen).
     ("no-audio", |s| {
-        s.audio_notice = Some(format!(
-            "Ohne Ton: keine SoundFont (*.sf2) in {}. SoundFont per --soundfont PFAD angeben.",
-            crate::platform::SOUNDFONT_DIR_TEXT
-        ));
+        let t = s.texts();
+        s.audio_notice = Some((t.sound.no_sound)(&(t.sound.no_font_in)(
+            t.platform.soundfont_dir,
+        )));
         s.seek(2.0)
     }),
     ("playing", |s| s.toggle_play()),
@@ -79,7 +79,7 @@ pub const SCENES: &[Scene] = &[
     ("chip-lost", |s| {
         s.show_sample_devices(&[], &[]);
         s.lost_output = Some("MB PRO.DX".into());
-        s.output_notice = Some(sound::output_lost_notice("MB PRO.DX"));
+        s.output_notice = Some((crate::i18n::DE.sound.output_lost)("MB PRO.DX"));
         s.seek(2.0)
     }),
     // Schritt 15: Übe-Hilfen. Vorzähler 1 Takt am Song-Anfang, Position am Beginn des Vorlaufs

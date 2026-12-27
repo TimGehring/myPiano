@@ -29,10 +29,11 @@ pub(super) fn toolbar(s: &State, m: &Metrics) -> El {
 
 /// Button „Öffnen“ (Ordner-Icon, mit Text oder nur Icon).
 pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
+    let t = &s.texts().toolbar;
     let open = row()
         .key(key)
         .role("button")
-        .label("Song öffnen")
+        .label(t.open_song)
         .focusable(true)
         // Touch: 44 pt hoch (Trefferfläche, [[ipad-touch]]).
         .h(if s.touch {
@@ -59,21 +60,19 @@ pub(super) fn open_button(s: &State, key: &str, label: Option<&str>) -> El {
         s,
         key,
         Hint::short(if s.keys_known() {
-            format!("Song öffnen ({})", platform::OPEN_KEYS)
+            (t.open_song_keys)(s.texts().platform.open_keys)
         } else {
-            "Song öffnen".to_string()
+            t.open_song.to_string()
         }),
     )
 }
 
 /// Tooltip ausgegrauter Wiedergabe-Knöpfe, solange kein Song offen ist.
-fn no_song_hint() -> Hint {
+fn no_song_hint(s: &State) -> Hint {
+    let t = &s.texts().toolbar;
     Hint::new(
-        "Kein Song geöffnet",
-        format!(
-            "Öffne zuerst einen Song ({}) oder zieh eine MIDI-Datei ins Fenster.",
-            platform::OPEN_KEYS
-        ),
+        t.no_song_title,
+        (t.no_song_body)(s.texts().platform.open_keys),
     )
 }
 
@@ -85,10 +84,11 @@ fn grayed(el: El) -> El {
 /// Menü-Knopf ganz links, nur ohne natives Menü ([`State::native_menu`], Windows): Öffnen,
 /// Zuletzt geöffnet, Erste Schritte, Tastenkürzel ([`super::menus::app_menu`]).
 fn app_menu_button(s: &State) -> El {
+    let t = &s.texts().toolbar;
     let button = el()
         .key("app-menu")
         .role("button")
-        .label("Menü")
+        .label(t.menu)
         .focusable(true)
         .size(st::SMALL_BTN, st::SMALL_BTN)
         .radius(st::RADIUS_CONTROL)
@@ -106,19 +106,15 @@ fn app_menu_button(s: &State) -> El {
             );
         })
         .child(icon(&icons::MENU, st::ICON).color(rgb(st::TEXT_2)));
-    hinted(
-        button,
-        s,
-        "app-menu",
-        Hint::new(
-            "Menü",
-            "Zuletzt geöffnete Songs, Erste Schritte und Tastenkürzel.",
-        ),
-    )
+    hinted(button, s, "app-menu", Hint::new(t.menu, t.menu_body))
 }
 
 pub(super) fn file_group(s: &State, m: &Metrics) -> El {
-    let open = open_button(s, "open", (!m.toolbar_narrow).then_some("Öffnen"));
+    let open = open_button(
+        s,
+        "open",
+        (!m.toolbar_narrow).then_some(s.texts().toolbar.open),
+    );
     let mut title = text(s.song_title.as_str())
         .key("song-title")
         .font(st::BODY_BOLD)
@@ -143,7 +139,7 @@ pub(super) fn file_group(s: &State, m: &Metrics) -> El {
                 .font(st::SMALL)
                 .color(rgb(st::TEXT_3));
             if s.song.keys.is_estimated() {
-                label = hinted(label, s, "song-key", key_hint());
+                label = hinted(label, s, "song-key", key_hint(s));
             }
             info = info.child(label);
         }
@@ -170,10 +166,7 @@ pub(super) fn file_group(s: &State, m: &Metrics) -> El {
 
 /// „15 Stimmen · 4/4 · 120 BPM“ (Taktart und Tempo am Songanfang).
 pub(super) fn song_info(s: &State) -> String {
-    let voices = match s.song.voices.len() {
-        1 => "1 Stimme".to_string(),
-        n => format!("{n} Stimmen"),
-    };
+    let voices = (s.texts().toolbar.voices)(s.song.voices.len());
     let (num, den) = s.song.info.meter;
     match s.song.info.bpm {
         Some(bpm) => format!("{voices} · {num}/{den} · {bpm:.0} BPM"),
@@ -189,17 +182,18 @@ pub(super) fn key_info(s: &State) -> Option<String> {
 }
 
 /// Tooltip an einer geschätzten Tonart.
-pub(super) fn key_hint() -> Hint {
-    Hint::short("Aus den Noten geschätzt")
+pub(super) fn key_hint(s: &State) -> Hint {
+    Hint::short(s.texts().toolbar.key_estimated)
 }
 
 pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
+    let t = &s.texts().toolbar;
     let no_song = s.start_screen;
     let playing = s.clock.is_playing();
     let (play_label, play_icon) = if playing {
-        ("Pause", &icons::PAUSE)
+        (t.pause, &icons::PAUSE)
     } else {
-        ("Play", &icons::PLAY)
+        (t.play, &icons::PLAY)
     };
     let play = el()
         .key("play")
@@ -213,19 +207,19 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
         .hover(rgba(st::BLACK, st::PRIMARY_HOVER_ALPHA))
         .child(icon(play_icon, st::ICON).color(rgb(st::PRIMARY_BTN_TEXT)));
     let play = if no_song {
-        hinted(grayed(play), s, "play", no_song_hint())
+        hinted(grayed(play), s, "play", no_song_hint(s))
     } else {
         hinted(
             play.on_press(|s: &mut State| s.toggle_play()),
             s,
             "play",
-            Hint::short(format!("{play_label} (Leertaste)")),
+            Hint::short((t.with_space_key)(play_label)),
         )
     };
     let looping = s.loop_on;
     let loop_btn = bare_icon_button(
         "loop",
-        "Loop (L)",
+        t.loop_title,
         &icons::LOOP,
         st::ICON_BTN,
         if looping { st::ACCENT } else { st::TEXT_2 },
@@ -233,7 +227,7 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
     .role("switch")
     .checked(looping);
     let loop_btn = if no_song {
-        hinted(grayed(loop_btn), s, "loop", no_song_hint())
+        hinted(grayed(loop_btn), s, "loop", no_song_hint(s))
     } else {
         let mut btn = loop_btn.on_press(|s: &mut State| s.toggle_loop());
         if looping {
@@ -241,31 +235,23 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
                 .fill(rgb(st::ACCENT_SURFACE))
                 .border(1.0, rgb(st::ACCENT_BORDER));
         }
-        hinted(
-            btn,
-            s,
-            "loop",
-            Hint::new(
-                "Loop (L)",
-                "Wiederholt die Takte zwischen A und B. Setzen mit A/B oder Shift+Ziehen auf der Leiste.",
-            ),
-        )
+        hinted(btn, s, "loop", Hint::new(t.loop_title, t.loop_body))
     };
     let rewind = bare_icon_button(
         "rewind",
-        "Zum Anfang",
+        t.rewind,
         &icons::SKIP_BACK,
         st::ICON_BTN,
         st::TEXT_2,
     );
     let rewind = if no_song {
-        hinted(grayed(rewind), s, "rewind", no_song_hint())
+        hinted(grayed(rewind), s, "rewind", no_song_hint(s))
     } else {
         hinted(
             rewind.on_press(|s: &mut State| s.rewind()),
             s,
             "rewind",
-            Hint::short("Zum Anfang"),
+            Hint::short(t.rewind),
         )
     };
     let wait_btn = wait_button(s);
@@ -298,25 +284,15 @@ pub(super) fn transport_group(s: &State, m: &Metrics) -> El {
 
 /// Tooltip des Warte-Schalters (Tabelle in Abschnitt 1 der Spezifikation).
 pub fn wait_hint(s: &State) -> Hint {
+    let t = &s.texts().toolbar;
     let key = if s.keys_known() { " (W)" } else { "" };
     match s.wait_block() {
-        Some(WaitBlock::NoInput) => Hint::new(
-            "Warte-Modus braucht ein MIDI-Keyboard",
-            "Schließ ein Keyboard per USB an und drück eine Taste. Dann wartet myPiano bei \
-             jeder Note auf dich.",
-        ),
-        Some(WaitBlock::PressKey(name)) => Hint::new(
-            "Warte-Modus braucht ein MIDI-Keyboard",
-            format!("Drück eine Taste am „{name}“. Dann wartet myPiano bei jeder Note auf dich."),
-        ),
-        None if s.wait_active() => Hint::new(
-            format!("Warte-Modus an{key}"),
-            "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
-        ),
-        None => Hint::new(
-            format!("Warte-Modus{key}"),
-            "Die Wiedergabe hält vor jeder Note, bis du sie spielst.",
-        ),
+        Some(WaitBlock::NoInput) => Hint::new(t.wait_needs_keyboard, t.wait_connect_keyboard),
+        Some(WaitBlock::PressKey(name)) => {
+            Hint::new(t.wait_needs_keyboard, (t.wait_press_key)(&name))
+        }
+        None if s.wait_active() => Hint::new((t.wait_on)(key), t.wait_body),
+        None => Hint::new((t.wait_off)(key), t.wait_body),
     }
 }
 
@@ -330,9 +306,15 @@ pub(super) fn wait_button(s: &State) -> El {
         (false, true) => st::ACCENT,
         (false, false) => st::TEXT_2,
     };
-    let btn = bare_icon_button("wait", "Warte-Modus", &icons::WAIT, st::ICON_BTN, color)
-        .role("switch")
-        .checked(on);
+    let btn = bare_icon_button(
+        "wait",
+        s.texts().toolbar.wait,
+        &icons::WAIT,
+        st::ICON_BTN,
+        color,
+    )
+    .role("switch")
+    .checked(on);
     let btn = if blocked {
         btn.disabled(true)
     } else if on {
@@ -349,6 +331,7 @@ pub(super) fn wait_button(s: &State) -> El {
 /// Ein Klick öffnet ein Menü: Geräte (verbundenes mit Haken), „Meine Töne über die App
 /// spielen“.
 pub(super) fn view_group(s: &State, m: &Metrics) -> El {
+    let t = &s.texts().toolbar;
     let mut kit = rune_kit::Kit::neutral(true);
     kit.c.bg_accent = rgb(st::ACCENT);
     let mut group = row()
@@ -359,7 +342,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         .gap(8.0)
         .items_center();
     if !m.toolbar_narrow {
-        group = group.child(text("Tempo").font(st::BODY).color(rgb(st::TEXT_2)));
+        group = group.child(text(t.tempo).font(st::BODY).color(rgb(st::TEXT_2)));
     }
     // „Aa“: kleines Menü für Beschriftungen (Notennamen, Akkorde in der Roll). Hervorgehoben,
     // solange eine davon an ist.
@@ -367,7 +350,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
     let names = el()
         .key("view-menu")
         .role("button")
-        .label("Beschriftung")
+        .label(t.labels)
         .focusable(true)
         .size(st::SMALL_BTN, st::SMALL_BTN)
         .radius(st::RADIUS_CONTROL)
@@ -396,15 +379,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
     } else {
         names
     };
-    let names = hinted(
-        names,
-        s,
-        "view-menu",
-        Hint::new(
-            "Beschriftung",
-            "Notennamen und Akkorde in der Roll ein- oder ausblenden.",
-        ),
-    );
+    let names = hinted(names, s, "view-menu", Hint::new(t.labels, t.labels_body));
     let window_w = m.window_w;
     let tight = m.toolbar_w < st::HIDE_TOTAL_W;
     let group = group
@@ -412,9 +387,9 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
             rune_kit::Slider::new("speed", s.speed_pct)
                 .range(25.0..=100.0)
                 .step(5.0)
-                .label("Tempo")
+                .label(t.tempo)
                 .hide_label()
-                .value_text(format!("{:.0} %", s.speed_pct))
+                .value_text((t.percent)(s.speed_pct))
                 .width(if tight {
                     st::SPEED_SLIDER_W_TIGHT
                 } else if m.toolbar_narrow {
@@ -426,7 +401,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
                 .build(&kit),
         )
         .child(
-            text(format!("{:.0} %", s.speed_pct))
+            text((t.percent)(s.speed_pct))
                 .key("speed-value")
                 .w(40.0)
                 .font(st::NUMBERS)
@@ -438,7 +413,7 @@ pub(super) fn view_group(s: &State, m: &Metrics) -> El {
         icon_toggle(
             s,
             "voices-toggle",
-            "Seitenleiste",
+            t.sidebar,
             m.sidebar_open,
             (&icons::SIDEBAR, &icons::SIDEBAR),
             st::TEXT_2,

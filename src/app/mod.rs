@@ -303,7 +303,11 @@ impl State {
                 display: None,
                 switch: switch.clone(),
             };
-            (switch, driver, Some(LOADING_NOTICE.to_string()))
+            (
+                switch,
+                driver,
+                Some(crate::i18n::current().sound.loading.to_string()),
+            )
         };
         let bars = Arc::new(Bars::of(&song));
         let s = State {

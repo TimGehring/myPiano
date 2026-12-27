@@ -47,12 +47,13 @@ pub fn list(dir: &Path) -> Vec<FontFile> {
 /// Kopiert wird erst unter einem versteckten Namen und dann umbenannt: Ein abgebrochener
 /// Import hinterlässt keine halbe SoundFont in der Liste.
 pub fn import(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    let t = &crate::i18n::current().errors;
     let name = src
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("{}: kein Dateiname", src.display()))?;
+        .ok_or_else(|| (t.no_file_name)(&src.display().to_string()))?;
     if !is_soundfont(src) {
-        return Err(format!("{name}: keine SF2-Datei"));
+        return Err((t.not_sf2)(name));
     }
     super::app_files::copy_into(src, dir)
 }
@@ -65,8 +66,17 @@ pub fn reveal(dir: &Path) -> Result<(), String> {
         .arg(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("{}: {e}", crate::platform::FILE_MANAGER))
+        .map_err(|e| format!("{REVEAL_NAME}: {e}"))
 }
+
+/// Dateimanager in der Fehlermeldung von [`reveal`] (Eigenname, nicht übersetzt).
+const REVEAL_NAME: &str = if cfg!(target_os = "macos") {
+    "Finder"
+} else if cfg!(target_os = "windows") {
+    "Explorer"
+} else {
+    "xdg-open"
+};
 
 /// Programm für [`reveal`]. `explorer.exe` meldet auch bei Erfolg Exit-Code 1; darauf wartet
 /// `reveal` ohnehin nicht.

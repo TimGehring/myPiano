@@ -54,6 +54,7 @@ mod adapters;
 mod app;
 mod cli;
 mod display;
+mod i18n;
 mod icons;
 mod menu;
 mod perf;
@@ -68,8 +69,9 @@ use rune::AppSpec;
 use adapters::library_file::Store;
 
 pub use app::{
-    Action, ChipState, DROP_EXTENSIONS, Group, InfoTopic, LATENCY_STEPS_MS, MIDI_EXTENSIONS,
-    ProgressDrag, RecentItem, RollNote, SHORTCUTS, State, WaitBlock, menu_shortcut, voice_looks,
+    Action, Cap, ChipState, DROP_EXTENSIONS, Group, InfoTopic, LATENCY_STEPS_MS, MIDI_EXTENSIONS,
+    ProgressDrag, RecentItem, RollNote, SHORTCUTS, Shortcut, State, WaitBlock, menu_shortcut,
+    voice_looks,
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
@@ -118,8 +120,8 @@ fn main() {
         families: (style::WINDOWS_SANS, "ui-monospace"),
         ..spec
     };
-    menu::set_german_labels();
-    let app = menu::items(&[])
+    menu::set_system_labels(&i18n::DE);
+    let app = menu::items(&i18n::DE, &[])
         .into_iter()
         .fold(rune::App::new(spec), rune::App::menu_item)
         // Bedienleiste als Titelleiste: Inhalt bis ganz oben, Ampel in der Leiste zentriert,

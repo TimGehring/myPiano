@@ -299,7 +299,7 @@ fn the_recent_menu_opens_songs_and_clears_the_list() {
     let mut rt = runtime_with(&dir);
     open(&mut rt, &a);
     open(&mut rt, &b);
-    let items = menu::items(&rt.state.recent);
+    let items = menu::items(&crate::i18n::DE, &rt.state.recent);
     let recent = items[1].children().unwrap().to_vec();
     assert_eq!(recent.len(), rt.state.recent.len() + 2);
     let open_a = recent.iter().find(|i| i.title() == "a").unwrap().clone();

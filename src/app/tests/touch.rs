@@ -476,7 +476,7 @@ fn a_stalled_stream_pauses_with_a_notice() {
     assert!(!rt.state.clock.is_playing(), "angehalten");
     assert_eq!(
         rt.state.tap.notice.as_deref(),
-        Some(crate::app::INTERRUPTED_NOTICE)
+        Some(crate::i18n::DE.sound.interrupted)
     );
     assert!(rt.find("touch-notice").is_some());
     rt.state.toggle_play();
@@ -649,7 +649,10 @@ fn a_memory_warning_releases_a_large_soundfont_only_when_stopped() {
     assert!(s.poll_memory());
     assert!(s.font.is_none());
     assert_eq!(s.fonts.cli.as_deref(), Some(small.as_path()));
-    assert_eq!(s.tap.notice.as_deref(), Some(crate::app::SMALL_FONT_NOTICE));
+    assert_eq!(
+        s.tap.notice.as_deref(),
+        Some(crate::i18n::DE.sound.small_font)
+    );
     // Eine kleine geladene bleibt.
     s.font = Some(soundfont_synth::load_soundfont(&small).unwrap());
     assert!(!s.memory_warning());

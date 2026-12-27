@@ -30,15 +30,15 @@ pub enum Group {
 
 impl Group {
     pub const ALL: [Group; 4] = [Group::Playback, Group::Practice, Group::File, Group::Help];
+}
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Group::Playback => "Wiedergabe",
-            Group::Practice => "Üben",
-            Group::File => "Datei",
-            Group::Help => "Hilfe",
-        }
-    }
+/// Tastenkappe, deren Beschriftung aus der Texttabelle kommt (Leertaste, Öffnen-Kürzel); alle
+/// anderen Kappen stehen so in [`SHORTCUTS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    Plain(&'static str),
+    Space,
+    Open,
 }
 
 /// Welche Taste: ein Zeichen (ohne Groß-/Kleinschreibung), eine Pfeiltaste, oder ⌘ + Zeichen
@@ -57,9 +57,8 @@ pub enum Keys {
 #[derive(Debug, Clone, Copy)]
 pub struct Shortcut {
     pub keys: &'static [Keys],
-    /// Beschriftung der Tastenkappe(n) in der Übersicht.
-    pub caps: &'static [&'static str],
-    pub what: &'static str,
+    /// Tastenkappe(n) in der Übersicht (die Beschreibung steht in der Texttabelle).
+    pub caps: &'static [Cap],
     pub group: Group,
     pub action: Action,
     pub capture: bool,
@@ -70,8 +69,7 @@ pub struct Shortcut {
 pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: &[Keys::Text(" ")],
-        caps: &["Leertaste"],
-        what: "Play / Pause",
+        caps: &[Cap::Space],
         group: Group::Playback,
         action: Action::PlayPause,
         capture: true,
@@ -79,8 +77,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Left],
-        caps: &["←"],
-        what: "einen Takt zurück",
+        caps: &[Cap::Plain("←")],
         group: Group::Playback,
         action: Action::BarBack,
         capture: false,
@@ -88,8 +85,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Right],
-        caps: &["→"],
-        what: "einen Takt vor",
+        caps: &[Cap::Plain("→")],
         group: Group::Playback,
         action: Action::BarForward,
         capture: false,
@@ -97,8 +93,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("a")],
-        caps: &["A"],
-        what: "Loop-Anfang setzen",
+        caps: &[Cap::Plain("A")],
         group: Group::Practice,
         action: Action::LoopStart,
         capture: false,
@@ -106,8 +101,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("b")],
-        caps: &["B"],
-        what: "Loop-Ende setzen",
+        caps: &[Cap::Plain("B")],
         group: Group::Practice,
         action: Action::LoopEnd,
         capture: false,
@@ -115,8 +109,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("l")],
-        caps: &["L"],
-        what: "Loop an / aus",
+        caps: &[Cap::Plain("L")],
         group: Group::Practice,
         action: Action::LoopToggle,
         capture: false,
@@ -124,8 +117,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("w")],
-        caps: &["W"],
-        what: "Warte-Modus an / aus",
+        caps: &[Cap::Plain("W")],
         group: Group::Practice,
         action: Action::Wait,
         capture: false,
@@ -133,8 +125,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("v")],
-        caps: &["V"],
-        what: "Vorzähler an / aus",
+        caps: &[Cap::Plain("V")],
         group: Group::Practice,
         action: Action::CountIn,
         capture: false,
@@ -142,8 +133,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Cmd("o")],
-        caps: &[crate::platform::OPEN_CAP],
-        what: "Song öffnen",
+        caps: &[Cap::Open],
         group: Group::File,
         action: Action::Open,
         capture: false,
@@ -151,8 +141,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &[Keys::Text("?")],
-        caps: &["?"],
-        what: "diese Übersicht",
+        caps: &[Cap::Plain("?")],
         group: Group::Help,
         action: Action::Shortcuts,
         capture: true,

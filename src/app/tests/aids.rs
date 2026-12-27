@@ -82,7 +82,7 @@ fn key_v_toggles_the_count_in() {
     letter(&mut rt, "v");
     assert_eq!(rt.state.aids.count_in.bars, 2, "merkt sich 2 Takte");
     assert!(
-        ui::shortcut_rows(Group::Practice)
+        ui::shortcut_rows(&crate::i18n::DE, Group::Practice)
             .iter()
             .any(|(caps, what)| caps == "V" && what.contains("Vorzähler"))
     );

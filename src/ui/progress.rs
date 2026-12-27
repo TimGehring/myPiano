@@ -9,11 +9,7 @@ use super::*;
 pub(super) fn progress_row(s: &State, m: &Metrics) -> El {
     let label = s.active_loop().map(|span| {
         let (a, b) = s.bars.bar_numbers(span);
-        if a == b {
-            format!("Loop T. {a}")
-        } else {
-            format!("Loop T. {a}–{b}")
-        }
+        (s.texts().sound.loop_bars)(a, b)
     });
     let label_w = if label.is_some() {
         st::LOOP_LABEL_W + 12.0
@@ -57,7 +53,7 @@ pub(super) fn progress_bar(s: &State, width: f32) -> El {
     let mut bar = el()
         .key("progress")
         .role("slider")
-        .label("Position im Song")
+        .label(s.texts().touch.progress)
         .size(width, h)
         .radius(st::RADIUS_SEGMENT)
         .fill(rgb(st::SURFACE_2))

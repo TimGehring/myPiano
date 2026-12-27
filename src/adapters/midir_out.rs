@@ -15,13 +15,14 @@ impl MidiPort for MidirPort {
 pub fn open_port(name: &str) -> Result<Box<dyn MidiPort>, String> {
     let out = midir::MidiOutput::new("myPiano")
         .map_err(|e| format!("{}: {e}", crate::platform::MIDI_API))?;
+    let t = &crate::i18n::current().errors;
     let port = out
         .ports()
         .into_iter()
         .find(|p| out.port_name(p).is_ok_and(|n| n == name))
-        .ok_or_else(|| format!("MIDI-Ausgang „{name}“ nicht gefunden"))?;
+        .ok_or_else(|| (t.output_not_found)(name))?;
     let conn = out
         .connect(&port, "myPiano")
-        .map_err(|e| format!("MIDI-Ausgang „{name}“: {e}"))?;
+        .map_err(|e| (t.output_failed)(name, &e.to_string()))?;
     Ok(Box::new(MidirPort(conn)))
 }

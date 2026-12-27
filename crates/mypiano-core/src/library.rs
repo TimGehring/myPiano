@@ -369,28 +369,34 @@ impl Debounce {
 
 // ─────────── Anzeige ───────────
 
-/// „zuletzt geübt vor …“: wie lange `then` vor `now` liegt (Unix-Sekunden).
-pub fn ago(now: u64, then: u64) -> String {
+/// Wie lange etwas her ist, gerundet für „zuletzt geübt vor …“ (den Text baut die App).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ago {
+    JustNow,
+    Minutes(u64),
+    Hours(u64),
+    Yesterday,
+    Days(u64),
+    Weeks(u64),
+    Months(u64),
+    Years(u64),
+}
+
+/// Wie lange `then` vor `now` liegt (Unix-Sekunden).
+pub fn ago(now: u64, then: u64) -> Ago {
     let s = now.saturating_sub(then);
-    let unit = |n: u64, one: &str, many: &str| {
-        if n == 1 {
-            format!("vor 1 {one}")
-        } else {
-            format!("vor {n} {many}")
-        }
-    };
     const MIN: u64 = 60;
     const HOUR: u64 = 60 * MIN;
     const DAY: u64 = 24 * HOUR;
     match s {
-        _ if s < MIN => "gerade eben".into(),
-        _ if s < HOUR => unit(s / MIN, "Minute", "Minuten"),
-        _ if s < DAY => unit(s / HOUR, "Stunde", "Stunden"),
-        _ if s < 2 * DAY => "gestern".into(),
-        _ if s < 7 * DAY => unit(s / DAY, "Tag", "Tagen"),
-        _ if s < 30 * DAY => unit(s / (7 * DAY), "Woche", "Wochen"),
-        _ if s < 365 * DAY => unit(s / (30 * DAY), "Monat", "Monaten"),
-        _ => unit(s / (365 * DAY), "Jahr", "Jahren"),
+        _ if s < MIN => Ago::JustNow,
+        _ if s < HOUR => Ago::Minutes(s / MIN),
+        _ if s < DAY => Ago::Hours(s / HOUR),
+        _ if s < 2 * DAY => Ago::Yesterday,
+        _ if s < 7 * DAY => Ago::Days(s / DAY),
+        _ if s < 30 * DAY => Ago::Weeks(s / (7 * DAY)),
+        _ if s < 365 * DAY => Ago::Months(s / (30 * DAY)),
+        _ => Ago::Years(s / (365 * DAY)),
     }
 }
 
@@ -630,19 +636,19 @@ pub mod tests {
     }
 
     #[test]
-    fn ago_reads_like_german() {
+    fn ago_rounds_to_the_largest_unit() {
         let now = 100_000_000;
-        assert_eq!(ago(now, now - 5), "gerade eben");
-        assert_eq!(ago(now, now - 60), "vor 1 Minute");
-        assert_eq!(ago(now, now - 59 * 60), "vor 59 Minuten");
-        assert_eq!(ago(now, now - 3600), "vor 1 Stunde");
-        assert_eq!(ago(now, now - 5 * 3600), "vor 5 Stunden");
-        assert_eq!(ago(now, now - 30 * 3600), "gestern");
-        assert_eq!(ago(now, now - 3 * 86_400), "vor 3 Tagen");
-        assert_eq!(ago(now, now - 7 * 86_400), "vor 1 Woche");
-        assert_eq!(ago(now, now - 20 * 86_400), "vor 2 Wochen");
-        assert_eq!(ago(now, now - 40 * 86_400), "vor 1 Monat");
-        assert_eq!(ago(now, now - 400 * 86_400), "vor 1 Jahr");
-        assert_eq!(ago(now, now + 100), "gerade eben", "Uhr zurückgestellt");
+        assert_eq!(ago(now, now - 5), Ago::JustNow);
+        assert_eq!(ago(now, now - 60), Ago::Minutes(1));
+        assert_eq!(ago(now, now - 59 * 60), Ago::Minutes(59));
+        assert_eq!(ago(now, now - 3600), Ago::Hours(1));
+        assert_eq!(ago(now, now - 5 * 3600), Ago::Hours(5));
+        assert_eq!(ago(now, now - 30 * 3600), Ago::Yesterday);
+        assert_eq!(ago(now, now - 3 * 86_400), Ago::Days(3));
+        assert_eq!(ago(now, now - 7 * 86_400), Ago::Weeks(1));
+        assert_eq!(ago(now, now - 20 * 86_400), Ago::Weeks(2));
+        assert_eq!(ago(now, now - 40 * 86_400), Ago::Months(1));
+        assert_eq!(ago(now, now - 400 * 86_400), Ago::Years(1));
+        assert_eq!(ago(now, now + 100), Ago::JustNow, "Uhr zurückgestellt");
     }
 }

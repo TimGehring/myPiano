@@ -79,25 +79,12 @@ fn nudge(value: u32, by: i32, min: u32, max: u32) -> u32 {
     (i64::from(value) + i64::from(by)).clamp(i64::from(min), i64::from(max)) as u32
 }
 
-/// Was „Tempo steigern“ gerade zeigt.
+/// Was „Tempo steigern“ gerade zeigt (der Text dazu kommt aus der App: „Durchlauf 3 · 70 % →
+/// 100 %“ bzw. „Durchlauf 9 · Zieltempo erreicht“).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RampStatus {
     Running { pass: u32, pct: f32, target: u32 },
     Reached { pass: u32, target: u32 },
-}
-
-impl RampStatus {
-    /// „Durchlauf 3 · 70 % → 100 %“ bzw. „Durchlauf 9 · Zieltempo erreicht“.
-    pub fn text(&self) -> String {
-        match *self {
-            RampStatus::Running { pass, pct, target } => {
-                format!("Durchlauf {pass} · {} % → {target} %", pct.round())
-            }
-            RampStatus::Reached { pass, .. } => {
-                format!("Durchlauf {pass} · Zieltempo erreicht")
-            }
-        }
-    }
 }
 
 /// „Tempo steigern“: nach jedem Loop-Durchlauf um `step_pct`, bis `target_pct` erreicht ist.
@@ -212,14 +199,25 @@ mod tests {
     fn steps_up_each_pass_until_the_target() {
         let mut r = TempoRamp::new(RampSettings::default(), 100.0);
         assert_eq!(r.configure(on()), Some(60.0));
-        assert_eq!(r.status().text(), "Durchlauf 1 · 60 % → 100 %");
+        let running = |pass, pct| RampStatus::Running {
+            pass,
+            pct,
+            target: 100,
+        };
+        assert_eq!(r.status(), running(1, 60.0));
         for want in [65.0, 70.0, 75.0, 80.0, 85.0, 90.0, 95.0] {
             assert_eq!(r.pass_done(None), Some(want));
         }
-        assert_eq!(r.status().text(), "Durchlauf 8 · 95 % → 100 %");
+        assert_eq!(r.status(), running(8, 95.0));
         assert_eq!(r.pass_done(None), Some(100.0));
         assert!(r.reached());
-        assert_eq!(r.status().text(), "Durchlauf 9 · Zieltempo erreicht");
+        assert_eq!(
+            r.status(),
+            RampStatus::Reached {
+                pass: 9,
+                target: 100
+            }
+        );
         assert_eq!(r.pass_done(None), None);
         assert_eq!(r.pass(), 10);
     }

@@ -365,11 +365,8 @@ pub fn bar_labels(
 /// Sync-Test: Latenz-Ausgleich groß über der Roll, mit Tastenhinweis.
 pub(super) fn sync_latency(s: &State, width: f32, roll_h: f32) -> El {
     let (value, hint) = match s.playing_latency() {
-        Some(ms) => (format!("{ms:.0} ms"), "↑ / ↓  ±1 ms   ·   Shift  ±10 ms"),
-        None => (
-            "–".to_owned(),
-            "nur mit MIDI-Ausgang als Klangquelle (Menü am Gerät)",
-        ),
+        Some(ms) => (format!("{ms:.0} ms"), s.texts().sound.latency_keys),
+        None => ("–".to_owned(), s.texts().sound.latency_no_output),
     };
     let panel = col()
         .key("sync-latency")
@@ -380,7 +377,7 @@ pub(super) fn sync_latency(s: &State, width: f32, roll_h: f32) -> El {
         .radius(st::RADIUS_SEGMENT)
         .fill(rgba(st::BLACK, 0.55))
         .child(
-            text("Latenz-Ausgleich")
+            text(s.texts().sound.latency)
                 .font(st::BODY_MEDIUM)
                 .color(rgb(st::TEXT_2)),
         )
@@ -447,7 +444,7 @@ fn reconnect_button(s: &State) -> El {
     let btn = el()
         .key("reconnect")
         .role("button")
-        .label("Erneut verbinden")
+        .label(s.texts().sound.reconnect)
         .focusable(true)
         .h(24.0)
         .px(10.0)
@@ -455,7 +452,7 @@ fn reconnect_button(s: &State) -> El {
         .center()
         .border(1.0, rgba(st::NOTICE_TEXT, 0.6))
         .child(
-            text("Erneut verbinden")
+            text(s.texts().sound.reconnect)
                 .font(st::BODY_MEDIUM)
                 .color(rgb(st::NOTICE_TEXT)),
         );
@@ -467,8 +464,8 @@ fn reconnect_button(s: &State) -> El {
             s,
             "reconnect",
             Hint::new(
-                format!("„{port}“ ist wieder da"),
-                "Klick, um wieder über das Gerät zu spielen.",
+                (s.texts().sound.port_back)(&port),
+                s.texts().sound.port_back_body,
             ),
         )
     } else {
@@ -477,8 +474,8 @@ fn reconnect_button(s: &State) -> El {
             s,
             "reconnect",
             Hint::new(
-                format!("„{port}“ ist nicht angeschlossen"),
-                "Steck das Gerät wieder ein, dann geht es hier weiter.",
+                (s.texts().sound.port_missing)(&port),
+                s.texts().sound.port_missing_body,
             ),
         )
     }

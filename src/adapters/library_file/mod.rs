@@ -7,12 +7,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::library::Library;
-use crate::ports::LibraryStore;
 pub use crate::ports::Loaded;
+use crate::ports::{LibraryNotice, LibraryProblem, LibraryStore};
 
 mod json;
 
-pub use json::{from_json, song_key, to_json};
+pub use json::{LoadError, from_json, song_key, to_json};
 
 pub const FILE: &str = "library.json";
 /// Umgebungsvariable für einen anderen Ordner der Bibliothek (Prüfläufe).
@@ -137,7 +137,8 @@ impl Store {
                         writable: true,
                     };
                 }
-                Err(e) => e.to_string(),
+                Err(LoadError::Corrupt(why)) => LibraryProblem::Corrupt(why),
+                Err(LoadError::TooNew(schema)) => LibraryProblem::TooNew(schema),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Loaded {
@@ -146,25 +147,19 @@ impl Store {
                     writable: true,
                 };
             }
-            Err(e) => format!("nicht lesbar ({e})"),
+            Err(e) => LibraryProblem::Unreadable(e.to_string()),
         };
-        eprintln!("Bibliothek {}: {why}", self.file().display());
-        let (notice, writable) = match fs::rename(self.file(), self.backup()) {
-            Ok(()) => (
-                format!("Bibliothek {why}: als {BACKUP} gesichert, Einstellungen beginnen neu."),
-                true,
-            ),
-            Err(e) => (
-                format!(
-                    "Bibliothek {why} und nicht gesichert ({e}): Einstellungen werden nicht \
-                     gespeichert."
-                ),
-                false,
-            ),
-        };
+        eprintln!("Bibliothek {}: {why:?}", self.file().display());
+        let backup = fs::rename(self.file(), self.backup())
+            .map(|()| BACKUP.to_string())
+            .map_err(|e| e.to_string());
+        let writable = backup.is_ok();
         Loaded {
             library: Library::default(),
-            notice: Some(notice),
+            notice: Some(LibraryNotice {
+                problem: why,
+                backup,
+            }),
             writable,
         }
     }
@@ -495,7 +490,7 @@ mod tests {
         let loaded = store.load();
         assert_eq!(loaded.library, Library::default());
         assert!(loaded.writable);
-        let notice = loaded.notice.unwrap();
+        let notice = (crate::i18n::DE.errors.library)(&loaded.notice.unwrap());
         assert!(notice.contains("beschädigt"), "{notice}");
         assert!(notice.contains(BACKUP), "{notice}");
         assert_eq!(fs::read_to_string(store.backup()).unwrap(), "{ kaputt");
@@ -514,7 +509,7 @@ mod tests {
         fs::write(store.file(), newer).unwrap();
         let loaded = store.load();
         assert_eq!(loaded.library, Library::default());
-        let notice = loaded.notice.unwrap();
+        let notice = (crate::i18n::DE.errors.library)(&loaded.notice.unwrap());
         assert!(notice.contains("neueren"), "{notice}");
         assert_eq!(fs::read_to_string(store.backup()).unwrap(), newer);
     }

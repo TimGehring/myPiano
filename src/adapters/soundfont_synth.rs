@@ -72,7 +72,7 @@ pub fn load_soundfont(path: &Path) -> Result<LoadedFont, String> {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
     let font = SoundFont::new(&mut BufReader::new(file))
-        .map_err(|e| format!("{name}: keine lesbare SF2-Datei ({e:?})"))?;
+        .map_err(|e| (crate::i18n::current().errors.unreadable_sf2)(&name, &format!("{e:?}")))?;
     Ok(LoadedFont {
         font: Arc::new(font),
         name,

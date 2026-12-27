@@ -103,6 +103,7 @@ pub(crate) fn initial_state(
         let (library, notice, writable) = loaded.map_or((Library::default(), None, false), |l| {
             (l.library, l.notice, l.writable)
         });
+        let notice = notice.map(|n| (s.texts().errors.library)(&n));
         s.attach_library(library, store.filter(|_| writable), notice);
     }
     if sync_test {

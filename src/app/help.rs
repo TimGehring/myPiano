@@ -198,7 +198,10 @@ impl State {
                 .as_ref()
                 .map(|f| f.name.clone())
                 .or_else(|| self.fonts.wanted_file().map(|f| f.name.clone()))
-                .map_or_else(|| "der SoundFont".to_owned(), |f| self.font_title(&f));
+                .map_or_else(
+                    || self.texts().menus.the_soundfont.to_owned(),
+                    |f| self.font_title(&f),
+                );
             return ChipState::Lost {
                 port: port.clone(),
                 font,

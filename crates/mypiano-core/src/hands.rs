@@ -634,14 +634,6 @@ impl HandMode {
     /// Reihenfolge im Segment-Control.
     pub const ALL: [HandMode; 3] = [HandMode::Right, HandMode::Left, HandMode::Both];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            HandMode::Right => "Rechte Hand",
-            HandMode::Left => "Linke Hand",
-            HandMode::Both => "Beide",
-        }
-    }
-
     /// Stabiler Schlüssel fürs UI.
     pub fn key(self) -> &'static str {
         match self {

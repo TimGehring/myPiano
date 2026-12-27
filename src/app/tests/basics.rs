@@ -506,7 +506,7 @@ fn space_plays_even_when_a_button_has_focus() {
 #[test]
 fn missing_audio_shows_a_notice_and_still_plays() {
     let mut rt = window_runtime();
-    assert_eq!(notice(&rt).as_deref(), Some(LOADING_NOTICE));
+    assert_eq!(notice(&rt).as_deref(), Some(crate::i18n::DE.sound.loading));
     rt.state.toggle_play();
     rt.state
         .install_clock(Err("keine SoundFont (*.sf2) in /x".into()));

@@ -53,9 +53,6 @@ pub(crate) fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
     })
 }
 
-/// Hinweis, solange die SoundFont im Hintergrund lädt.
-pub(crate) const LOADING_NOTICE: &str = "Lädt Klänge…";
-
 /// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), Stream
 /// starten. Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
 pub(crate) fn load_audio(
@@ -172,7 +169,7 @@ impl State {
         let song = self.song.clone();
         let source = self.font_source();
         if self.font.is_none() {
-            self.audio_notice = Some(LOADING_NOTICE.to_string());
+            self.audio_notice = Some(self.texts().sound.loading.to_string());
         }
         self.fonts.loading = match &source {
             FontSource::Reuse(_) | FontSource::Missing(_) => None,
@@ -184,7 +181,10 @@ impl State {
         let starters = (self.starter, self.midi_starter);
         match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starters)) {
             Ok(reply) => self.audio_load = Some(reply),
-            Err(e) => self.install_audio(Err(format!("Laden nicht gestartet: {e}"))),
+            Err(e) => {
+                let reason = (self.texts().sound.load_not_started)(&e.to_string());
+                self.install_audio(Err(reason))
+            }
         }
     }
 
@@ -195,7 +195,7 @@ impl State {
         if let Some(src) = self.fonts.import.take() {
             return match self.fonts.dir.clone() {
                 Some(dir) => FontSource::Import { src, dir },
-                None => FontSource::Missing("kein SoundFont-Ordner".into()),
+                None => FontSource::Missing(self.texts().sound.no_font_dir.into()),
             };
         }
         if let Some(port) = self.fonts.wanted_output() {
@@ -212,8 +212,8 @@ impl State {
                 _ => FontSource::Path(path),
             },
             None => FontSource::Missing(match &self.fonts.dir {
-                Some(dir) => format!("keine SoundFont (*.sf2) in {}", dir.display()),
-                None => "kein SoundFont-Ordner".into(),
+                Some(dir) => (self.texts().sound.no_font_in)(&dir.display().to_string()),
+                None => self.texts().sound.no_font_dir.into(),
             }),
         }
     }
@@ -224,7 +224,8 @@ impl State {
             return false;
         };
         self.audio_load = None;
-        let result = result.unwrap_or_else(|e| Err(format!("Laden abgebrochen ({e:?})")));
+        let aborted = self.texts().sound.load_aborted;
+        let result = result.unwrap_or_else(|e| Err(aborted(&format!("{e:?}"))));
         self.install_audio(result);
         true
     }
@@ -259,8 +260,7 @@ impl State {
             {
                 eprintln!("MIDI-Ausgang: {reason}");
                 self.fonts.drop_output();
-                self.output_notice =
-                    Some(format!("{reason} – Klangquelle zurück auf die SoundFont"));
+                self.output_notice = Some((self.texts().sound.output_fallback)(&reason));
                 if !self.audio_live || self.output.is_some() {
                     self.fonts.load_kind = LoadKind::Start;
                     self.reload_font_if_needed();
@@ -288,8 +288,10 @@ impl State {
                     self.fonts.refresh();
                     self.fonts.choose(font.name.clone());
                 }
-                self.fonts
-                    .set_notice(soundfonts::missing_notice(&output.missing));
+                self.fonts.set_notice(
+                    (!output.missing.is_empty())
+                        .then(|| (self.texts().sound.instruments_missing)(output.missing.len())),
+                );
                 self.font = Some(font);
                 self.output = None;
                 self.input.slot.exclude(None);
@@ -305,8 +307,8 @@ impl State {
                     let name = font.name.clone();
                     self.fonts.choose(name);
                 }
-                self.fonts
-                    .set_notice(Some(format!("SoundFont nicht geladen: {reason}")));
+                let notice = (self.texts().sound.font_not_loaded)(&reason);
+                self.fonts.set_notice(Some(notice));
             }
             Err(reason) => self.install_clock(Err(reason)),
         }
@@ -340,9 +342,7 @@ impl State {
             }
             Err(reason) => {
                 eprintln!("Audio aus: {reason}");
-                self.audio_notice = Some(format!(
-                    "Ohne Ton: {reason}. SoundFont per --soundfont PFAD angeben."
-                ));
+                self.audio_notice = Some((self.texts().sound.no_sound)(&reason));
             }
         }
         self.clock_changed();

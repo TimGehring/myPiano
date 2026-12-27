@@ -10,6 +10,7 @@ use super::*;
 pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
     let panel_w = st::START_PANEL_W.min(m.stage_w - 48.0).max(200.0);
     let panel_h = (m.roll_h - 48.0).max(0.0);
+    let t = &s.texts().songs;
     let header = row()
         .w_full()
         .gap(12.0)
@@ -19,16 +20,12 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(
-                    text("Zuletzt geöffnet")
-                        .font(st::HEADING)
-                        .color(rgb(st::TEXT)),
-                )
+                .child(text(t.recent).font(st::HEADING).color(rgb(st::TEXT)))
                 .child(
                     text(if s.touch {
-                        "Song wählen oder öffnen"
+                        t.drop_hint_touch
                     } else {
-                        "Song wählen, öffnen oder eine MIDI-Datei ins Fenster ziehen"
+                        t.drop_hint
                     })
                     .key("drop-hint")
                     .font(st::SMALL)
@@ -36,7 +33,7 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
                     .truncate(),
                 ),
         )
-        .child(open_button(s, "start-open", Some("Öffnen…")));
+        .child(open_button(s, "start-open", Some(t.open_ellipsis)));
     let mut list = col().key("recent-list").w_full().gap(4.0);
     for (i, item) in s.recent.iter().enumerate() {
         list = list.child(recent_row(s, i, item));
@@ -50,11 +47,7 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
                 .items_center()
                 .radius(st::RADIUS_CONTROL)
                 .border(1.0, rgb(st::BORDER))
-                .child(
-                    text("Noch keine Songs geöffnet")
-                        .font(st::BODY)
-                        .color(rgb(st::TEXT_2)),
-                ),
+                .child(text(t.no_recent).font(st::BODY).color(rgb(st::TEXT_2))),
         );
     }
     let panel = col().w(panel_w).h(panel_h).gap(16.0).child(header).child(
@@ -81,6 +74,7 @@ pub(super) fn start_screen(s: &State, m: &Metrics) -> El {
 /// Datei, ist die Zeile ausgegraut und hat stattdessen „nicht gefunden“ und Entfernen.
 pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
     let title_color = if item.missing { st::TEXT_3 } else { st::TEXT };
+    let t = &s.texts().songs;
     let names = col()
         .grow(1.0)
         .min_w(0.0)
@@ -118,7 +112,7 @@ pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
         let line = line
             .border(1.0, rgb(st::BORDER))
             .child(
-                text("nicht gefunden")
+                text(t.not_found)
                     .key(format!("recent-missing-{i}"))
                     .font(st::SMALL)
                     .color(rgb(st::TEXT_3)),
@@ -127,7 +121,7 @@ pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
                 icon_button(
                     s,
                     format!("recent-remove-{i}"),
-                    format!("{} aus der Liste entfernen", item.title),
+                    (t.remove_from_list)(&item.title),
                     &icons::CLOSE,
                     if s.touch {
                         st::TOUCH_TARGET
@@ -143,16 +137,12 @@ pub(super) fn recent_row(s: &State, i: usize, item: &RecentItem) -> El {
             line,
             s,
             &row_key,
-            Hint::new(
-                "Datei nicht gefunden",
-                "Sie wurde verschoben oder gelöscht. Entferne sie mit × aus der Liste oder öffne \
-                 sie neu über „Öffnen…“.",
-            ),
+            Hint::new(t.file_missing_title, t.file_missing_body),
         )
     } else {
         let path = item.path.clone();
         line.role("button")
-            .label(format!("{} öffnen", item.title))
+            .label((t.open_title)(&item.title))
             .focusable(true)
             .fill(rgb(st::SURFACE_2))
             .hover(rgba(st::WHITE, st::HOVER_ALPHA))

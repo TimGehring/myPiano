@@ -146,28 +146,31 @@ fn stepper(
     (min, max): (u32, u32),
     unit: u32,
 ) -> El {
-    let (key, label) = match field {
-        RampField::Start => ("ramp-start", "Start"),
-        RampField::Target => ("ramp-target", "Ziel"),
-        RampField::Step => ("ramp-step", "Schritt"),
+    let t = &s.texts().aids;
+    let label = (t.field)(field);
+    let key = match field {
+        RampField::Start => "ramp-start",
+        RampField::Target => "ramp-target",
+        RampField::Step => "ramp-step",
     };
     let button = |up: bool| {
         let key = format!("{key}-{}", if up { "up" } else { "down" });
         let caption = if up { "+" } else { "−" };
-        let name = format!("{label} {}", if up { "höher" } else { "tiefer" });
+        let name = if up {
+            (t.step_up)(label)
+        } else {
+            (t.step_down)(label)
+        };
         let at_bound = if up { value >= max } else { value <= min };
         if at_bound {
-            let edge = if up { "Höchster" } else { "Tiefster" };
+            let edge = if up { t.max_reached } else { t.min_reached };
             let limit = if up { max } else { min };
             disabled_text_button(
                 c,
                 s,
                 &key,
                 &name,
-                Hint::new(
-                    format!("{edge} Wert erreicht"),
-                    format!("{label}: {limit} % ist die Grenze."),
-                ),
+                Hint::new(edge, (t.limit)(label, limit)),
                 caption,
             )
         } else {
@@ -177,16 +180,17 @@ fn stepper(
                 s,
                 &key,
                 &name,
-                Hint::short(format!(
-                    "{label} um {unit} % {}",
-                    if up { "höher" } else { "tiefer" }
-                )),
+                Hint::short(if up {
+                    (t.nudge_up)(label, unit)
+                } else {
+                    (t.nudge_down)(label, unit)
+                }),
                 caption,
             )
             .on_press(move |s: &mut State| s.nudge_ramp(field, by))
         }
     };
-    let shown = format!("{value} %");
+    let shown = (t.percent)(value);
     let (row_h, gap, label_font, value_w, value_font) = if c.touch {
         (
             st::TOUCH_TARGET,
@@ -226,11 +230,12 @@ fn stepper(
 /// Übe-Hilfen: Kopf mit „i“, Vorzähler (Segment, „vor jedem Loop-Durchlauf“), Tempo steigern
 /// (Schalter, Stepper, „nur wenn fehlerfrei“), Kontext-Satz.
 pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
+    let t = &s.texts().aids;
     let heading = row()
         .w_full()
         .items_center()
         .child(
-            text("Übe-Hilfen")
+            text(t.heading)
                 .font(if c.touch { st::TOUCH_LABEL } else { st::SMALL })
                 .color(rgb(st::TEXT_3))
                 .grow(1.0),
@@ -245,14 +250,14 @@ pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
     let bars = s.aids.count_in.bars;
     let pick: fn(&mut State, usize) = |s, i| s.set_count_in_bars(i as u32);
     let options = [
-        ("count-in-off", "Aus"),
-        ("count-in-1", "1 Takt"),
-        ("count-in-2", "2 Takte"),
+        ("count-in-off", t.off),
+        ("count-in-1", t.one_bar),
+        ("count-in-2", t.two_bars),
     ];
     let count_in = segments(
         c,
         "count-in",
-        "Vorzähler",
+        t.count_in,
         options
             .iter()
             .enumerate()
@@ -273,7 +278,7 @@ pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
             .gap(8.0)
             .items_center()
             .child(
-                text("Vorzähler")
+                text(t.count_in)
                     .font(if c.touch { st::TOUCH_LABEL } else { st::SMALL })
                     .color(rgb(st::TEXT_3))
                     .w(if c.touch { 80.0 } else { st::AIDS_LABEL_W }),
@@ -287,7 +292,7 @@ pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
             s,
             Switch {
                 key: "count-in-each",
-                label: "vor jedem Loop-Durchlauf",
+                label: t.each_pass,
                 on: each,
                 enabled: true,
                 why: Hint::short(""),
@@ -299,7 +304,13 @@ pub(super) fn aids_panel(c: Ctl, s: &State) -> El {
     let ramp = s.aids.ramp.settings;
     panel = ramp_rows(c, s, panel);
 
-    if let Some(context) = aids_context(s.aids.count_in, ramp.on, s.ramp_status(), s.keys_known()) {
+    if let Some(context) = aids_context(
+        s.texts(),
+        s.aids.count_in,
+        ramp.on,
+        s.ramp_status(),
+        s.keys_known(),
+    ) {
         panel = panel.child(context_box(c, "aids-context", &context));
     }
     panel
@@ -345,7 +356,13 @@ pub(super) fn ramp_section(s: &State) -> El {
         bars: 0,
         ..s.aids.count_in
     };
-    if let Some(context) = aids_context(no_count_in, ramp.on, s.ramp_status(), s.keys_known()) {
+    if let Some(context) = aids_context(
+        s.texts(),
+        no_count_in,
+        ramp.on,
+        s.ramp_status(),
+        s.keys_known(),
+    ) {
         section = section.child(context_box(c, "ramp-context", &context));
     }
     section
@@ -354,26 +371,19 @@ pub(super) fn ramp_section(s: &State) -> El {
 /// Tempo steigern: Schalter, bei an Start/Ziel/Schritt und „nur wenn fehlerfrei“.
 fn ramp_rows(c: Ctl, s: &State, mut panel: El) -> El {
     let ramp = s.aids.ramp.settings;
+    let t = &s.texts().aids;
     panel = panel.child(switch_row(
         c,
         s,
         Switch {
             key: "ramp",
-            label: "Tempo steigern",
+            label: t.ramp,
             on: ramp.on,
             enabled: ramp.on || s.ramp_available(),
             why: if s.keys_known() {
-                Hint::new(
-                    "Setze einen Loop mit A und B",
-                    "Tempo steigern macht jeden Loop-Durchlauf etwas schneller. Ohne Loop gibt es \
-                     keine Durchläufe.",
-                )
+                Hint::new(t.ramp_why_keys_title, t.ramp_why_keys_body)
             } else {
-                Hint::new(
-                    "Setze zuerst einen Loop",
-                    "Halte die Fortschrittsleiste gedrückt, dann zieh die Griffe A und B. Ohne Loop \
-                     gibt es keine Durchläufe.",
-                )
+                Hint::new(t.ramp_why_touch_title, t.ramp_why_touch_body)
             },
             action: State::toggle_ramp,
         },
@@ -409,14 +419,10 @@ fn ramp_rows(c: Ctl, s: &State, mut panel: El) -> El {
                 s,
                 Switch {
                     key: "ramp-clean",
-                    label: "nur wenn fehlerfrei",
+                    label: t.clean_only,
                     on: ramp.clean_only,
                     enabled: s.ramp_clean_available(),
-                    why: Hint::new(
-                        "Braucht ein MIDI-Keyboard",
-                        "Nur mit Keyboard weiß myPiano, ob ein Durchlauf fehlerfrei war. Ohne \
-                         steigt das Tempo nach jedem Durchlauf.",
-                    ),
+                    why: Hint::new(t.clean_why_title, t.clean_why_body),
                     action: State::toggle_ramp_clean,
                 },
             ));

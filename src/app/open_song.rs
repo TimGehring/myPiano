@@ -84,7 +84,12 @@ impl State {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("{}: {e}", path.display());
-                self.song_notice = Some(format!("{} nicht geöffnet: {e}", title_of(path)));
+                let t = &self.texts().songs;
+                let why = match &e {
+                    song::LoadError::Io(e) => (t.unreadable)(&e.to_string()),
+                    song::LoadError::Midi(e) => (t.not_midi)(&e.to_string()),
+                };
+                self.song_notice = Some((t.not_opened)(&title_of(path), &why));
                 return;
             }
         };

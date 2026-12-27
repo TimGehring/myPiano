@@ -16,7 +16,6 @@ use rune::{
 use crate::hands::HandMode;
 use crate::icons;
 use crate::keys::{KeyLayout, is_black};
-use crate::platform;
 use crate::song::mix::Preset;
 use crate::soundfonts;
 use crate::style::{self as st, rgb, rgba};
@@ -45,9 +44,9 @@ use keyboard::*;
 pub use menus::*;
 use progress::*;
 use roll::*;
-#[cfg(test)]
-pub use shortcuts::shortcut_rows;
 use shortcuts::*;
+#[cfg(test)]
+pub use shortcuts::{shortcut_caps, shortcut_rows};
 #[cfg(test)]
 pub use sidebar::practice_context;
 use sidebar::*;

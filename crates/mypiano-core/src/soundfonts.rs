@@ -125,15 +125,6 @@ pub fn missing_instruments(voices: &[Voice], presets: &[(i32, i32)]) -> Vec<Stri
     missing
 }
 
-/// Kurzer Hinweis zu fehlenden Instrumenten, `None` wenn alle da sind.
-pub fn missing_notice(missing: &[String]) -> Option<String> {
-    match missing.len() {
-        0 => None,
-        1 => Some("1 Instrument fehlt in dieser SoundFont".into()),
-        n => Some(format!("{n} Instrumente fehlen in dieser SoundFont")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,15 +167,6 @@ mod tests {
             missing_instruments(&voices, &gm).is_empty(),
             "Kit 25 → 128:0"
         );
-        assert_eq!(
-            missing_notice(&missing_instruments(&voices, &piano_only)).as_deref(),
-            Some("2 Instrumente fehlen in dieser SoundFont")
-        );
-        assert_eq!(
-            missing_notice(&["Violine".into()]).as_deref(),
-            Some("1 Instrument fehlt in dieser SoundFont")
-        );
-        assert_eq!(missing_notice(&[]), None);
         // Stimmen ohne Noten zählen nicht.
         let mut silent = voice(1, Some(40));
         silent.note_count = 0;

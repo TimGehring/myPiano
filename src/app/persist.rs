@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Anfang des Hinweises, wenn die Bibliothek nicht geschrieben werden konnte.
-pub(crate) const SAVE_FAILED: &str = "Einstellungen nicht gespeichert";
-
 /// Ein Eintrag der Liste „Zuletzt geöffnet“, fertig für die Anzeige.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecentItem {
@@ -223,10 +220,10 @@ impl State {
             Ok(()) => self
                 .library_notice
                 .clone()
-                .filter(|n| !n.starts_with(SAVE_FAILED)),
+                .filter(|n| !n.starts_with(self.texts().songs.save_failed)),
             Err(e) => {
                 eprintln!("{}: {e}", store.file().display());
-                Some(format!("{SAVE_FAILED}: {e}"))
+                Some(format!("{}: {e}", self.texts().songs.save_failed))
             }
         };
         let changed = next != self.library_notice;
@@ -245,10 +242,9 @@ impl State {
                 key: e.key.clone(),
                 title: e.title.clone(),
                 path: e.path.clone(),
-                detail: format!(
-                    "{} · zuletzt geübt {}",
-                    crate::timeline::format_time(e.duration_s.ceil() as u32),
-                    library::ago(now, e.last_opened)
+                detail: (self.texts().songs.recent_detail)(
+                    &crate::timeline::format_time(e.duration_s.ceil() as u32),
+                    library::ago(now, e.last_opened),
                 ),
                 missing: !e.path.is_file(),
             })
@@ -260,7 +256,7 @@ impl State {
     /// (`NotRunning`); `setup` ruft es deshalb noch einmal.
     pub(crate) fn update_menu(&self) {
         if let Some(handle) = &self.menu
-            && let Err(e) = handle.set_menu(menu::items(&self.recent))
+            && let Err(e) = handle.set_menu(menu::items(self.texts(), &self.recent))
             && !matches!(e, rune::MenuError::NotRunning)
         {
             eprintln!("Menü: {e:?}");

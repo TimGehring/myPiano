@@ -153,7 +153,7 @@ fn every_grayed_out_control_explains_itself() {
     let mut rt = runtime();
     change(&mut rt, |s| {
         s.lost_output = Some("MB PRO.DX".into());
-        s.output_notice = Some(output_lost_notice("MB PRO.DX"));
+        s.output_notice = Some((crate::i18n::DE.sound.output_lost)("MB PRO.DX"));
     });
     assert!(element(&rt, "reconnect").disabled);
     check(&mut rt, "Ausgang getrennt");
@@ -189,7 +189,7 @@ fn the_chip_says_what_is_missing_and_what_to_do() {
         ChipState::PressKey("Digital Piano".into())
     );
     assert_eq!(chip(&rt), "Digital Piano – Taste drücken");
-    let hint = ui::chip_hint(&rt.state.chip_state());
+    let hint = ui::chip_hint(&crate::i18n::DE, &rt.state.chip_state());
     assert_eq!(hint.title, "Noch nicht verbunden");
     assert!(hint.body.starts_with("Drück eine Taste am „Digital Piano“"));
     assert!(element(&rt, "wait").disabled, "Sanduhr gedimmt");
@@ -227,9 +227,12 @@ fn the_chip_shows_a_loading_sound_source() {
         rt.state.chip_state(),
         ChipState::Loading(rt.state.font_title("chip-b.sf2"))
     );
-    let hint = ui::chip_hint(&rt.state.chip_state());
+    let hint = ui::chip_hint(&crate::i18n::DE, &rt.state.chip_state());
     assert_eq!(hint.title, "Neue Klänge werden geladen");
-    assert_eq!(ui::chip_text(&rt.state.chip_state()).1, Some("lädt…"));
+    assert_eq!(
+        ui::chip_text(&crate::i18n::DE, &rt.state.chip_state()).1,
+        Some("lädt…")
+    );
     wait_loaded(&mut rt);
     assert_eq!(rt.state.chip_state(), ChipState::NoInput);
 }
@@ -261,7 +264,7 @@ fn a_lost_midi_output_turns_the_chip_red_and_offers_to_reconnect() {
         }
     );
     assert_eq!(chip(&rt), "Modul C getrennt");
-    let hint = ui::chip_hint(&state);
+    let hint = ui::chip_hint(&crate::i18n::DE, &state);
     assert_eq!(hint.title, "MIDI-Ausgang nicht mehr erreichbar");
     assert!(hint.body.contains("Steck das Gerät wieder ein"));
     assert!(element(&rt, "reconnect").disabled, "Gerät noch weg");
@@ -321,9 +324,13 @@ fn the_context_sentence_follows_the_practice_mode() {
         ),
     ];
     for (mode, wait, want) in cases {
-        assert_eq!(plain_text(&practice_context(mode, wait)), want, "{mode:?}");
+        assert_eq!(
+            plain_text(practice_context(&crate::i18n::DE, mode, wait)),
+            want,
+            "{mode:?}"
+        );
     }
-    assert!(practice_context(HandMode::Right, false).contains("**rechte Hand**"));
+    assert!(practice_context(&crate::i18n::DE, HandMode::Right, false).contains("**rechte Hand**"));
 
     // Im Fenster: folgt Modus und Warte-Modus.
     let mut rt = piano_runtime();
@@ -447,7 +454,7 @@ fn the_welcome_screen_shows_only_with_an_empty_library() {
     assert!(rt.find("welcome").is_none());
 
     // Menü Hilfe → Erste Schritte.
-    let menu = menu::items(&rt.state.recent);
+    let menu = menu::items(&crate::i18n::DE, &rt.state.recent);
     let welcome = menu.iter().find(|m| m.title() == "Erste Schritte").unwrap();
     rt.update(|s, tx| {
         welcome.invoke(s, tx);
@@ -503,11 +510,14 @@ fn all_keys() -> Vec<KeyEvent> {
 fn every_bound_key_is_listed_in_the_shortcut_overview() {
     let listed: Vec<String> = Group::ALL
         .into_iter()
-        .flat_map(ui::shortcut_rows)
+        .flat_map(|g| ui::shortcut_rows(&crate::i18n::DE, g))
         .map(|(caps, _)| caps)
         .collect();
     for sc in SHORTCUTS {
-        assert!(listed.contains(&sc.caps.join("  ")), "{sc:?}");
+        assert!(
+            listed.contains(&ui::shortcut_caps(&crate::i18n::DE, sc)),
+            "{sc:?}"
+        );
     }
     let mut rt = runtime();
     for ev in all_keys() {
@@ -547,7 +557,7 @@ fn question_mark_opens_the_shortcut_overview() {
         "HILFE",
         "Leertaste",
         "Play / Pause",
-        crate::platform::OPEN_CAP,
+        crate::i18n::DE.platform.open_cap,
         "Warte-Modus an / aus",
     ] {
         assert!(text.contains(want), "{want} fehlt: {text}");

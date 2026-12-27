@@ -2,6 +2,7 @@
 //! aus Hilfe → Erste Schritte. Ersetzt Fortschrittsleiste, Seitenleiste und Startbildschirm.
 
 use super::*;
+use crate::i18n::Texts;
 
 /// Eine Karte: Nummer, Titel, Etikett rechts, Text, hervorgehoben (der Schritt „jetzt“).
 pub struct Step {
@@ -13,52 +14,44 @@ pub struct Step {
     pub done: bool,
 }
 
-/// Text der ersten Karte: Der Doppelklick geht im Dateimanager des Systems.
-const OPEN_STEP: &str = if cfg!(target_os = "windows") {
-    "Eine MIDI-Datei (.mid) hier hineinziehen oder „Öffnen“ wählen. \
-     Doppelklick im Explorer geht auch."
-} else {
-    "Eine MIDI-Datei (.mid) hier hineinziehen oder „Öffnen“ wählen. \
-     Doppelklick im Finder geht auch."
-};
-
-/// iPad: Öffnen über die Auswahl oder aus der Dateien-App („Teilen“).
-const OPEN_STEP_TOUCH: &str = "Eine MIDI-Datei (.mid) über „Datei auswählen…“ öffnen. Aus der \
-     Dateien-App geht auch „Teilen › myPiano“.";
-
 /// Die drei Schritte; ist schon ein Keyboard verbunden, zeigt Karte 3 ✓ „verbunden“. `touch`:
 /// Texte fürs iPad (kein Ziehen ins Fenster, Panel statt Seitenleiste).
-pub fn welcome_steps(keyboard_connected: bool, touch: bool) -> [Step; 3] {
+pub fn welcome_steps(t: &Texts, keyboard_connected: bool, touch: bool) -> [Step; 3] {
+    let t = &t.songs;
     [
         Step {
-            title: "Song öffnen",
-            tag: "jetzt",
-            text: if touch { OPEN_STEP_TOUCH } else { OPEN_STEP },
+            title: t.step_open,
+            tag: t.tag_now,
+            // Der Doppelklick geht im Dateimanager des Systems.
+            text: if touch {
+                t.step_open_text_touch
+            } else if cfg!(target_os = "windows") {
+                t.step_open_text_windows
+            } else {
+                t.step_open_text
+            },
             current: true,
             done: false,
         },
         Step {
-            title: "Stimmen prüfen",
-            tag: "automatisch",
+            title: t.step_voices,
+            tag: t.tag_automatic,
             text: if touch {
-                "myPiano erkennt das Klavier und zeigt es an. Die Band spielt leise mit. \
-                 Im Panel ☰ kannst du das ändern."
+                t.step_voices_text_touch
             } else {
-                "myPiano erkennt das Klavier und zeigt es an. Die Band spielt leise mit. \
-                 Links in der Seitenleiste kannst du das ändern."
+                t.step_voices_text
             },
             current: false,
             done: false,
         },
         Step {
-            title: "Keyboard anschließen",
+            title: t.step_keyboard,
             tag: if keyboard_connected {
-                "verbunden"
+                t.tag_connected
             } else {
-                "optional"
+                t.tag_optional
             },
-            text: "Mit einem MIDI-Keyboard spielst du mit: Der Warte-Modus hält an, bis du \
-                   die richtige Taste triffst.",
+            text: t.step_keyboard_text,
             current: false,
             done: keyboard_connected,
         },
@@ -135,7 +128,8 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
             st::PROGRESS_H
         };
     let content_w = (m.window_w - 2.0 * 48.0).clamp(280.0, st::WELCOME_MAX_W);
-    let steps = welcome_steps(s.input.device().is_some(), s.touch);
+    let t = &s.texts().songs;
+    let steps = welcome_steps(s.texts(), s.input.device().is_some(), s.touch);
     let side_by_side = content_w >= st::WELCOME_CARDS_ROW_MIN_W;
     let mut cards = if side_by_side {
         row().w_full().gap(16.0).items_start()
@@ -149,7 +143,7 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
     let choose = el()
         .key("welcome-open")
         .role("button")
-        .label("Datei auswählen…")
+        .label(t.choose_file)
         .focusable(true)
         .h(if s.touch { st::TOUCH_TARGET } else { 36.0 })
         .px(16.0)
@@ -159,7 +153,7 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         .hover(rgba(st::BLACK, st::PRIMARY_HOVER_ALPHA))
         .on_press(|s: &mut State, tx: &mut Tx| open_dialog(s, tx))
         .child(
-            text("Datei auswählen…")
+            text(t.choose_file)
                 .font(st::BODY_BOLD)
                 .color(rgb(st::PRIMARY_BTN_TEXT)),
         );
@@ -177,9 +171,9 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         .child(icon(&icons::UPLOAD, 36.0).color(rgb(st::TEXT_2)))
         .child(
             text(if s.touch {
-                "MIDI-Datei öffnen"
+                t.drop_here_touch
             } else {
-                "MIDI-Datei hierher ziehen"
+                t.drop_here
             })
             .font(st::WELCOME_SUBTITLE)
             .color(rgb(st::TEXT)),
@@ -189,10 +183,10 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         .key("welcome-tip")
         .gap(4.0)
         .items_center()
-        .child(text("Tipp: Drück").font(st::SMALL).color(rgb(st::TEXT_3)))
+        .child(text(t.tip_before).font(st::SMALL).color(rgb(st::TEXT_3)))
         .child(keycap("?"))
         .child(
-            text("für alle Tastenkürzel. Diese Übersicht findest du später unter Hilfe → Erste Schritte.")
+            text(t.tip_after)
                 .font(st::SMALL)
                 .color(rgb(st::TEXT_3))
                 .shrink()
@@ -200,17 +194,16 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
                 .wrap(),
         );
     let subtitle = if s.welcome_requested && !s.library.songs.is_empty() {
-        "In drei Schritten zum ersten Üben."
+        t.welcome_subtitle
     } else {
-        "In drei Schritten zum ersten Üben. Diese Übersicht verschwindet, sobald du einen Song \
-         geöffnet hast."
+        t.welcome_subtitle_first
     };
     let mut head = col()
         .w_full()
         .gap(8.0)
         .items_center()
         .child(
-            text("Willkommen bei myPiano")
+            text(t.welcome_title)
                 .key("welcome-title")
                 .font(st::WELCOME_TITLE)
                 .color(rgb(st::TEXT)),
@@ -226,7 +219,7 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
         head = head.child(
             el().key("welcome-close")
                 .role("button")
-                .label("Schließen")
+                .label(t.close)
                 .focusable(true)
                 .h(if s.touch {
                     st::TOUCH_TARGET
@@ -241,13 +234,9 @@ pub(super) fn welcome_screen(s: &State, m: &Metrics) -> El {
                 .hover(rgba(st::WHITE, st::HOVER_ALPHA))
                 .on_press(|s: &mut State| s.close_welcome())
                 .child(
-                    text(if s.keys_known() {
-                        "Schließen (Esc)"
-                    } else {
-                        "Schließen"
-                    })
-                    .font(st::BODY_MEDIUM)
-                    .color(rgb(st::TEXT)),
+                    text(if s.keys_known() { t.close_esc } else { t.close })
+                        .font(st::BODY_MEDIUM)
+                        .color(rgb(st::TEXT)),
                 ),
         );
     }

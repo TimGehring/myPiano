@@ -158,14 +158,6 @@ pub enum Preset {
 impl Preset {
     pub const ALL: [Preset; 3] = [Preset::PianoOnly, Preset::Melody, Preset::All];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Preset::PianoOnly => "Nur Klavier",
-            Preset::Melody => "Melodie",
-            Preset::All => "Alles",
-        }
-    }
-
     /// Stabiler Schlüssel fürs UI.
     pub fn key(self) -> &'static str {
         match self {
@@ -320,8 +312,6 @@ mod tests {
         // Ohne Klavier zeigt „Nur Klavier“ die Melodie.
         let no_piano = voices(&[(0, Some(33), 40.0, 80), (1, Some(40), 76.0, 90)]);
         assert_eq!(Preset::PianoOnly.mix(&no_piano), vec![O, S]);
-        let labels: Vec<_> = Preset::ALL.iter().map(|p| p.label()).collect();
-        assert_eq!(labels, ["Nur Klavier", "Melodie", "Alles"]);
     }
 
     /// Lautsprecher merkt sich die Lautstärke, der Regler hebt Stumm auf, 0 % ist stumm.

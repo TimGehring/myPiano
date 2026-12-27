@@ -257,7 +257,7 @@ fn losing_the_midi_output_pauses_and_falls_back_to_the_soundfont() {
     assert!(!midi.is_playing(), "angehalten");
     assert_eq!(
         rt.state.output_notice.as_deref(),
-        Some(output_lost_notice("Modul B").as_str())
+        Some((crate::i18n::DE.sound.output_lost)("Modul B").as_str())
     );
     wait_loaded(&mut rt);
     assert_eq!(rt.state.output, None);
