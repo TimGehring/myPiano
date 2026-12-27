@@ -9,12 +9,12 @@
 - GitHub Actions (`.github/workflows/ci.yml`): macOS und Windows (MSVC) bauen, testen headless, Clippy, `fmt --check`. Dazu ein Windows-Paket-Job, der `scripts/install.ps1` wirklich ausführt (rune-cli, Paket, Installation, Startprobe, Deinstallation). Wann was läuft: *CI-Läufe* unten.
 - Die Windows-Wege der UI (Menü-Knopf, Fensterknöpfe, Strg+O, zweiter Start) haben Tests, die auf jedem System laufen (`src/app/tests/windows.rs`), weil sie über `State::native_menu` und gesetzte `ChromeInsets` gehen statt über `cfg`.
 
-## CI-Läufe (sparsam)
-Privates Repo mit begrenzten Actions-Minuten (macOS zählt 10×, Windows 2×):
-- **Automatisch** nur der **Windows-Job**, bei `push` auf `main` und nur, wenn sich `src/**`, `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` oder `.github/workflows/**` ändern (reine Doku-Commits lösen nichts aus).
+## CI-Läufe
+Öffentliches Repo seit 27.12.2026, Actions-Minuten kostenlos (vorher privat: macOS zählte 10×, Windows 2×, deshalb lief automatisch nur Windows):
+- **Automatisch** der **macOS- und der Windows-Job**, bei `push` auf `main`, wenn sich `src/**`, `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` oder `.github/workflows/**` ändern (reine Doku-Commits lösen nichts aus).
 - **Von Hand** (`workflow_dispatch`, Jobs einzeln wählbar):
   ```sh
-  gh workflow run ci.yml                                # macOS-Job (Standard)
+  gh workflow run ci.yml                                # macOS-Job (Standard, ohne Push)
   gh workflow run ci.yml -f macos=false -f windows=true # Windows-Job ohne Push
   gh workflow run ci.yml -f macos=false -f package=true # Windows-Paket-Job (rune-cli, install.ps1)
   gh run watch                                          # letzten Lauf verfolgen

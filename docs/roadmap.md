@@ -62,4 +62,5 @@
 - [ ] `HintState` (Tooltip: Hover, Wartezeit, sichtbar) als `rune::machine` statt eigener Felder und Zeitlogik; `scripts/app-audit` meldet die Hover-Zustände in `ui/hint.rs` und `ui/sidebar.rs` als Kandidaten. Gleiche Kriterien prüfen für Drag- und Overlay-Zustände
 - [x] MIDI-Watcher erst nach dem ersten Bild starten (`App::on_ready` statt `setup`): Ursache der langsamen Starts (~700 ms p95) war das Anlegen des CoreMIDI-Clients. Erledigt 2026-12-27: erstes Bild p95 ~100 ms, Hot-Plug geprüft ([[performance]] *MIDI-Watcher nach dem ersten Bild*)
 - [ ] (vielleicht) CoreMIDI-Client auf einem eigenen Thread mit eigener Run-Loop: Er blockiert nach einer Pause weiter 0,5–3 s den Main-Thread, jetzt nach dem ersten Bild (verzögert z. B. „Ton bereit“ auf ~730 ms). Nur angehen, wenn es stört
+- [ ] **Ab 10.01.2027:** lokale Backup-Ref der alten, ungefilterten Historie löschen: `git update-ref -d refs/backup/main-before-filter` (behalten seit dem Umzug ins öffentliche Repo am 27.12.2026, altes Repo bleibt als `TimGehring/myPiano-private`)
 - [ ] (vielleicht) Audio → Noten per Transkription

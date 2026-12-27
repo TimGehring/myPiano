@@ -2,9 +2,9 @@
 # Formatierung; dazu ein Windows-Paket-Job. Toolchain aus rust-toolchain.toml, Rune-rev aus
 # Cargo.toml/Cargo.lock (Git-Abhängigkeit, `--locked`). Siehe docs/windows-port.md.
 #
-# Sparsam (privates Repo, macOS zählt 10×, Windows 2× Minuten):
-# - push auf main: nur der Windows-Job, und nur bei Änderungen an Code, Abhängigkeiten,
-#   Toolchain oder Workflow (paths).
+# Öffentliches Repo, Actions-Minuten kostenlos:
+# - push auf main: macOS- und Windows-Job, bei Änderungen an Code, Abhängigkeiten, Toolchain
+#   oder Workflow (paths; reine Doku-Commits lösen nichts aus).
 # - Von Hand (workflow_dispatch), Jobs einzeln wählbar:
 #     gh workflow run ci.yml                       macOS (Standard)
 #     gh workflow run ci.yml -f macos=false -f windows=true
@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "macOS-Job (10× Minuten)"
+        description: "macOS-Job"
         type: boolean
         default: true
       windows:
@@ -50,7 +50,7 @@ env:
   # hier also nicht: cargo test meldet sie als „ignored“.
 
 jobs:
-  # push (paths): nur Windows. Von Hand: macOS (macos, Standard) und/oder Windows (windows).
+  # push (paths): macOS und Windows. Von Hand: macOS (macos, Standard) und/oder Windows (windows).
   # Die Matrix entsteht aus dem Auslöser; job-weite `if` sehen `matrix` nicht.
   check:
     name: ${{ matrix.os }}
@@ -59,7 +59,7 @@ jobs:
       fail-fast: false
       matrix:
         os: >-
-          ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || format('[{0}{1}{2}]',
+          ${{ fromJSON(github.event_name == 'push' && '["macos-latest","windows-latest"]' || format('[{0}{1}{2}]',
           inputs.macos && '"macos-latest"' || '',
           inputs.macos && inputs.windows && ',' || '',
           inputs.windows && '"windows-latest"' || '')) }}
