@@ -190,6 +190,10 @@ fn main() {
     } else {
         app
     };
+    // MIDI-Keyboard erst nach dem ersten Bild (`app::on_ready`). `on_ready` läuft im
+    // Main-Thread, `update` ebenso: CoreMIDI meldet Geräte dann wie zuvor aus `setup`.
+    let ready = app.handle();
+    let app = app.on_ready(move |_| ready.update(|s, _| app::on_ready(s)));
     // Das Menü „Zuletzt geöffnet“ ändert sich zur Laufzeit: Der State bekommt die Handle.
     let handle = app.handle();
     // Der echte Speicherort der Bibliothek wird nur hier bestimmt und hineingereicht (Tests bauen

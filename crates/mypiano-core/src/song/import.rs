@@ -238,7 +238,7 @@ mod tests {
 
         // Spur 0 (Tempo) hat keine Noten und keine Stimme.
         let names: Vec<_> = song.voices.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, vec!["Melodie", "Begleitung", "Stimme 3", "Akkorde"]);
+        assert_eq!(names, vec!["Melody", "Accompaniment", "Stimme 3", "Chords"]);
         let origin: Vec<_> = song.voices.iter().map(|v| (v.track, v.channel)).collect();
         assert_eq!(origin, vec![(1, 0), (2, 1), (3, 2), (4, 3)]);
         let counts: Vec<_> = song.voices.iter().map(|v| v.note_count).collect();
@@ -269,7 +269,7 @@ mod tests {
             song.duration_s,
             song.notes.iter().map(Note::end_s).fold(0.0, f64::max)
         ));
-        assert!(song.voice_summary().contains("[1] Begleitung: 6 Noten"));
+        assert!(song.voice_summary().contains("[1] Accompaniment: 6 Noten"));
     }
 
     /// Format 0: eine Spur, vier Kanäle → vier Stimmen. Der Spurname (Songtitel) passt auf

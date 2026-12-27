@@ -108,15 +108,16 @@ Details are in [`docs/`](docs/): [architecture](docs/architecture.md), [roadmap]
 
 ## Performance
 
-Measured on a MacBook Pro: release build, Rune `080b627`, a full multi-track song with all voices audible and GeneralUser GS, 3 runs (23 Dec 2026). Method, budgets and all values are in [docs/performance.md](docs/performance.md).
+Measured on a MacBook Pro: release build, Rune `af49a22`, a full multi-track song with all voices audible and GeneralUser GS, 3 runs (27 Dec 2026). Method, budgets and all values are in [docs/performance.md](docs/performance.md).
 
 | Metric | Measured | Budget |
 | --- | --- | --- |
+| Start to first frame p95 (start screen · with a song) | 105 ms · 97 ms | < 500 ms |
 | Frame rate while playing | 60 fps in every run (deliberately capped at 60) | – |
-| Frame time p95 (UI-thread CPU time per frame) | 3.39 ms | < 4 ms |
-| CPU at rest (paused, window open, sound on) | 0.14 % of one core | < 1 % |
+| Frame time p95 (UI-thread CPU time per frame) | 3.10 ms | < 4 ms |
+| CPU at rest (paused, window open, sound on), median | 0.13 % of one core | < 1 % |
 
-Known gap: start to first frame has a p95 of about 700 ms (budget 500 ms). Some starts take about 120 ms, others about 700 ms, also without a song. The cause is not yet found.
+Slow starts (about 700 ms in some runs) came from creating the CoreMIDI client before the first frame; the MIDI keyboard watcher now starts right after it.
 
 ## How it was built
 

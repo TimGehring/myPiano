@@ -56,9 +56,8 @@ const GERMAN_WORDS: &[&str] = &[
     "tasten",
 ];
 
-/// Text aus Daten, nicht aus der Oberfläche: Spurnamen in `test.mid`; Sprachnamen im Menü „Aa“
-/// stehen absichtlich in ihrer eigenen Sprache.
-const DATA_TEXTS: &[&str] = &["Melodie", "Begleitung", "Akkorde", "Deutsch"];
+/// Absichtlich deutsch: Sprachnamen im Menü „Aa“ stehen in ihrer eigenen Sprache.
+const DATA_TEXTS: &[&str] = &["Deutsch"];
 
 /// Warum `text` nach deutschem Text aussieht (Umlaut, ß oder ein deutsches Wort), sonst `None`.
 pub(crate) fn german_leftover(text: &str) -> Option<String> {
@@ -222,8 +221,8 @@ fn the_checks_see_what_they_should() {
     assert!(german_leftover("Aus").is_some());
     assert!(german_leftover(super::EN.voices.heading).is_none());
     assert!(
-        german_leftover("Melodie").is_none(),
-        "Spurname aus test.mid"
+        german_leftover("Deutsch").is_none(),
+        "Sprachname im Menü „Aa“"
     );
     let parsed =
         literals("    a: \"eins \\\n       zwei\",\n    b: |x| format!(\"{x} \\\"q\\\"\"),");

@@ -5,11 +5,11 @@
 //!
 //! Inhalt von `test.mid` (480 Ticks pro Viertel):
 //! - Spur 0 „Tempo“: 120 BPM, ab Tick 3840 (Takt 3, 4,0 s) 60 BPM. Keine Noten.
-//! - Spur 1 „Melodie“: 15 Viertel ab Tick 480 (C-Dur aufwärts bis H5, dann C6 außerhalb der
+//! - Spur 1 „Melody“: 15 Viertel ab Tick 480 (C-Dur aufwärts bis H5, dann C6 außerhalb der
 //!   Klaviatur), danach zwei überlappende C4. NoteOffs als NoteOn mit Velocity 0.
-//! - Spur 2 „Begleitung“: 6 Basstöne unterhalb von C4, echte NoteOffs.
+//! - Spur 2 „Accompaniment“: 6 Basstöne unterhalb von C4, echte NoteOffs.
 //! - Spur 3 ohne Namen: ein G4.
-//! - Spur 4 „Akkorde“ (Kanal 4): ab Tick 9600 (16,0 s, 60 BPM) je eine Halbe C – Am – F – G7
+//! - Spur 4 „Chords“ (Kanal 4): ab Tick 9600 (16,0 s, 60 BPM) je eine Halbe C – Am – F – G7
 //!   in enger Lage um C3, endet bei 24,0 s. Für die Akkorderkennung (`theory::chords`).
 //!
 //! Inhalt von `test-format0.mid`: eine Spur „Testsong“ mit vier Kanälen (120 BPM):
@@ -128,7 +128,7 @@ fn main() -> std::io::Result<()> {
     let tempo = |tick, us| (tick, TrackEventKind::Meta(MetaMessage::Tempo(u24::new(us))));
     let conductor = vec![name("Tempo"), tempo(0, 500_000), tempo(3840, 1_000_000)];
 
-    let mut melody = vec![name("Melodie")];
+    let mut melody = vec![name("Melody")];
     let pitches = [60u8, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84];
     for (i, &key) in pitches.iter().enumerate() {
         let start = 480 * (i as u32 + 1);
@@ -143,7 +143,7 @@ fn main() -> std::io::Result<()> {
         note_on(8400, 0, 60, 0),
     ]);
 
-    let mut bass = vec![name("Begleitung")];
+    let mut bass = vec![name("Accompaniment")];
     for (start, len, key) in [
         (0, 960, 48),
         (960, 960, 43),
@@ -158,7 +158,7 @@ fn main() -> std::io::Result<()> {
 
     let unnamed = vec![note_on(5760, 2, 67, 60), note_off(6720, 2, 67)];
 
-    let mut chords = vec![name("Akkorde")];
+    let mut chords = vec![name("Chords")];
     let progression: [&[u8]; 4] = [
         &[48, 52, 55],     // C:  C3 E3 G3
         &[45, 48, 52],     // Am: A2 C3 E3

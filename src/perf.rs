@@ -6,7 +6,8 @@
 //! - `start` (`epoch_ms`: Wanduhr, damit das Skript den Weg vom Prozessstart dazurechnen kann)
 //! - `first_frame`: erstes gezeichnetes Bild; `frame`: jedes gezeichnete Bild (`upd`, `enc` in ms,
 //!   aus Runes `App::on_frame_encoded`)
-//! - `setup`: Schritte von `App::setup` in ms (`midi_watcher`, `audio_loading`, `menu`, `total`)
+//! - `setup`: Schritte von `App::setup` in ms (`audio_loading`, `menu`, `total`); `midi_watcher`:
+//!   Start des MIDI-Watchers nach dem ersten Bild (`ms`)
 //! - `launch_marks`: beim ersten Bild Runes Startmarken (`loop.built`, `window.native`,
 //!   `gpu.device`, `app.setup.done`, `frame.first.build` …) in ms seit `main`
 //! - `open`: Song öffnen in Schritten (`read`, `parse`, `build`, `hands`, `hash`, `chords`,

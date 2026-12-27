@@ -722,5 +722,24 @@ Die Zweiteilung „~110 ms oder ~700 ms bis zum ersten Bild“ liegt **nicht an 
 
 In einer Serie mit knapperen Abständen kamen auch +1 580 ms und mehr als 3 s vor: Stufen von etwa einer Sekunde, typisch für das Anlaufen des CoreMIDI-Dienstes (`MIDIServer`) nach einer Pause oder kurz nach dem Ende des letzten Clients. Darum war in `perf.sh` immer derselbe Lauf langsam (Startbildschirm Nr. 3, Song Nr. 1).
 
-**Folge:** Kein Rune-Issue. Der Watcher muss im Main-Thread starten (CoreMIDI meldet Geräte über dessen Run-Loop), aber nicht vor dem ersten Bild: Backlog in [[roadmap]]. Der SoundFont-Start kostet in `setup` nichts (Laden im Hintergrund), `on_ready` dafür bringt nichts.
+**Folge:** Kein Rune-Issue. Der Watcher muss im Main-Thread starten (CoreMIDI meldet Geräte über dessen Run-Loop), aber nicht vor dem ersten Bild: umgesetzt, siehe *MIDI-Watcher nach dem ersten Bild*. Der SoundFont-Start kostet in `setup` nichts (Laden im Hintergrund), `on_ready` dafür bringt nichts.
+
+## MIDI-Watcher nach dem ersten Bild (2026-12-27)
+
+Der Watcher startet jetzt in `App::on_ready` (läuft auf macOS im Main-Thread direkt nach dem ersten Bild, `rune-host/src/window/host/stepping.rs` `ready_owed`; unter Windows in den Turns danach) über `AppHandle::update`, nicht mehr in `setup`. Perf-Ereignis `midi_watcher` (ms) statt des Felds in `setup`.
+
+`scripts/perf.sh midi-onready-af49a22` (Commit `866a48b` + Änderung, Rune `af49a22`, Standardparameter) gegen `bump2-nachher-af49a22`:
+
+| Messung | vorher | nachher | Budget |
+|---|---|---|---|
+| Start bis erstes Bild, Startbildschirm (ab `main`, Mittel / p50 / p95) | 227 / 112 / 696 ❌ | 89 / 85 / 105 ✅ | < 500 ms |
+| Start bis erstes Bild, mit `--song` Bohemian | 325 / 162 / 689 ❌ | 92 / 94 / 97 ✅ | < 500 ms |
+| Einzelläufe Startbildschirm | 112, 123, 696, 94, 109 | 82, 83, 85, 105, 89 | |
+| Einzelläufe mit Song | 689, 123, 162 | 97, 94, 83 | |
+| Start bis Ton bereit (GeneralUser) | 402 / 266 / 758 | 341 / 154 / 734 | < 1 s |
+
+- **Kein Lauf mehr über 500 ms bis zum ersten Bild**, p95 jetzt ~100 ms. Alle übrigen Budgets eingehalten (Frames p95 3,1/3,3 ms, Callback p99 5–6 %, Pacing p50 16,66 ms).
+- **„Bis Ton bereit“ bleibt im ersten Lauf ~730 ms:** Der CoreMIDI-Client blockiert den Main-Thread weiter (gemessen 570–580 ms nach einer Pause), jetzt aber nach dem ersten Bild; das Abholen der geladenen SoundFont wartet so lange. Im Budget (< 1 s). Ein eigener Thread mit Run-Loop für CoreMIDI wäre der nächste Hebel (Backlog).
+- **Ruhe-CPU** Mittel 0,42 %, p95 1,00 % (Budget < 1 %, Grenzwert), p50 0,13 %; vorher 0,26 % Mittel. Ein Lauf mit 25 gezeichneten Bildern in der Ruhephase. Beim nächsten Lauf beobachten.
+- **Hot-Plug geprüft** mit einem virtuellen CoreMIDI-Keyboard (Swift, `MIDISourceCreate`), App nur über den Inspect-Socket gesteuert: angesteckt → Chip nennt das Gerät, Taste → verbunden, Warte-Modus schaltet, abgesteckt → „Kein MIDI-Keyboard“, erneut angesteckt → erkannt; ein beim Start schon angestecktes Gerät wird erkannt. Gleiches Verhalten wie die alte Binary (auch der kurze Übergang „MIDI-Gerät“ beim Abstecken).
 

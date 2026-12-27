@@ -35,7 +35,7 @@ fn toggling_a_voice_while_playing_keeps_the_position() {
         rt.frame(1.0 / 120.0);
     }
     let before = rt.state.clock.position();
-    click(&mut rt, "see-1"); // Begleitung einblenden
+    click(&mut rt, "see-1"); // Accompaniment einblenden
     assert!(rt.state.mix[1].visible);
     assert!(rt.state.clock.is_playing(), "läuft weiter");
     let pos = rt.state.clock.position();
@@ -417,7 +417,7 @@ fn a_loop_jump_keeps_the_view_and_its_start_is_already_mounted() {
 
 /// Über einen Akkordwechsel spielen (C → Am bei 18 s in test.mid): Die Texte wechseln über
 /// die Live-Bindings, `view()` läuft nicht. Die Akkorde kommen aus der ausgeblendeten Stimme
-/// „Akkorde“.
+/// „Chords“.
 #[test]
 fn chords_change_during_playback_without_rebuilding_the_view() {
     let mut rt = runtime();
