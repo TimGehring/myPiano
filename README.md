@@ -8,15 +8,16 @@ A falling-notes piano practice app for macOS and iPad: notes from a MIDI song fa
 
 ![myPiano with the bundled test song: falling notes with names, wait mode with a connected MIDI keyboard](docs/media/screenshot.png)
 
-The UI is in German, and so are note names (H instead of B).
+The UI is in English or German and follows the system language; it can be switched in the **Aa** menu. Note names follow the UI language by default (German: H instead of B) and can be set separately.
 
 ## Features
 
+- English and German UI, switchable without a restart
 - Opens standard MIDI files (format 0 and 1) and shows them as falling notes over a piano keyboard
 - Voices instead of tracks: show or hide each voice and mute it separately, with a volume per voice
 - Split hands: tracks named for the left and right hand are used as they are, otherwise one piano part is split automatically. Split points can be corrected per section and per note
 - Practice one hand while the app plays the other
-- Tempo from slow to full speed, loop over bars, count-in, optional gradual tempo increase
+- Tempo from slow to full speed, loop over bars, count-in, speed trainer (raises the tempo each loop pass)
 - Note names, chord detection and key estimation, spelled to match the key
 - MIDI keyboard input (hot-plug) with a wait mode that pauses until you play the right notes
 - Sound from a SoundFont (`rustysynth`), or an external MIDI device as the sound source

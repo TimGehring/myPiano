@@ -154,10 +154,10 @@ pub const DE: Menus = Menus {
     play_own: "Meine Töne über die App spielen",
     sound_header: "Klangquelle",
     font_info: "SoundFonts liegen auf dem Mac, MIDI-Ausgänge schicken die Noten an ein Gerät \
-                wie das MB PRO.DX.",
+                wie ein Digitalpiano oder Soundmodul.",
     font_info_touch: "SoundFonts kommen über „SoundFont hinzufügen…“ oder aus der Dateien-App \
                       per „Teilen › myPiano“, MIDI-Ausgänge schicken die Noten an ein Gerät wie \
-                      das MB PRO.DX.",
+                      ein Digitalpiano oder Soundmodul.",
     no_font: "Keine SoundFont im Ordner – „SoundFont hinzufügen…“ wählen",
     font_loading: |title| format!("{title} (lädt…)"),
     output: |port, suffix| format!("{port} (MIDI-Ausgang){suffix}"),
@@ -189,9 +189,9 @@ pub const EN: Menus = Menus {
     clear_list: "Clear Menu",
     welcome: "Getting Started",
     shortcuts: "Keyboard Shortcuts… (?)",
-    note_names: "Note names",
+    note_names: "Show note names",
     chord_marks: "Chords on the notes",
-    naming: "Note names",
+    naming: "Note naming",
     naming_auto: "Same as language",
     naming_german: "German (H, B)",
     naming_english: "English (B, Bb)",
@@ -215,15 +215,17 @@ pub const EN: Menus = Menus {
     hint_loading_body: "The current sound keeps playing until then. Playback isn't interrupted.",
     hint_lost_title: "MIDI output no longer available",
     hint_lost_body: |font| {
-        format!("myPiano now plays with “{font}”. Plug the device back in and pick it under Sound.")
+        format!(
+            "myPiano now plays with “{font}”. Plug the device back in and pick it under Sound source."
+        )
     },
     the_soundfont: "the SoundFont",
     input_header: "Input (keyboard)",
     no_input: "No MIDI input found",
     play_own: "Play my notes through the app",
-    sound_header: "Sound",
-    font_info: "SoundFonts are files on your Mac. MIDI outputs send the notes to a device such as the MB PRO.DX.",
-    font_info_touch: "Add SoundFonts with “Add SoundFont…” or from the Files app with “Share › myPiano”. MIDI outputs send the notes to a device such as the MB PRO.DX.",
+    sound_header: "Sound source",
+    font_info: "SoundFonts are files on your Mac. MIDI outputs send the notes to a device such as a digital piano or sound module.",
+    font_info_touch: "Add SoundFonts with “Add SoundFont…” or from the Files app with “Share › myPiano”. MIDI outputs send the notes to a device such as a digital piano or sound module.",
     no_font: "No SoundFont in the folder – choose “Add SoundFont…”",
     font_loading: |title| format!("{title} (loading…)"),
     output: |port, suffix| format!("{port} (MIDI output){suffix}"),

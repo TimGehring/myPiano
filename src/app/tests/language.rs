@@ -2,6 +2,7 @@
 //! Umschalten ohne Neustart, Speichern.
 
 use super::*;
+use crate::i18n::check::german_leftover;
 use crate::lang::Lang::{self, English, German};
 use crate::theory::NoteNaming;
 
@@ -143,4 +144,36 @@ fn without_a_choice_the_system_language_applies() {
     };
     assert_eq!(rt.state.lang(), German);
     assert_eq!(rt.state.note_naming(), NoteNaming::German);
+}
+
+/// Phase d: Auf Englisch zeigt keine Scene einen deutschen Text, in keiner Fenstergröße und
+/// auch nicht in Labels (Tooltips, Bedienhilfen).
+#[test]
+fn english_scenes_show_no_german() {
+    let mut found = Vec::new();
+    for (name, scene) in crate::app::scenes::SCENES {
+        for size in [WIDE, NARROW, (1194.0, 834.0)] {
+            crate::i18n::set_current(English);
+            let mut s = test_state();
+            s.set_ui_lang(Some(English));
+            scene(&mut s);
+            let mut rt = Runtime::new(s, ui::view, size, Env::new(true, 1.0));
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.frame(0.1);
+            for e in rt.elements() {
+                for text in [&e.text, &e.label, &e.accessible_name]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(why) = german_leftover(text) {
+                        found.push(format!("{name} {size:?}: {why} in „{text}“"));
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(found.is_empty(), "deutsche Reste:\n{}", found.join("\n"));
 }

@@ -95,7 +95,7 @@ fn missing_instruments_show_a_short_notice() {
     // test.mid hat keine Program Changes: alle Stimmen Programm 0 (Flügel).
     assert_eq!(
         rt.state.fonts.notice.as_deref(),
-        Some("1 Instrument fehlt in dieser SoundFont")
+        Some((crate::i18n::DE.sound.instruments_missing)(1).as_str())
     );
     rt.frame(0.0);
     assert!(rt.find("font-notice").is_some());

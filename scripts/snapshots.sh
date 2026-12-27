@@ -1,5 +1,6 @@
 #!/bin/sh
 # Headless-Snapshots aller Scenes, für Refactorings: vorher und nachher rendern, bitgenau vergleichen.
+# Jede Scene zweimal: deutsch (NAME.png) und englisch (NAME-en.png, `MYPIANO_LANG=en`).
 #
 #   scripts/snapshots.sh target/r-before          rendert alle Scenes nach target/r-before/
 #   scripts/snapshots.sh --compare A B            vergleicht zwei Ordner (cmp), Exit 1 bei Abweichung
@@ -36,7 +37,12 @@ while IFS='|' read -r name args; do
   [ -z "$name" ] && continue
   # shellcheck disable=SC2086
   eval "set -- $args"
-  RUNE_PERF_WARN=0 "$bin" --snap "$out/$name.png" "$@" >/dev/null 2>&1 || { echo "fehlgeschlagen: $name"; exit 1; }
+  for lang in de en; do
+    file=$name.png
+    [ "$lang" = en ] && file=$name-en.png
+    MYPIANO_LANG=$lang RUNE_PERF_WARN=0 "$bin" --snap "$out/$file" "$@" >/dev/null 2>&1 ||
+      { echo "fehlgeschlagen: $name ($lang)"; exit 1; }
+  done
 done <<EOF
 start|--scene start
 start-narrow|--scene start --size 720x560

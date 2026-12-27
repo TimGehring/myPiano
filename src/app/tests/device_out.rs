@@ -106,7 +106,7 @@ fn choosing_a_midi_output_switches_and_sets_the_latency_compensation() {
             _ => None,
         })
         .expect("Untermenü Latenz-Ausgleich");
-    assert_eq!(sub.0, "Latenz-Ausgleich: 0 ms");
+    assert_eq!(sub.0, (crate::i18n::DE.menus.latency)(0.0));
     assert!(sub.1.find("latency:0").unwrap().is_checked());
     pick(&mut rt, "latency:15");
     assert!((midi.display_delay() - 0.015).abs() < 1e-12);
@@ -122,7 +122,7 @@ fn choosing_a_midi_output_switches_and_sets_the_latency_compensation() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(sub.0, "Latenz-Ausgleich: 17 ms");
+    assert_eq!(sub.0, (crate::i18n::DE.menus.latency)(17.0));
     assert!(sub.1.find("latency-current").unwrap().is_checked());
 
     rt.state.save_now();

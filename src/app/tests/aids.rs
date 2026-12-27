@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::aids::RampSettings;
+use crate::aids::{RampSettings, RampStatus};
 
 fn ramp_on() -> RampSettings {
     RampSettings {
@@ -21,6 +21,11 @@ fn play_for(rt: &mut Runtime<State>, seconds: f64) {
 
 fn context(rt: &Runtime<State>) -> String {
     element(rt, "aids-context").label.unwrap_or_default()
+}
+
+/// Der Satz zu „Tempo steigern“, wie ihn die Bedienungshilfe liest (ohne Sternchen).
+fn ramp_text(status: RampStatus) -> String {
+    ui::hint::plain_text(&(crate::i18n::DE.aids.ramp_status)(status))
 }
 
 /// Play mit Vorzähler: ein Takt vor der Startstelle, am Songanfang negativ (Zeit „−0:02“),
@@ -84,7 +89,7 @@ fn key_v_toggles_the_count_in() {
     assert!(
         ui::shortcut_rows(&crate::i18n::DE, Group::Practice)
             .iter()
-            .any(|(caps, what)| caps == "V" && what.contains("Vorzähler"))
+            .any(|(caps, what)| caps == "V" && what.contains(crate::i18n::DE.aids.count_in))
     );
 }
 
@@ -133,7 +138,11 @@ fn tempo_rises_after_each_loop_pass_until_the_target() {
     click(&mut rt, "ramp");
     assert_eq!(rt.state.speed_pct, 60.0);
     assert!(
-        context(&rt).contains("Durchlauf 1 · 60 % → 100 %"),
+        context(&rt).contains(&ramp_text(RampStatus::Running {
+            pass: 1,
+            pct: 60.0,
+            target: 100
+        })),
         "{}",
         context(&rt)
     );
@@ -148,7 +157,11 @@ fn tempo_rises_after_each_loop_pass_until_the_target() {
     play_for(&mut rt, 3.4);
     assert_eq!(rt.state.speed_pct, 65.0);
     assert!(
-        context(&rt).contains("Durchlauf 2 · 65 % → 70 %"),
+        context(&rt).contains(&ramp_text(RampStatus::Running {
+            pass: 2,
+            pct: 65.0,
+            target: 70
+        })),
         "{}",
         context(&rt)
     );
@@ -227,7 +240,13 @@ fn tempo_ramp_needs_a_loop() {
     });
     assert!(rt.state.aids.ramp.settings.on);
     assert!(!element(&rt, "ramp").disabled, "an bleibt abschaltbar");
-    assert!(context(&rt).contains("A und B"), "{}", context(&rt));
+    assert!(
+        context(&rt).contains(&ui::hint::plain_text(
+            crate::i18n::DE.aids.ramp_needs_loop_keys
+        )),
+        "{}",
+        context(&rt)
+    );
 }
 
 /// Beides pro Song in der Bibliothek, nach einem Neustart wieder da.

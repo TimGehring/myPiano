@@ -44,8 +44,8 @@ pub const EN: Cli = Cli {
         "--version" => "version (also -V)",
         _ => "",
     },
-    usage: "Usage: mypiano [FLAGS]",
-    flags: "Flags:",
+    usage: "Usage: mypiano [OPTIONS]",
+    flags: "Options:",
     file_args: "Also: mypiano FILE.mid opens this MIDI file.",
     tooling: "Builds with Rune's tooling (debug, --features rune/tooling) also take Rune's \
               flags, e.g. --snap FILE.png --scene NAME --at S --size WxH.",

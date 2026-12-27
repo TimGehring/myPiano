@@ -49,7 +49,7 @@ fn wait_mode_needs_a_device() {
     assert!(rt.find("device").is_some());
     assert_eq!(
         element(&rt, "device-name").text.as_deref(),
-        Some("Kein MIDI-Keyboard")
+        Some(crate::i18n::DE.menus.chip_no_input)
     );
     letter(&mut rt, "w");
     assert!(!rt.state.input.wait_on && !rt.state.wait_active());

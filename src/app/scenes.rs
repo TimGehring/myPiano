@@ -51,8 +51,8 @@ pub const SCENES: &[Scene] = &[
     // Sync-Test mit (vorgetäuschtem) MIDI-Ausgang und 23 ms Latenz-Ausgleich.
     ("sync", |s| {
         s.sync_test = true;
-        s.output = Some("MB PRO.DX".into());
-        s.fonts.set_latency("MB PRO.DX", 23.0);
+        s.output = Some("Sound Module".into());
+        s.fonts.set_latency("Sound Module", 23.0);
     }),
     // Schritt 14: Erster Start bei leerer Bibliothek (headless ist sie immer leer).
     ("welcome", |s| s.show_sample_welcome()),
@@ -78,8 +78,8 @@ pub const SCENES: &[Scene] = &[
     }),
     ("chip-lost", |s| {
         s.show_sample_devices(&[], &[]);
-        s.lost_output = Some("MB PRO.DX".into());
-        s.output_notice = Some((s.texts().sound.output_lost)("MB PRO.DX"));
+        s.lost_output = Some("Sound Module".into());
+        s.output_notice = Some((s.texts().sound.output_lost)("Sound Module"));
         s.seek(2.0)
     }),
     // Schritt 15: Übe-Hilfen. Vorzähler 1 Takt am Song-Anfang, Position am Beginn des Vorlaufs

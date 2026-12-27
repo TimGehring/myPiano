@@ -62,7 +62,7 @@ fn volume_slider_and_speaker_work_together() {
     change(&mut rt, |s| s.set_voice_volume(1, 0.0));
     assert_eq!(
         element(&rt, "voice-counts").text.as_deref(),
-        Some("1 sichtbar · 3 hörbar")
+        Some((crate::i18n::DE.voices.counts)(1, 3).as_str())
     );
     change(&mut rt, |s| {
         s.apply_preset(Preset::Melody);

@@ -29,7 +29,7 @@ Rune auf die aktuelle `dev`-rev heben (`git ls-remote https://github.com/anomaly
 
 ## Konventionen
 - Funktions-, Variablen- und Typnamen immer auf Englisch. Kommentare und Docs dürfen Deutsch sein.
-- Notennamen in der UI deutsch (H statt B).
+- **UI-Texte nur über die Texttabelle** `src/i18n/` (`DE` und `EN` nebeneinander, [[0026-zwei-sprachen-texttabelle]]), nie als Literal in `src/ui/` oder im Kern. Englisch kurz und natürlich, keine wörtliche Übersetzung. Notennamen nur über `theory` (`NoteNaming`: deutsch H/B, englisch B/Bb; ohne Wahl wie die UI-Sprache).
 - Kein `unsafe` (`#![forbid(unsafe_code)]`).
 - `cargo fmt` und `cargo clippy` vor jedem Commit.
 - Lints/Checks nie abschalten ohne Rückfrage; kleine Fixes ok.

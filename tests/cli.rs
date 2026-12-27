@@ -74,5 +74,5 @@ fn messages_follow_the_language() {
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("Unknown flag: --bogus"), "{err}");
     let (_, out, _) = run_in("en", &["--help"]);
-    assert!(out.contains("Usage: mypiano [FLAGS]"), "{out}");
+    assert!(out.contains("Usage: mypiano [OPTIONS]"), "{out}");
 }

@@ -177,10 +177,10 @@ pub const EN: Practice = Practice {
                  click the note while paused. Applies to this song only.",
     aids_title: "Practice aids",
     aids_body_keys: "The count-in clicks one or two bars before playback starts (key V), and \
-                     before every loop pass if you like. Speed up makes each loop pass a bit \
+                     before every loop pass if you like. Speed trainer makes each loop pass a bit \
                      faster until the target is reached. Both apply to this song only.",
     aids_body: "The count-in clicks one or two bars before playback starts, and before every \
-                loop pass if you like. Speed up makes each loop pass a bit faster until the \
+                loop pass if you like. Speed trainer makes each loop pass a bit faster until the \
                 target is reached. Both apply to this song only.",
     split: "Split point",
     auto: "Auto",

@@ -66,7 +66,7 @@ fn tooltips_appear_after_a_rest_and_go_on_leave() {
     assert!(hint[2] >= 250.0, "nicht auf Mindestbreite: {hint:?}");
     let shown = texts_in(&rt, "hint-wait");
     assert!(
-        shown.contains("Warte-Modus braucht ein MIDI-Keyboard"),
+        shown.contains(crate::i18n::DE.toolbar.wait_needs_keyboard),
         "{shown}"
     );
     away(&mut rt);
@@ -190,7 +190,7 @@ fn the_chip_says_what_is_missing_and_what_to_do() {
     );
     assert_eq!(chip(&rt), "Digital Piano – Taste drücken");
     let hint = ui::chip_hint(&crate::i18n::DE, &rt.state.chip_state());
-    assert_eq!(hint.title, "Noch nicht verbunden");
+    assert_eq!(hint.title, crate::i18n::DE.menus.hint_press_key_title);
     assert!(hint.body.starts_with("Drück eine Taste am „Digital Piano“"));
     assert!(element(&rt, "wait").disabled, "Sanduhr gedimmt");
     assert_eq!(
@@ -228,10 +228,10 @@ fn the_chip_shows_a_loading_sound_source() {
         ChipState::Loading(rt.state.font_title("chip-b.sf2"))
     );
     let hint = ui::chip_hint(&crate::i18n::DE, &rt.state.chip_state());
-    assert_eq!(hint.title, "Neue Klänge werden geladen");
+    assert_eq!(hint.title, crate::i18n::DE.menus.hint_loading_title);
     assert_eq!(
         ui::chip_text(&crate::i18n::DE, &rt.state.chip_state()).1,
-        Some("lädt…")
+        Some(crate::i18n::DE.menus.chip_loading)
     );
     wait_loaded(&mut rt);
     assert_eq!(rt.state.chip_state(), ChipState::NoInput);
@@ -263,9 +263,9 @@ fn a_lost_midi_output_turns_the_chip_red_and_offers_to_reconnect() {
             font: rt.state.font_title("chip-lost.sf2"),
         }
     );
-    assert_eq!(chip(&rt), "Modul C getrennt");
+    assert_eq!(chip(&rt), (crate::i18n::DE.menus.chip_lost)("Modul C"));
     let hint = ui::chip_hint(&crate::i18n::DE, &state);
-    assert_eq!(hint.title, "MIDI-Ausgang nicht mehr erreichbar");
+    assert_eq!(hint.title, crate::i18n::DE.menus.hint_lost_title);
     assert!(hint.body.contains("Steck das Gerät wieder ein"));
     assert!(element(&rt, "reconnect").disabled, "Gerät noch weg");
 
@@ -361,7 +361,10 @@ fn info_buttons_open_and_close_their_box() {
     click(&mut rt, "info-practice");
     assert_eq!(rt.state.info, Some(InfoTopic::Practice));
     let text = texts_in(&rt, "info-practice-box");
-    assert!(text.contains("Übemodus"), "{text}");
+    assert!(
+        text.contains(crate::i18n::DE.practice.practice_title),
+        "{text}"
+    );
     assert!(rect(&rt, "info-practice-box")[1] > rect(&rt, "info-practice")[1]);
     click(&mut rt, "info-practice");
     assert!(rt.find("info-practice-box").is_none());
@@ -426,12 +429,12 @@ fn the_welcome_screen_shows_only_with_an_empty_library() {
     }
     assert_eq!(
         element(&rt, "welcome-tag-2").text.as_deref(),
-        Some("optional")
+        Some(crate::i18n::DE.songs.tag_optional)
     );
     let _keyboard = plug(&mut rt, &[PIANO]);
     assert_eq!(
         element(&rt, "welcome-tag-2").text.as_deref(),
-        Some("verbunden"),
+        Some(crate::i18n::DE.songs.tag_connected),
         "Keyboard schon da: ✓"
     );
     assert!(rt.find("welcome-drop").is_some());
@@ -455,7 +458,10 @@ fn the_welcome_screen_shows_only_with_an_empty_library() {
 
     // Menü Hilfe → Erste Schritte.
     let menu = menu::items(&crate::i18n::DE, &rt.state.recent);
-    let welcome = menu.iter().find(|m| m.title() == "Erste Schritte").unwrap();
+    let welcome = menu
+        .iter()
+        .find(|m| m.title() == crate::i18n::DE.menus.welcome)
+        .unwrap();
     rt.update(|s, tx| {
         welcome.invoke(s, tx);
     });

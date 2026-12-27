@@ -97,18 +97,21 @@ pub const EN: Aids = Aids {
     count_in_start: |bars| format!("myPiano counts in **{bars}** before playback starts."),
     ramp_status: |status| match status {
         RampStatus::Running { pass, pct, target } => {
-            format!("Speed up: **pass {pass} · {}% → {target}%**", pct.round())
+            format!(
+                "Speed trainer: **pass {pass} · {}% → {target}%**",
+                pct.round()
+            )
         }
         RampStatus::Reached { pass, .. } => {
-            format!("Speed up: **pass {pass} · target tempo reached**")
+            format!("Speed trainer: **pass {pass} · target tempo reached**")
         }
     },
-    ramp_needs_loop_keys: "Speed up needs a loop: set one with **A** and **B**.",
-    ramp_needs_loop_touch: "Speed up needs a loop: press and hold the **progress bar** to set \
+    ramp_needs_loop_keys: "Speed trainer needs a loop: set one with **A** and **B**.",
+    ramp_needs_loop_touch: "Speed trainer needs a loop: press and hold the **progress bar** to set \
                             one.",
-    ramp: "Speed up",
+    ramp: "Speed trainer",
     ramp_why_keys_title: "Set a loop with A and B",
-    ramp_why_keys_body: "Speed up makes each loop pass a bit faster. Without a loop there are \
+    ramp_why_keys_body: "Speed trainer makes each loop pass a bit faster. Without a loop there are \
                          no passes.",
     ramp_why_touch_title: "Set a loop first",
     ramp_why_touch_body: "Press and hold the progress bar, then drag the A and B handles. \

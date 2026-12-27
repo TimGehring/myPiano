@@ -5,6 +5,8 @@
 //! Zugriff in der View über [`crate::app::State::texts`], sonst über [`current`].
 
 pub mod aids;
+#[cfg(test)]
+pub(crate) mod check;
 pub mod cli;
 pub mod errors;
 pub mod menus;

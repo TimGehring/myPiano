@@ -63,7 +63,7 @@ pub const EN: Touch = Touch {
     loop_body: "Repeats the bars between A and B. Press and hold the bar to set a loop, drag \
                 the A and B handles to move it.",
     tempo_with: |value| format!("Tempo {value}"),
-    tempo_body: "Practice tempo and “Speed up”.",
+    tempo_body: "Practice tempo and “Speed trainer”.",
     progress: "Position in song",
     loop_start: "Loop start A",
     loop_end: "Loop end B",
@@ -71,5 +71,5 @@ pub const EN: Touch = Touch {
     songs_help_label: "Songs and help",
     songs_help: "Songs & Help",
     songs_help_caption: "Open, Recent …",
-    songs_help_body: "Open a song, recent songs, Getting started.",
+    songs_help_body: "Open a song, recent songs, Getting Started.",
 };

@@ -271,7 +271,7 @@ impl Song {
             voices: vec![Voice {
                 track: 0,
                 channel: 0,
-                name: "Klick".into(),
+                name: "Click".into(),
                 program: Some(WOODBLOCK),
                 note_count: notes.len(),
                 mean_pitch: 80.0,

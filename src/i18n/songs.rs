@@ -163,7 +163,7 @@ pub const EN: Songs = Songs {
                              you open a song.",
     step_open: "Open a song",
     tag_now: "now",
-    step_open_text: "Drop a MIDI file (.mid) here or choose “Open”. Double-clicking it in the \
+    step_open_text: "Drop a MIDI file (.mid) here or choose “Open”. Double-clicking it in \
                      Finder works too.",
     step_open_text_windows: "Drop a MIDI file (.mid) here or choose “Open”. Double-clicking it \
                              in Explorer works too.",

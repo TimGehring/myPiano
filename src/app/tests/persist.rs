@@ -309,7 +309,7 @@ fn the_recent_menu_opens_songs_and_clears_the_list() {
     rt.frame(0.0);
     assert_eq!(rt.state.song_title, "a");
     let clear = recent.last().unwrap().clone();
-    assert_eq!(clear.title(), "Liste leeren");
+    assert_eq!(clear.title(), crate::i18n::DE.menus.clear_list);
     rt.update(move |s, tx| {
         assert!(clear.invoke(s, tx));
     });
