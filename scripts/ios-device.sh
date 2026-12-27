@@ -3,14 +3,20 @@
 #
 #   scripts/ios-device.sh             # Profil holen/erneuern, Release bauen, installieren, starten
 #   scripts/ios-device.sh --no-launch # nur installieren
-#   scripts/ios-device.sh --dry-run   # Trockenlauf: Werte, gewähltes Profil, Identität und Befehle
-#                                     # zeigen; nichts signieren, bauen, installieren (auch kein
-#                                     # Profil anlegen oder erneuern)
+#   scripts/ios-device.sh --renew     # neues Profil erzwingen, auch wenn das alte noch lange gilt
+#   scripts/ios-device.sh --dry-run   # Trockenlauf: Werte, Profil (und ob es erneuert würde),
+#                                     # Identität und Befehle zeigen; nichts verschieben,
+#                                     # signieren, bauen, installieren
 #
-# Signierung: z. B. kostenloses Personal Team, Profil gilt dann 7 Tage – danach einfach erneut
-# ausführen. Xcodes automatische Signierung legt Profil und Geräteregistrierung über das
-# Wegwerf-Projekt ios/signing-stub an (dessen Programm wird nie installiert); das echte
-# Bundle baut Runes scripts/ios-app und signiert es mit diesem Profil.
+# Signierung: z. B. kostenloses Personal Team, Profil gilt dann 7 Tage. Xcodes automatische
+# Signierung legt Profil und Geräteregistrierung über das Wegwerf-Projekt ios/signing-stub an
+# (dessen Programm wird nie installiert); das echte Bundle baut Runes scripts/ios-app und
+# signiert es mit diesem Profil.
+# Erneuern: xcodebuild holt von sich aus erst ein neues Profil, wenn keins mehr gilt (am
+# 23.12.2026 blieb das vom 20.12. liegen). Gilt das passende Profil weniger als
+# MYPIANO_RENEW_HOURS (Standard 24) oder mit --renew, verschiebt das Skript die passenden
+# Profile vorher nach target/ios/device/old-profiles/, damit Xcode ein neues anlegt. Liefert
+# Xcode keins, das länger gilt, oder scheitert der Lauf, kommen die alten zurück.
 #
 # Werte (Umgebung vor lokaler Datei vor Erkennung):
 #   MYPIANO_BUNDLE_ID  eigene Bundle-ID, Pflicht (App-IDs sind teamübergreifend eindeutig),
@@ -33,9 +39,11 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 
 LAUNCH=1
 DRY_RUN=0
+FORCE_RENEW=0
 for a in "$@"; do
   case "$a" in
     --no-launch) LAUNCH=0 ;;
+    --renew) FORCE_RENEW=1 ;;
     --dry-run) DRY_RUN=1 ;;
     *) echo "unbekannt: $a" >&2; exit 2 ;;
   esac
@@ -136,26 +144,88 @@ step() {
 }
 
 # 1. Profil über Xcodes automatische Signierung (legt nur an, was fehlt).
+PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+RENEW_HOURS="${MYPIANO_RENEW_HOURS:-24}"
+until_text() { date -r "$1" '+%d.%m.%Y %H:%M'; }
+
+# Passende Profile (Team.Bundle-ID, mit dem Gerät) nach MATCHES, das am längsten gültige nach
+# PROFILE und sein Ablauf (Unix-Zeit) nach BEST.
+find_profiles() {
+  MATCHES=()
+  PROFILE=""
+  BEST=0
+  local p exp
+  for p in "$PROFILE_DIR"/*.mobileprovision; do
+    [ -e "$p" ] || continue
+    security cms -D -i "$p" >"$OUT/profile.plist" 2>/dev/null || continue
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$OUT/profile.plist")" = "$TEAM.$BUNDLE_ID" ] || continue
+    /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$OUT/profile.plist" | grep -q "$DEVICE" || continue
+    exp="$(date -j -f '%a %b %d %T %Z %Y' "$(/usr/libexec/PlistBuddy -c 'Print :ExpirationDate' "$OUT/profile.plist")" +%s)"
+    MATCHES+=("$p")
+    if [ "$exp" -gt "$BEST" ]; then BEST="$exp"; PROFILE="$p"; fi
+  done
+}
+
+BACKUP=""
+restore_profiles() {
+  [ -n "$BACKUP" ] || return 0
+  local p
+  for p in "$BACKUP"/*.mobileprovision; do
+    [ -e "$p" ] && mv -f "$p" "$PROFILE_DIR/"
+  done
+  echo "alte Profile zurückgelegt" >&2
+  BACKUP=""
+}
+
+find_profiles
+OLD_PROFILE="$PROFILE" OLD_BEST="$BEST"
+RENEW="$FORCE_RENEW"
+if [ -n "$PROFILE" ]; then
+  left=$(( (BEST - $(date +%s)) / 3600 ))
+  echo "Vorhandenes Profil: $(basename "$PROFILE"), gültig bis $(until_text "$BEST") (noch ${left} h)"
+  [ "$left" -lt "$RENEW_HOURS" ] && RENEW=1
+  if [ "$RENEW" = 1 ]; then
+    [ "$FORCE_RENEW" = 1 ] && why="--renew" || why="weniger als $RENEW_HOURS h"
+    echo "Profil wird erneuert ($why): ${#MATCHES[@]} passende(s) Profil(e) beiseite, Xcode legt ein neues an"
+    BACKUP="$OUT/old-profiles/$(date +%Y%m%d-%H%M%S)"
+    if [ "$DRY_RUN" = 1 ]; then
+      for p in "${MATCHES[@]}"; do step - mv "$p" "$BACKUP/"; done
+      BACKUP=""
+    else
+      mkdir -p "$BACKUP"
+      trap restore_profiles EXIT
+      for p in "${MATCHES[@]}"; do mv "$p" "$BACKUP/"; done
+    fi
+  fi
+fi
+
 step "$OUT/stub-build.log" xcodebuild -project "$ROOT/ios/signing-stub/Stub.xcodeproj" -scheme Stub \
   -configuration Release -destination "id=$DEVICE" -allowProvisioningUpdates \
   -allowProvisioningDeviceRegistration STUB_TEAM="$TEAM" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
   SYMROOT="$ROOT/target/ios/stub-build" build
 
-# Neuestes passendes Profil wählen.
-PROFILE="" ; BEST=0
-for p in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.mobileprovision; do
-  [ -e "$p" ] || continue
-  security cms -D -i "$p" >"$OUT/profile.plist" 2>/dev/null || continue
-  [ "$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$OUT/profile.plist")" = "$TEAM.$BUNDLE_ID" ] || continue
-  /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$OUT/profile.plist" | grep -q "$DEVICE" || continue
-  EXP="$(date -j -f '%a %b %d %T %Z %Y' "$(/usr/libexec/PlistBuddy -c 'Print :ExpirationDate' "$OUT/profile.plist")" +%s)"
-  if [ "$EXP" -gt "$BEST" ]; then BEST="$EXP"; PROFILE="$p"; fi
-done
-if [ -z "$PROFILE" ]; then
-  [ "$DRY_RUN" = 1 ] && { echo "Trockenlauf: noch kein Profil für $TEAM.$BUNDLE_ID mit Gerät $DEVICE (ein echter Lauf legt es an)"; exit 0; }
-  die "kein Profil für $TEAM.$BUNDLE_ID mit Gerät $DEVICE"
+if [ "$DRY_RUN" = 1 ]; then
+  if [ -z "$PROFILE" ]; then
+    echo "Trockenlauf: noch kein Profil für $TEAM.$BUNDLE_ID mit Gerät $DEVICE (ein echter Lauf legt es an)"
+    exit 0
+  fi
+  [ "$RENEW" = 1 ] && echo "Trockenlauf: hier läge ein neues Profil (7 Tage); die Befehle unten zeigen noch das bisherige"
+else
+  find_profiles
+  if [ -n "$BACKUP" ]; then
+    if [ -n "$PROFILE" ] && [ "$BEST" -gt "$OLD_BEST" ]; then
+      trap - EXIT
+      echo "neues Profil: $(basename "$PROFILE") statt $(basename "$OLD_PROFILE") (alte in $BACKUP)"
+    else
+      restore_profiles
+      trap - EXIT
+      find_profiles
+      echo "WARNUNG: Xcode hat kein länger gültiges Profil geliefert; weiter mit dem bisherigen (gilt bis $(until_text "$OLD_BEST")). Nach Ablauf erneut ausführen." >&2
+    fi
+  fi
+  [ -n "$PROFILE" ] || die "kein Profil für $TEAM.$BUNDLE_ID mit Gerät $DEVICE"
 fi
-echo "Profil: $(basename "$PROFILE"), gültig bis $(date -r "$BEST" '+%d.%m.%Y %H:%M')"
+echo "Profil: $(basename "$PROFILE"), gültig bis $(until_text "$BEST")"
 
 # Entitlements aus dem Profil (ohne Schlüsselbund-Gruppen, braucht myPiano nicht).
 security cms -D -i "$PROFILE" >"$OUT/profile.plist"
