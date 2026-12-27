@@ -581,6 +581,9 @@ fn songs_are_copied_into_the_app_folder() {
     assert_eq!(entry(&mac, &key).path, picked);
 }
 
+// Nur Unix: „Öffnen in…“ gibt es nur auf iOS, und der Test baut die URL als `file://` + Pfad.
+// Unter Windows ergäbe das `file://C:\…`; Windows-file-URLs kommen in der App nie vor.
+#[cfg(unix)]
 #[test]
 fn open_in_delivers_a_file_url() {
     let docs = TempDir::new("touch-open-in");

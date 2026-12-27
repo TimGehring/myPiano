@@ -16,6 +16,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - Rune hat kaum Doku. Bei API-Fragen in dieser Reihenfolge nachsehen: Rune-Quellcode der gepinnten rev (`~/.cargo/git/checkouts/rune-*`), `crates/rune/README.md`, `examples/` (Start: `examples/hello`). **Alles Neue, was du über Rune lernst, in `docs/rune-notes.md` eintragen.**
 - Architekturentscheidungen als kurze ADR in `docs/decisions/` festhalten.
 - Git: privates Solo-Projekt, Commits direkt auf `main`, kein Branch nötig. Committen und pushen nur nach Rückfrage.
+- Nach jedem Push, der Code ändert, den CI-Lauf abwarten bzw. prüfen (`gh run list`, `gh run watch`) und ein rotes Ergebnis sofort melden.
 
 ## Rune-Bump (alle 1–2 Wochen)
 Rune auf die aktuelle `dev`-rev heben (`git ls-remote https://github.com/anomalyco/rune dev`), immer mit diesem Ablauf und Rückfrage vor dem Commit:
