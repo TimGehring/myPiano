@@ -812,14 +812,15 @@ fn hand_tracks_take_no_edits() {
 /// Die Oktav-Riffs in der Mitte wechseln in die rechte Hand, außerhalb ändert sich nichts.
 /// Zahlen mit `--nocapture`.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn rock_part_of_bohemian_rhapsody_with_its_own_split() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../assets/midi/Queen - Bohemian Rhapsody.mid"
     );
-    if crate::skip_private_midi(path) {
-        return;
-    }
     let auto = Song::from_bytes(&std::fs::read(path).unwrap()).unwrap();
     let bars = crate::bars::Bars::of(&auto);
     let span = bars.span_around(210.0, 270.0).unwrap();

@@ -2,6 +2,7 @@
 name = "mypiano-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "myPiano-Kern: Domäne und Ports, ohne UI, Audio-Gerät und MIDI-Gerät"
 publish = false
 

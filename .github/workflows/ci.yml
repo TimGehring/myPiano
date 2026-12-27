@@ -46,8 +46,8 @@ env:
   CARGO_TERM_COLOR: always
   # Rune ist eine große Git-Abhängigkeit: das git-CLI holt sie schneller und robuster als libgit2.
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  # Tests, die private MIDI-Dateien brauchen (nicht im Repo, siehe .gitignore), überspringen.
-  MYPIANO_SKIP_PRIVATE_MIDI: "1"
+  # Tests mit privaten MIDI-Dateien (nicht im Repo) laufen nur mit MYPIANO_PRIVATE_MIDI=1 (build.rs),
+  # hier also nicht: cargo test meldet sie als „ignored“.
 
 jobs:
   # push (paths): nur Windows. Von Hand: macOS (macos, Standard) und/oder Windows (windows).

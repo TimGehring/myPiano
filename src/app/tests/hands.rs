@@ -25,10 +25,11 @@ fn hand_notes(s: &State, hand: Hand) -> usize {
 
 /// Ohne Hände (test.mid hat kein Klavier) gibt es keinen Übemodus.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn only_songs_with_hands_offer_the_practice_mode() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let rt = runtime();
     assert!(rt.state.song.hands.is_none());
     assert!(rt.find("hand-modes").is_none());
@@ -45,10 +46,11 @@ fn only_songs_with_hands_offer_the_practice_mode() {
 /// „Rechte Hand“: links blass, sichtbar und hörbar (die App spielt sie); Warte-Plan und
 /// Feedback nur für rechts. „Beide“: wieder alles.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn practicing_the_right_hand_fades_the_left_and_waits_only_for_the_right() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     let (right, left) = {
         let h = rt.state.song.hands.unwrap();
@@ -126,10 +128,11 @@ fn practicing_the_right_hand_fades_the_left_and_waits_only_for_the_right() {
 /// −/+ am Trennpunkt: von der Automatik aus der passende Punkt ± 1, die Noten wechseln die
 /// Hand, die Stimmen bleiben; „Auto“ setzt zurück.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn the_split_point_buttons_correct_the_split() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     let auto = rt.state.song.clone();
     let suggested = crate::hands::suggest_split(&auto).unwrap();
@@ -158,10 +161,11 @@ fn the_split_point_buttons_correct_the_split() {
 
 /// Übemodus, Trennpunkt und die Hände einzeln sind nach einem Neustart wieder da.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn hand_settings_are_saved_per_song() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hands-save");
     let song = copy_song(&dir, PIANO_SOLO, "Solo.mid");
     let mut rt = runtime_with(&dir);
@@ -189,10 +193,11 @@ fn hand_settings_are_saved_per_song() {
 /// Bibliothek von vor Schritt 13: ein Eintrag für die ganze Klavierstimme (ohne `hand`) gilt
 /// für beide Hände; beim nächsten Speichern stehen die Hände einzeln drin.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn an_old_library_entry_is_migrated_to_both_hands() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hands-migrate");
     let song = copy_song(&dir, PIANO_SOLO, "Alt.mid");
     let key = library_file::song_key(&std::fs::read(&song).unwrap());
@@ -226,10 +231,11 @@ fn an_old_library_entry_is_migrated_to_both_hands() {
 /// Im Fenster: Ein neuer Trennpunkt startet den Ton mit dem neu geteilten Song; der alte
 /// spielt, bis der neue läuft, dann geht es an derselben Stelle weiter.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn a_new_split_point_restarts_the_sound_without_a_jump() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hands-sound");
     font_dir(&dir, &[("hands.sf2", PIANO_GM)]);
     let song = copy_song(&dir, PIANO_SOLO, "Solo.mid");

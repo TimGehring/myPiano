@@ -26,3 +26,12 @@ DerivedData/
 *.p12
 *.cer
 *.certSigningRequest
+
+# Lokale Editor-, Umgebungs- und Werkzeug-Einstellungen
+.vscode/
+.idea/
+.env*
+.claude/settings.local.json
+
+# Lokale Werte für Skripte (z. B. scripts/ios-device.local.sh: Team, Gerät); Vorlagen *.example sind versioniert
+scripts/*.local.sh

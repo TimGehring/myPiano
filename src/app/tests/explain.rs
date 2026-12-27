@@ -76,10 +76,11 @@ fn tooltips_appear_after_a_rest_and_go_on_leave() {
 /// Regel 1: Jedes ausgegraute Bedienelement hat einen Tooltip. Geprüft in allen Lagen, in
 /// denen etwas ausgegraut sein kann (Audit-Liste in `ux-pass-2.md`).
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn every_grayed_out_control_explains_itself() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     fn check(rt: &mut Runtime<State>, situation: &str) -> usize {
         let disabled: Vec<String> = rt
             .elements()
@@ -278,10 +279,11 @@ fn a_lost_midi_output_turns_the_chip_red_and_offers_to_reconnect() {
 
 /// Kontext-Satz je Modus, mit und ohne Warte-Modus (Texte aus der Spezifikation).
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn the_context_sentence_follows_the_practice_mode() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     use ui::{plain_text, practice_context};
     let cases = [
         (
@@ -342,10 +344,11 @@ fn the_context_sentence_follows_the_practice_mode() {
 
 /// „i“ öffnet die Info-Box direkt darunter, erneuter Klick oder Esc schließt.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn info_buttons_open_and_close_their_box() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     assert!(rt.find("info-practice-box").is_none());
     click(&mut rt, "info-practice");
@@ -370,10 +373,11 @@ fn info_buttons_open_and_close_their_box() {
 /// „DU“ an der geübten Hand, „APP“ an der mitgespielten, bei „Beide“ zweimal „DU“; Stimmen
 /// ohne Hand ohne Etikett.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn hands_carry_role_tags() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     let hands = rt.state.song.hands.unwrap();
     let (r, l) = (hands.voice(Hand::Right), hands.voice(Hand::Left));

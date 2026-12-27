@@ -314,10 +314,11 @@ fn playback_never_rebuilds_the_view() {
 /// Gemountet sind nur die Noten um die Position; ein Seek holt die dortigen Noten, auch
 /// pausiert, und das Tempo ändert daran nichts. Nichts davon baut `view` neu.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn the_roll_mounts_only_the_notes_near_the_position() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     // Das Klavier-Solo: lang genug für mehrere Abschnitte (test.mid zeigt nur bis 12,5 s).
     let mut rt = super::hands::piano_runtime();
     // Die erste Note ab `at`.
@@ -366,10 +367,11 @@ fn the_roll_mounts_only_the_notes_near_the_position() {
 /// Ein Seek von außen (Taste, Sprung um einen Takt) während der Wiedergabe: Die Noten an der
 /// neuen Stelle sind im selben Frame da.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn a_seek_during_playback_mounts_the_new_place_at_once() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = super::hands::piano_runtime();
     rt.state.toggle_play();
     rt.frame(1.0 / 60.0);

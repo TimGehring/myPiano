@@ -1,0 +1,14 @@
+# Lokale Werte für scripts/ios-device.sh. Kopieren nach scripts/ios-device.local.sh (nicht
+# versioniert, steht in .gitignore) und anpassen. Umgebungsvariablen haben Vorrang.
+# Platzhalter in <…> ersetzen; optionale Zeilen löschen, dann erkennt das Skript den Wert.
+
+# Pflicht: eigene Bundle-ID (App-IDs sind teamübergreifend eindeutig).
+MYPIANO_BUNDLE_ID="<BUNDLE_ID>"   # z. B. com.example.mypiano.dev
+
+# Optional: Team-ID (10 Zeichen; Xcode › Settings › Apple Accounts oder Feld OU des
+# „Apple Development“-Zertifikats). Ohne Zeile: Erkennung aus dem Schlüsselbund.
+MYPIANO_TEAM="<TEAM_ID>"
+
+# Optional: UDID des iPads (xcrun devicectl list devices). Ohne Zeile: Erkennung des
+# gekoppelten Geräts.
+MYPIANO_DEVICE="<DEVICE_UDID>"

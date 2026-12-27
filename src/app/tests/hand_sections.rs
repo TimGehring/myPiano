@@ -39,10 +39,11 @@ fn text_of(rt: &Runtime<State>, key: &str) -> String {
 
 /// Mit Loop wirken − / + nur auf seine Takte; „Zurücksetzen“ bringt den Song zurück.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn with_a_loop_the_split_applies_only_to_the_loop() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     let auto = rt.state.song.clone();
     let span = loop_over(&mut rt, 20.0, 30.0);
@@ -103,10 +104,11 @@ fn with_a_loop_the_split_applies_only_to_the_loop() {
 /// Loop ändern nach einer Korrektur: Die Anzeige gilt für den neuen Loop, die alte Korrektur
 /// bleibt auf ihren Takten außerhalb, ein neuer Punkt überlagert sie im neuen Loop.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn changing_the_loop_after_an_override() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     let auto = rt.state.song.clone();
     let first = loop_over(&mut rt, 20.0, 30.0);
@@ -191,10 +193,11 @@ fn clickable_note(rt: &Runtime<State>) -> usize {
 /// Stufe 2: Bei Pause wechselt ein Klick auf eine Note ihre Hand (heller Rand), ein zweiter
 /// nimmt es zurück. Während der Wiedergabe tut ein Klick nichts und baut die View nicht neu.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn clicking_a_note_while_paused_changes_its_hand() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     change(&mut rt, |s| s.seek(20.0));
     let auto = rt.state.song.clone();
@@ -242,10 +245,11 @@ fn clicking_a_note_while_paused_changes_its_hand() {
 
 /// Klick auf eine leere Stelle ändert nichts und baut die View nicht neu.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn clicking_beside_the_notes_changes_nothing() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let mut rt = piano_runtime();
     change(&mut rt, |s| s.seek(20.0));
     let auto = rt.state.song.clone();
@@ -262,10 +266,11 @@ fn clicking_beside_the_notes_changes_nothing() {
 
 /// Abschnitte und Einzelnoten stehen in der Bibliothek und sind nach einem Neustart wieder da.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn section_splits_and_clicked_notes_are_saved_per_song() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hand-sections-save");
     let song = copy_song(&dir, PIANO_SOLO, "Solo.mid");
     let mut rt = runtime_with(&dir);
@@ -296,10 +301,11 @@ fn section_splits_and_clicked_notes_are_saved_per_song() {
 /// Bibliothek vor Schritt 18 (globaler Trennpunkt, keine Abschnitte): lädt wie bisher, ohne
 /// Korrekturen, und schreibt keine leeren Felder.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn an_entry_without_section_splits_loads_unchanged() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hand-sections-migrate");
     let song = copy_song(&dir, PIANO_SOLO, "Alt.mid");
     let key = library_file::song_key(&std::fs::read(&song).unwrap());
@@ -330,10 +336,11 @@ fn an_entry_without_section_splits_loads_unchanged() {
 /// Im Fenster: Ein Trennpunkt im Loop startet den Ton mit dem neu geteilten Song an derselben
 /// Stelle neu, wie der globale.
 #[test]
+#[cfg_attr(
+    not(private_midi),
+    ignore = "private MIDI-Datei, nur mit MYPIANO_PRIVATE_MIDI=1"
+)]
 fn a_section_split_restarts_the_sound_without_a_jump() {
-    if crate::test_support::skip_private_midi(super::hands::PIANO_SOLO) {
-        return;
-    }
     let dir = TempDir::new("hand-sections-sound");
     font_dir(&dir, &[("hands.sf2", PIANO_GM)]);
     let song = copy_song(&dir, PIANO_SOLO, "Solo.mid");
