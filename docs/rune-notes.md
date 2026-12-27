@@ -296,6 +296,7 @@ Gestartet mit `open`, also über Launch Services wie aus dem Finder (Elternproze
 - **Fester Preis pro Bild:** Auch mit fast leerer Roll (test.mid) kostet die Wiedergabe bei ~90 Bildern/s ~27 % eines Kerns, bei 60 Hz ~21 %: ~1,1 ms `update` plus Präsentieren/Rendern pro Bild in Rune und macOS. Nicht weiter untersucht.
 - **Langsame Starts (Schritt 17, nicht untersucht):** Start bis erstes Bild ist zweigeteilt, ~130 ms oder ~700 ms (p95 ~700 ms, Budget 500 ms), mit `4434ae9` und `98390fe` gleich, auch auf dem Startbildschirm ohne Song und SoundFont. Liegt also nicht an unserem Laden, vermutlich am Fenster-/Metal-Startpfad von Rune oder macOS. **Beim nächsten Bump erneut messen** (Zeile „Start bis erstes Bild“ in `scripts/perf.sh --table`); erst untersuchen, wenn es bleibt oder schlimmer wird.
   - **Mit `080b627` (2026-12-23) unverändert** (p95 ~700 ms, gleiche Zweiteilung). Es bleibt; nächster Schritt wäre ein Profil eines langsamen Starts (`RUNE_LAUNCH_*`-Schalter siehe *Rune-Bump `080b627`*).
+  - **Ursache gefunden (2026-12-27), nicht Rune:** der Start des MIDI-Watchers in `setup` (CoreMIDI-Client, manchmal 0,5–3 s). Ein leeres Rune-Fenster startet 60 von 60 Mal schnell. Details in [[performance]], *Langsame Starts: Ursache gefunden*. Runes Startmarken: `rune::marks::marks()` (Name, `Instant`; auf dem Desktop `std::time::Instant`), Spans mit `RUNE_STARTUP_SPANS=1` oder `rune::marks::record_spans()`; Liste und Bedeutung der Marken im Modulkommentar von `rune-core/src/marks.rs`. Bei uns im Perf-Log als `launch_marks` beim ersten Bild.
 
 ## Rune-Bump `080b627` (2026-12-23)
 Aus `CHANGELOG.md` der rev, was uns betrifft (keine Codeänderung nötig):
@@ -352,4 +353,4 @@ Plan und Audit: [[ipad-port]], Entscheidung: [[0024-ipad-port]]. Quellen: `IOS.m
 - [x] Tastatureingaben (`KeyEvent`) für Leertaste = Play/Pause
 - [ ] Wird `setup` auch headless aufgerufen? Bei uns egal (headless gibt es keinen Thread), aber unklar.
 - [x] Woher die ~3,5 ms pro Frame beim Verschieben kommen: Paint läuft über alle Knoten (siehe *Messen im echten Fenster*); nur den Ausschnitt zu mounten senkt sie, Gruppieren nicht
-- [ ] Langsame Starts (~700 ms bis zum ersten Bild bei einem Teil der Starts): beim nächsten Bump erneut messen
+- [x] Langsame Starts (~700 ms bis zum ersten Bild bei einem Teil der Starts): Ursache ist der Start des MIDI-Watchers in `setup`, nicht Rune (2026-12-27)

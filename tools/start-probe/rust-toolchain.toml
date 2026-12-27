@@ -1,0 +1,4 @@
+# Gleicher Toolchain wie Rune selbst (siehe rune/rust-toolchain.toml). rustup installiert ihn automatisch.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

@@ -6,6 +6,9 @@
 //! - `start` (`epoch_ms`: Wanduhr, damit das Skript den Weg vom Prozessstart dazurechnen kann)
 //! - `first_frame`: erstes gezeichnetes Bild; `frame`: jedes gezeichnete Bild (`upd`, `enc` in ms,
 //!   aus Runes `App::on_frame_encoded`)
+//! - `setup`: Schritte von `App::setup` in ms (`midi_watcher`, `audio_loading`, `menu`, `total`)
+//! - `launch_marks`: beim ersten Bild Runes Startmarken (`loop.built`, `window.native`,
+//!   `gpu.device`, `app.setup.done`, `frame.first.build` …) in ms seit `main`
 //! - `open`: Song öffnen in Schritten (`read`, `parse`, `build`, `hands`, `hash`, `chords`,
 //!   `view_data`, `total` in ms); `audio_ready`: neue Uhr installiert (Ton spielbereit)
 //! - `font_load`: SoundFont lesen (`load`) und Stream starten (`start`), in ms
@@ -123,6 +126,25 @@ pub fn ms_since(t: Instant) -> f64 {
 
 // ───────────────────────────── Frames ─────────────────────────────
 
+/// Runes Startmarken bis zum ersten Bild (`rune::marks`), in ms seit `main` wie `t`: zeigt, in
+/// welchem Schritt ein langsamer Start hängt (Fenster, GPU, `setup`, erster `view`).
+fn launch_marks() {
+    let Some(s) = sink() else {
+        return;
+    };
+    let start = s.start;
+    let marks: Vec<(&str, f64)> = rune::marks::marks()
+        .into_iter()
+        .map(|(name, at)| {
+            (
+                name,
+                at.saturating_duration_since(start).as_secs_f64() * 1000.0,
+            )
+        })
+        .collect();
+    event("launch_marks", &marks, &[]);
+}
+
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 
 /// Für `App::on_frame_encoded`: nur gezeichnete Bilder zählen.
@@ -134,6 +156,7 @@ pub fn frame(f: &rune::FrameEncoded) {
     let enc = f.encode_ms().unwrap_or(-1.0);
     if !FIRST_FRAME.swap(true, Ordering::Relaxed) {
         event("first_frame", &[("upd", upd), ("enc", enc)], &[]);
+        launch_marks();
     }
     let builds = f64::from(VIEW_BUILDS.swap(0, Ordering::Relaxed));
     let switches = f64::from(ROLL_SWITCHES.swap(0, Ordering::Relaxed));

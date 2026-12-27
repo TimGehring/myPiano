@@ -131,6 +131,8 @@ pub(crate) fn initial_state(
 /// Fenster: Display-Clock-Thread starten und die SoundFont im Hintergrund laden. Headless
 /// treibt `poll` die virtuelle Uhr.
 pub(crate) fn setup(s: &mut State, wake: Waker) {
+    let t0 = std::time::Instant::now();
+    let mut watcher_ms = 0.0;
     if let Driver::Threaded {
         display: display @ None,
         ..
@@ -151,11 +153,26 @@ pub(crate) fn setup(s: &mut State, wake: Waker) {
         *display = Some(spawned);
         // MIDI-Keyboard: im Main-Thread starten (siehe `start_watcher`), mit dem Waker.
         s.wake = Some(wake.clone());
+        let t = std::time::Instant::now();
         s.start_watcher();
+        watcher_ms = crate::perf::ms_since(t);
     }
     s.wake = Some(wake.clone());
+    let t = std::time::Instant::now();
     s.start_audio_loading(Some(wake));
+    let audio_ms = crate::perf::ms_since(t);
+    let t = std::time::Instant::now();
     s.update_menu();
+    crate::perf::event(
+        "setup",
+        &[
+            ("midi_watcher", watcher_ms),
+            ("audio_loading", audio_ms),
+            ("menu", crate::perf::ms_since(t)),
+            ("total", crate::perf::ms_since(t0)),
+        ],
+        &[],
+    );
 }
 
 /// Fenster: holt das Ergebnis des SoundFont-Ladens ab (der Waker hat einen Frame erzwungen) und

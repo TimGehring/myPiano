@@ -707,3 +707,20 @@ Werte: Mittel / p50 / p95 über die Läufe (bei Frames und Song öffnen über al
 - **Audio-Callback:** gleich (p99 5–7 % des Puffers, 0 Überläufe in ~16 000 Puffern je SoundFont). Die 9 cpal-Meldungen fallen wie bisher in Start und Stream-Wechsel.
 - **Langsame Starts unverändert:** p95 ~700 ms (Budget 500 ms) bei beiden revs, gleiche Zweiteilung ~110 ms / ~700 ms.
 - Speicher, SoundFont laden, Song öffnen: gleich bzw. leicht besser (Summe im UI-Thread 6,1 → 5,3 ms). RSS-Maximum beim SoundFont-Wechsel 912 → 1 151 MB (ps alle 50 ms), die vmmap-Spitze ist gleich (1 434 MB): Abtastung, kein Mehrbedarf.
+
+## Langsame Starts: Ursache gefunden (2026-12-27)
+
+Die Zweiteilung „~110 ms oder ~700 ms bis zum ersten Bild“ liegt **nicht an Rune**, sondern an unserem `setup`: Der Start des MIDI-Keyboard-Watchers (`State::start_watcher`, legt den CoreMIDI-Client an) blockiert den Main-Thread manchmal lange.
+
+- **Reines Rune-Programm** (leeres Fenster wie `examples/hello`, gleiche rev `af49a22`, Release, `tools/start-probe/`): 60 von 60 Starts schnell, erstes Bild präsentiert nach 87–155 ms, angezeigt nach 183–212 ms, auch Schlag auf Schlag.
+- **myPiano** mit Runes Startmarken im Perf-Log (`launch_marks`, neu) und den Schritten von `setup` (`setup`, neu): Alle Rune-Schritte (Event-Loop, Fenster, GPU, erster `view`) sind bei langsamen und schnellen Starts gleich. Der Unterschied steckt ganz in `app.setup` → `app.setup.done`, und dort im Watcher:
+
+| | `midi_watcher` | `audio_loading` | `menu` | erstes Bild |
+|---|---|---|---|---|
+| schnelle Starts (29 von 30) | 11–13 ms | 0 ms | 0 ms | 116–138 ms |
+| erster Start nach einer Pause | 570 ms | 0 ms | 0 ms | 696 ms |
+
+In einer Serie mit knapperen Abständen kamen auch +1 580 ms und mehr als 3 s vor: Stufen von etwa einer Sekunde, typisch für das Anlaufen des CoreMIDI-Dienstes (`MIDIServer`) nach einer Pause oder kurz nach dem Ende des letzten Clients. Darum war in `perf.sh` immer derselbe Lauf langsam (Startbildschirm Nr. 3, Song Nr. 1).
+
+**Folge:** Kein Rune-Issue. Der Watcher muss im Main-Thread starten (CoreMIDI meldet Geräte über dessen Run-Loop), aber nicht vor dem ersten Bild: Backlog in [[roadmap]]. Der SoundFont-Start kostet in `setup` nichts (Laden im Hintergrund), `on_ready` dafür bringt nichts.
+

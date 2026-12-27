@@ -1,0 +1,9 @@
+[package]
+name = "start-probe"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "af49a224e16fad034922577be99133cbd6668c7f" }
