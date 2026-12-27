@@ -12,6 +12,7 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 - Den Nutzer mit „du“ ansprechen (nicht „Sie“).
 - Architektur, Planung und Backlog entstehen im Chat und landen in `docs/`. Implementiert wird hier mit Claude Code.
 - **Vor jeder Aufgabe lesen:** `docs/architecture.md`, `docs/roadmap.md`, `docs/rune-notes.md`.
+- Für Rune-Arbeit den Projekt-Skill `.claude/skills/rune/SKILL.md` nutzen (aus der gepinnten rev übernommen).
 - Bei Rune-Problemen zuerst Rune-Issues, CHANGELOG und Beispiele durchsuchen, bevor ein eigener Workaround gebaut wird.
 - Rune hat kaum Doku. Bei API-Fragen in dieser Reihenfolge nachsehen: Rune-Quellcode der gepinnten rev (`~/.cargo/git/checkouts/rune-*`), `crates/rune/README.md`, `examples/` (Start: `examples/hello`). **Alles Neue, was du über Rune lernst, in `docs/rune-notes.md` eintragen.**
 - Architekturentscheidungen als kurze ADR in `docs/decisions/` festhalten.
@@ -21,10 +22,10 @@ Desktop-App (zuerst macOS), die Songs als Falling-Notes-Klavierübungen darstell
 ## Rune-Bump (alle 1–2 Wochen)
 Rune auf die aktuelle `dev`-rev heben (`git ls-remote https://github.com/anomalyco/rune dev`), immer mit diesem Ablauf und Rückfrage vor dem Commit:
 1. **Vorher sichern** (noch alte rev): `scripts/snapshots.sh target/rune-before`; Release-Binary `cargo build --release --features rune/tooling` nach `target/perf-bin/mypiano-<alt>` kopieren.
-2. **Bumpen:** alle fünf revs in `Cargo.toml` (`rune`, `rune-kit`, `rune-sha`, `rune-json`, `rune-objc`), Toolchain mit Runes `rust-toolchain.toml` vergleichen, `rune-cli` für die neue rev installieren (siehe `docs/rune-notes.md` „App-Bundle“).
+2. **Bumpen:** alle fünf revs in `Cargo.toml` (`rune`, `rune-kit`, `rune-sha`, `rune-json`, `rune-objc`), Toolchain mit Runes `rust-toolchain.toml` vergleichen, `rune-cli` für die neue rev installieren (siehe `docs/rune-notes.md` „App-Bundle“). Rune-Skill aus der neuen rev übernehmen: `skills/rune/SKILL.md` des Checkouts nach `.claude/skills/rune/SKILL.md`, Kopfkommentar und Link-Hinweis behalten, rev darin anpassen.
 3. **Prüfen:** `cargo test`, `cargo clippy --workspace --all-targets`; `scripts/snapshots.sh target/rune-after` und `scripts/snapshots.sh --compare target/rune-before target/rune-after` – jede Abweichung ansehen und in `docs/rune-notes.md` begründen; `tools/blank-window/` je 20 Starts minimal + echte App (README dort); Prüflauf im Fenster `scripts/pruef_fenster.py`.
 4. **Messen:** `scripts/perf.sh` mit alter und neuer Binary direkt nacheinander (Bildschirm entsperrt, `MYPIANO_PERF_BIN`, siehe Kopf von `scripts/perf.sh`), Vorher/Nachher-Tabelle mit `scripts/perf.sh --table A B` in `docs/performance.md`, verletzte Budgets markieren.
-5. **Notieren:** Zeile in der Pin-Tabelle von `docs/rune-notes.md` (rev, Toolchain, API-Anpassungen, Befunde).
+5. **Notieren:** Zeile in der Pin-Tabelle von `docs/rune-notes.md` (rev, Toolchain, API-Anpassungen, Befunde). Im Bericht die Änderungen am Rune-Skill nennen (`git diff .claude/skills/rune/SKILL.md`), besonders neue oder geänderte „Key invariants“.
 
 ## Konventionen
 - Funktions-, Variablen- und Typnamen immer auf Englisch. Kommentare und Docs dürfen Deutsch sein.
