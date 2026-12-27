@@ -286,6 +286,9 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_gu_dc_cpu"], r["play_gu_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_gu"] = [f["upd"] + f["enc"] for f in frames]
+        # Frame-Pacing: Abstand aufeinanderfolgender gezeichneter Bilder (ms, `t` aus
+        # `on_frame_encoded`, also CPU-Seite, nicht der Präsentationszeitpunkt)
+        r["gaps_gu"] = [b2["t"] - a2["t"] for a2, b2 in zip(frames, frames[1:])]
         # Frames mit Ausschnittswechsel der Roll: `view` lief neu (Schritt 17 Teil 2, `vb`) bzw.
         # Rune hat die Items getauscht (Teil 3, `rw`)
         r["rebuild_frames_gu"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
@@ -344,6 +347,9 @@ def run_main(out, i, opens, play_s, rest_s):
         r["play_sal_dc_cpu"], r["play_sal_dc_hz"] = display_cpu(ev, a, b)
         frames = ev_between(ev, "frame", a, b)
         r["frames_sal"] = [f["upd"] + f["enc"] for f in frames]
+        # Frame-Pacing: Abstand aufeinanderfolgender gezeichneter Bilder (ms, `t` aus
+        # `on_frame_encoded`, also CPU-Seite, nicht der Präsentationszeitpunkt)
+        r["gaps_sal"] = [b2["t"] - a2["t"] for a2, b2 in zip(frames, frames[1:])]
         r["rebuild_frames_sal"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
         r["audio_errors_sal"] = len(ev_between(ev, "audio_error", a, b))
     finally:
@@ -489,6 +495,13 @@ def collect(res):
         rb = [x for r in mains for x in r.get(f"rebuild_frames_{name}", [])]
         m[f"rebuild_{name}"] = summary(rb) if rb else None
         m[f"rebuild_{name}_n"] = len(rb) / len(mains) if any(f"rebuild_frames_{name}" in r for r in mains) else None
+    for name in ("gu", "sal"):
+        # Ältere Ergebnisse (vor dem Bump auf af49a22) haben keine Abstände.
+        gaps = sorted(x for r in mains for x in r.get(f"gaps_{name}", []))
+        m[f"gaps_{name}"] = summary(gaps) if gaps else None
+        m[f"gaps_{name}_p99"] = pct(gaps, 0.99) if gaps else None
+        # Bei 60 Hz Wiedergabe: Abstand > 25 ms (1,5 Bilder) = mindestens ein Bild ausgelassen.
+        m[f"gaps_{name}_late"] = 100.0 * sum(g > 25.0 for g in gaps) / len(gaps) if gaps else None
     m["frames_gu_hz"] = summary([r["frames_gu_hz"] for r in mains])
     m["audio_errors_total"] = sum(r["audio_errors_total"] for r in mains)
     m["rest_cpu"] = summary([r["rest_cpu"] for r in mains])
@@ -564,6 +577,12 @@ def rows(m):
                     f"{fmt(rb_n, 0)} · {fmt(rb['p50'] if rb else None)} / {fmt(rb['max'] if rb else None)}" if rb_n is not None else "–",
                     rb["max"] if rb else None, "rebuild_frame"))
     out.append(("Frames im Fenster (update + encode, Wiedergabe)", "Bilder pro Sekunde (GeneralUser)", triple(m["frames_gu_hz"], 0), None, None))
+    for name, title in (("gu", "GeneralUser"), ("sal", "Salamander")):
+        g = m.get(f"gaps_{name}")
+        out.append(("Frame-Pacing (Abstand gezeichneter Bilder, Wiedergabe 60 Hz)", f"{title}: p50 / p95 / p99 / max (ms)",
+                    f"{fmt(g['p50'] if g else None)} / {fmt(g['p95'] if g else None)} / {fmt(m.get(f'gaps_{name}_p99'))} / {fmt(g['max'] if g else None)}", None, None))
+        out.append(("Frame-Pacing (Abstand gezeichneter Bilder, Wiedergabe 60 Hz)", f"{title}: Abstände > 25 ms (ausgelassenes Bild, %)",
+                    fmt(m.get(f"gaps_{name}_late")), None, None))
     hl = (m["headless_mean"], m["headless_p50"], m["headless_p95"])
     out.append(("Frame-Zeit headless (wie bisher)", "`--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe)",
                 " / ".join(fmt(h["mean"] if h else None, 3) for h in hl), hl[2]["mean"] if hl[2] else None, "headless_p95"))

@@ -574,3 +574,136 @@ Im Hauptlauf zeichnete die alte rev in Lauf 1 nur ~40 Bilder/s (CPU 16 %) und ha
 - **Headless** 0,30 → 0,25 ms pro Frame (Mittel), p99 0,73 → 0,44 ms.
 - **Langsame Starts unverändert:** p95 ~700 ms (Budget 500 ms) bei beiden revs, gleiche Zweiteilung ~120 ms / ~700 ms. Liegt also weiter nicht an Runes Änderungen dieses Bumps.
 - Speicher, SoundFont laden, Song öffnen: gleich (Salamander lesen 325 → 264 ms, vermutlich Dateicache).
+
+## Rune-Bump `080b627` → `af49a22` (2026-12-27)
+
+526 Commits, keine API-Anpassungen. Vorher/Nachher direkt nacheinander mit den gesicherten Binaries: `target/perf-bin/mypiano-080b627` (gleicher Code-Stand wie vor dem Bump) und `…-af49a22`, gebaut aus dem Bump-Commit `4960151` (ohne i18n Phase a/b). Das Feld „Commit“ unten nennt nur den Stand des Messskripts. Bildschirm entsperrt, am Netzteil (30 W, Akku 13 → 22 %), vorab geprüft, dass nichts drosselt (headless p50 0,254 ms wie beim letzten Bump 0,248 ms). Die erste Messung am Bump-Tag fiel aus: Akku 7 %, die Maschine war gedrosselt.
+
+**Neu: Frame-Pacing.** `scripts/perf.py` wertet jetzt auch die Abstände aufeinanderfolgender gezeichneter Bilder während der Wiedergabe aus (`t` der `frame`-Ereignisse aus `on_frame_encoded`, also CPU-Seite, nicht der Präsentationszeitpunkt). Ältere Läufe haben die Werte nicht; beide Binaries liefern sie, ohne App-Änderung. „Ausgelassenes Bild“ = Abstand > 25 ms (1,5 Bilder bei 60 Hz).
+
+### Vorher/Nachher (`bump2-vorher-080b627` → `bump2-nachher-af49a22`, je 3 Läufe)
+
+- **bump2-vorher-080b627**: Commit `0e3aba8`, Rune `080b627`, 2026-12-27 16:07, 3 Hauptläufe, 5 Starts, 5× öffnen pro Lauf, 60 s Wiedergabe, 30 s Ruhe
+- **bump2-nachher-af49a22**: Commit `0e3aba8`, Rune `af49a22`, 2026-12-27 16:17, 3 Hauptläufe, 5 Starts, 5× öffnen pro Lauf, 60 s Wiedergabe, 30 s Ruhe
+
+Werte: Mittel / p50 / p95 über die Läufe (bei Frames und Song öffnen über alle Einzelwerte). Budget: ✅ eingehalten, ❌ verletzt (geprüft wird der p95-Wert bzw. das Maximum).
+
+
+**Audio-Callback, GeneralUser GS, Bohemian alle Stimmen**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,235 / 0,227 / 0,254 |  | 0,237 / 0,232 / 0,249 |  |  |
+| Dauer p50 (ms) | 0,213 / 0,200 / 0,240 |  | 0,210 / 0,200 / 0,230 |  |  |
+| Dauer p99 (ms) | 0,538 / 0,535 / 0,565 → 5 % | ✅ | 0,552 / 0,550 / 0,560 → 5 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 0,642 → 6 % | ✅ | 0,670 → 6 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 0 von 16 035 | ✅ | 0 / 0 von 16 035 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,005 / 0,270 |  | 0,005 / 0,245 |  |  |
+
+**Audio-Callback, Salamander, Bohemian alle Stimmen**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| Puffer | 512 Frames = 11,61 ms |  | 512 Frames = 11,61 ms |  |  |
+| Dauer Mittel (ms) | 0,332 / 0,333 / 0,334 |  | 0,333 / 0,339 / 0,343 |  |  |
+| Dauer p50 (ms) | 0,300 / 0,300 / 0,305 |  | 0,293 / 0,295 / 0,310 |  |  |
+| Dauer p99 (ms) | 0,728 / 0,730 / 0,765 → 7 % | ✅ | 0,745 / 0,745 / 0,750 → 6 % | ✅ | < 50 % des Puffers |
+| Dauer max (ms, schlechtester Lauf) | 0,974 → 8 % | ✅ | 1,062 → 9 % | ✅ | < 100 % (kein Überlauf) |
+| Überläufe (Dauer > Puffer) / verspätet (> 1,5 Puffer Abstand) | 0 / 0 von 16 041 | ✅ | 0 / 0 von 16 040 | ✅ | 0 |
+| cpal-Meldungen „underrun/overrun“ beim Abspielen | 0 | ✅ | 0 | ✅ | 0 |
+| Callback im Stand p50 / p99 (ms, Mittel) | 0,005 / 0,462 |  | 0,007 / 0,470 |  |  |
+
+**Audio**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| cpal-Meldungen „underrun/overrun“ insgesamt (alle Läufe) | 9 |  | 9 |  |  |
+
+**Frames im Fenster (update + encode, Wiedergabe)**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| GeneralUser: Mittel / p50 / p95 (ms) | 2,52 / 2,66 / 3,59 | ✅ | 2,23 / 2,04 / 3,67 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| GeneralUser: p99 / max (ms) | 3,89 / 7,17 | ✅ | 3,88 / 6,36 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| GeneralUser: Frames mit Ausschnittswechsel (Neubau bzw. Remount) pro Lauf · p50 / max (ms) | 15 · 4,51 / 6,39 | ✅ | 15 · 3,71 / 6,36 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Salamander: Mittel / p50 / p95 (ms) | 2,52 / 2,50 / 3,70 | ✅ | 2,58 / 2,35 / 3,92 | ✅ | < 4 ms (½ Frame bei 120 Hz) |
+| Salamander: p99 / max (ms) | 4,04 / 6,93 | ✅ | 4,16 / 6,31 | ✅ | < 8,3 ms (1 Frame bei 120 Hz) |
+| Salamander: Frames mit Ausschnittswechsel (Neubau bzw. Remount) pro Lauf · p50 / max (ms) | 15 · 4,35 / 6,93 | ✅ | 15 · 4,20 / 6,31 | ✅ | < 16,7 ms (1 Bild bei 60 Hz) |
+| Bilder pro Sekunde (GeneralUser) | 60 / 60 / 60 |  | 60 / 60 / 60 |  |  |
+
+**Frame-Pacing (Abstand gezeichneter Bilder, Wiedergabe 60 Hz)**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| GeneralUser: p50 / p95 / p99 / max (ms) | 16,66 / 17,99 / 18,45 / 23,95 |  | 16,67 / 17,97 / 18,54 / 29,61 |  |  |
+| GeneralUser: Abstände > 25 ms (ausgelassenes Bild, %) | 0,00 |  | 0,01 |  |  |
+| Salamander: p50 / p95 / p99 / max (ms) | 16,67 / 17,87 / 18,31 / 24,28 |  | 16,67 / 18,01 / 18,51 / 25,34 |  |  |
+| Salamander: Abstände > 25 ms (ausgelassenes Bild, %) | 0,00 |  | 0,01 |  |  |
+
+**Frame-Zeit headless (wie bisher)**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| `--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe) | 0,264 / 0,255 / 0,305 | ✅ | 0,257 / 0,245 / 0,318 | ✅ | < 4 ms |
+| p99 (ms) · Instanzen · Layout-Knoten | 0,534 · 1 046 · 1 135 |  | 0,645 · 1 046 · 1 135 |  |  |
+
+**CPU**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| Wiedergabe GeneralUser, ganzer Prozess (% eines Kerns) | 24,5 / 23,5 / 26,6 | ✅ | 23,3 / 22,2 / 26,5 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe GeneralUser (% eines Kerns · Ticks/s) | 0,200 / 0,191 / 0,241 · 91 | ✅ | 0,281 / 0,299 / 0,302 · 92 | ✅ | < 1 % |
+| Wiedergabe Salamander, ganzer Prozess (% eines Kerns) | 25,6 / 25,8 / 26,5 | ✅ | 26,9 / 28,2 / 28,2 | ✅ | < 30 % |
+| Display-Clock-Thread, Wiedergabe Salamander (% eines Kerns · Ticks/s) | 0,280 / 0,264 / 0,368 · 95 | ✅ | 0,367 / 0,346 / 0,415 · 95 | ✅ | < 1 % |
+| Ruhe: pausiert, Fenster offen, Ton an (%) | 0,18 / 0,17 / 0,20 | ✅ | 0,26 / 0,27 / 0,27 | ✅ | < 1 % |
+| Ruhe: Display-Clock (%) · gezeichnete Bilder | 0,000 / 0,000 / 0,000 · 0 |  | 0,000 / 0,000 / 0,000 · 0 |  |  |
+
+**Speicher (Physical footprint, MB)**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| nach Start (Startbildschirm, ohne SoundFont) | 63 / 63 / 63 | ✅ | 63 / 63 / 63 | ✅ | < 100 MB |
+| Bohemian + GeneralUser (32 MB Datei) | 103 / 103 / 103 | ✅ | 102 / 103 / 103 | ✅ | < 200 MB |
+| Bohemian + Salamander (1208 MB Datei) | 1331 / 1331 / 1331 | ✅ | 1331 / 1331 / 1331 | ✅ | < Datei + 300 MB |
+| Spitze bis vor dem Wechsel (vmmap peak) | 180 / 180 / 180 |  | 180 / 180 / 180 |  |  |
+| Spitze beim Wechsel GeneralUser → Salamander (vmmap peak) · über dem Stand danach | 1434 / 1434 / 1434 · 102 | ✅ | 1434 / 1434 / 1434 · 102 | ✅ | < 150 MB über dem Stand danach |
+| RSS-Maximum während des Wechsels (ps, alle 50 ms) | 912 / 901 / 1023 |  | 1151 / 1247 / 1265 |  |  |
+
+**Zeiten (ms)**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| Start bis erstes Bild, Startbildschirm (in der App ab `main` · ab Prozessstart) | 219 / 101 / 693 · 228 / 112 / 703 | ❌ | 227 / 112 / 696 · 240 / 123 / 709 | ❌ | < 500 ms |
+| Start bis erstes Bild, mit `--song` Bohemian (ab `main` · ab Prozessstart) | 297 / 106 / 680 · 304 / 113 / 689 | ❌ | 325 / 162 / 689 · 334 / 173 / 698 | ❌ | < 500 ms |
+| Start bis Ton bereit (GeneralUser, ab `main`) | 368 / 152 / 810 | ✅ | 402 / 266 / 758 | ✅ | < 1 s |
+| SoundFont laden GeneralUser: lesen · Synth + Stream | 9,4 / 6,2 / 15,7 · 98,7 / 58,0 / 181,4 | ✅ | 9,0 / 6,3 / 14,4 · 74,3 / 70,1 / 95,1 | ✅ | < 300 ms |
+| SoundFont laden Salamander: lesen · Synth + Stream | 339 / 344 / 352 · 5,0 / 4,9 / 5,2 | ✅ | 288 / 279 / 329 · 4,4 / 4,4 / 4,6 | ✅ | < 3 s |
+
+**Song öffnen: Bohemian (5925 Noten), ms**
+
+| Messung | Vorher (bump2-vorher-080b627) | | Nachher (bump2-nachher-af49a22) | | Budget |
+|---|---|---|---|---|---|
+| Datei lesen | 0,210 / 0,203 / 0,410 |  | 0,260 / 0,232 / 0,422 |  |  |
+| MIDI parsen (midly) | 0,331 / 0,317 / 0,492 |  | 0,353 / 0,445 / 0,598 |  |  |
+| Song bauen (Paarung, Tempo, Stimmen, Raster, Tonart) | 2,303 / 2,378 / 3,425 |  | 1,825 / 1,528 / 2,938 |  |  |
+| Hände trennen | 2,099 / 1,888 / 3,809 |  | 1,737 / 1,684 / 2,279 |  |  |
+| Hash (SHA-256) | 0,032 / 0,031 / 0,038 |  | 0,035 / 0,036 / 0,052 |  |  |
+| Akkorde | 0,579 / 0,569 / 0,735 |  | 0,575 / 0,556 / 0,901 |  |  |
+| View-Daten (Timeline, Roll-Noten, Live-Ziele) | 0,343 / 0,341 / 0,413 |  | 0,314 / 0,300 / 0,404 |  |  |
+| alte Uhr/Stream ablösen + Laden starten | 0,059 / 0,060 / 0,092 |  | 0,057 / 0,052 / 0,077 |  |  |
+| Bibliothek (alter Song, Eintrag) | 0,008 / 0,007 / 0,014 |  | 0,009 / 0,008 / 0,016 |  |  |
+| Zuletzt geöffnet + Menü | 0,072 / 0,070 / 0,094 |  | 0,081 / 0,077 / 0,109 |  |  |
+| Summe im UI-Thread | 6,084 / 6,218 / 9,313 | ✅ | 5,294 / 5,055 / 6,922 | ✅ | < 100 ms |
+| nächstes Bild (update + encode) | 17,966 / 17,932 / 24,919 |  | 16,194 / 16,239 / 19,156 |  |  |
+| bis spielbereit (neuer Stream, Ton) | 45,052 / 32,437 / 66,905 | ✅ | 50,238 / 60,662 / 66,038 | ✅ | < 200 ms |
+
+### Einschätzung
+- **Frame-Pacing unverändert gut:** p50 16,67 ms bei beiden revs, p95/p99 ~18,0/18,5 ms. Die neue rev hat 0,01 % ausgelassene Bilder (je SoundFont ein einziger Abstand über 25 ms in ~10 800) und ein max von 29,6 ms statt 24 ms; die alte keinen. Das ist ein Einzelereignis, kein Muster. 60 Bilder/s in jedem Lauf.
+- **Die 120-Hz-Änderung (`9faa6622d`, AppKit-Update-Zyklus auf 120-Hz-Displays aus) ist damit nur indirekt gemessen:** Die Wiedergabe läuft bei uns mit dem Deckel `ambient_fps(60)`. Volle Rate gibt es nur bei Eingaben (Ziehen auf der Leiste, Hover), und die misst `perf.sh` nicht. Ein Lauf ohne Deckel wie `t3-120hz` bräuchte zwei Sonder-Builds; bei Bedarf nachholen.
+- **Frames:** Mittel GeneralUser 2,52 → 2,23 ms, p95 gleich (3,6–3,7 ms), max 7,2 → 6,4 ms. Ausschnittswechsel p50 4,5 → 3,7 ms. Salamander p95 3,70 → 3,92 ms, noch im Budget (< 4 ms), aber knapp.
+- **CPU beim Abspielen:** GeneralUser 24,5 → 23,3 %, Salamander 25,6 → 26,9 % (p95 28,2 %, Budget < 30 %). Gemischt, im Rahmen der Streuung des letzten Bumps (±1–3 Punkte). Ruhe-CPU 0,18 → 0,26 %, weit unter 1 %.
+- **Audio-Callback:** gleich (p99 5–7 % des Puffers, 0 Überläufe in ~16 000 Puffern je SoundFont). Die 9 cpal-Meldungen fallen wie bisher in Start und Stream-Wechsel.
+- **Langsame Starts unverändert:** p95 ~700 ms (Budget 500 ms) bei beiden revs, gleiche Zweiteilung ~110 ms / ~700 ms.
+- Speicher, SoundFont laden, Song öffnen: gleich bzw. leicht besser (Summe im UI-Thread 6,1 → 5,3 ms). RSS-Maximum beim SoundFont-Wechsel 912 → 1 151 MB (ps alle 50 ms), die vmmap-Spitze ist gleich (1 434 MB): Abtastung, kein Mehrbedarf.
