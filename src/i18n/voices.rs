@@ -68,3 +68,37 @@ pub const DE: Voices = Voices {
     mute: "Stumm schalten",
     unmute: "Wieder hören",
 };
+
+pub const EN: Voices = Voices {
+    heading: "Voices",
+    counts: |shown, heard| format!("{shown} visible · {heard} audible"),
+    presets: "Presets",
+    preset: |p| match p {
+        Preset::PianoOnly => "Piano only",
+        Preset::Melody => "Melody",
+        Preset::All => "All",
+    },
+    notes: |n| match n {
+        1 => "1 note".to_string(),
+        n => format!("{n} notes"),
+    },
+    see: |name| format!("Show {name}"),
+    hear: |name| format!("Hear {name}"),
+    no_song: "No song open yet",
+    no_notes: "No notes in this song",
+    percent: |v| format!("{v}%"),
+    volume_of: |name| format!("{name} volume"),
+    volume_of_pct: |name, v| format!("{name} volume {v}%"),
+    volume_pct: |v| format!("Volume {v}%"),
+    muted_at: |v| format!("Muted (slider at {v}%)"),
+    muted_body: "Click the speaker or drag the slider to hear this voice again.",
+    expand: "Show voices",
+    hide: "Hide",
+    show: "Show",
+    muted_caption: "muted",
+    muted: "Muted",
+    volume: "Volume",
+    volume_touch_body: "Tap: open or close the slider. Double-tap: mute or unmute.",
+    mute: "Mute",
+    unmute: "Unmute",
+};

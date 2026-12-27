@@ -119,3 +119,73 @@ pub const DE: Songs = Songs {
     close: "Schließen",
     close_esc: "Schließen (Esc)",
 };
+
+pub const EN: Songs = Songs {
+    recent: "Recent",
+    drop_hint: "Pick a song, open one or drop a MIDI file on the window",
+    drop_hint_touch: "Pick or open a song",
+    open_ellipsis: "Open…",
+    no_recent: "No songs opened yet",
+    not_found: "not found",
+    remove_from_list: |title| format!("Remove {title} from the list"),
+    file_missing_title: "File not found",
+    file_missing_body: "It was moved or deleted. Remove it from the list with × or open it \
+                        again with “Open…”.",
+    open_title: |title| format!("Open {title}"),
+    recent_detail: |duration, ago| {
+        let unit = |n: u64, one: &str, many: &str| {
+            if n == 1 {
+                format!("1 {one} ago")
+            } else {
+                format!("{n} {many} ago")
+            }
+        };
+        let ago = match ago {
+            Ago::JustNow => "just now".to_string(),
+            Ago::Minutes(n) => unit(n, "minute", "minutes"),
+            Ago::Hours(n) => unit(n, "hour", "hours"),
+            Ago::Yesterday => "yesterday".to_string(),
+            Ago::Days(n) => unit(n, "day", "days"),
+            Ago::Weeks(n) => unit(n, "week", "weeks"),
+            Ago::Months(n) => unit(n, "month", "months"),
+            Ago::Years(n) => unit(n, "year", "years"),
+        };
+        format!("{duration} · practiced {ago}")
+    },
+    not_opened: |title, why| format!("Couldn't open {title}: {why}"),
+    unreadable: |e| format!("can't read the file: {e}"),
+    not_midi: |e| format!("not a valid MIDI file: {e}"),
+    no_midi_file: "not a MIDI file",
+    save_failed: "Settings not saved",
+    welcome_title: "Welcome to myPiano",
+    welcome_subtitle: "Three steps to your first practice.",
+    welcome_subtitle_first: "Three steps to your first practice. This overview goes away once \
+                             you open a song.",
+    step_open: "Open a song",
+    tag_now: "now",
+    step_open_text: "Drop a MIDI file (.mid) here or choose “Open”. Double-clicking it in the \
+                     Finder works too.",
+    step_open_text_windows: "Drop a MIDI file (.mid) here or choose “Open”. Double-clicking it \
+                             in Explorer works too.",
+    step_open_text_touch: "Open a MIDI file (.mid) with “Choose file…”. From the Files app, \
+                           “Share › myPiano” works too.",
+    step_voices: "Check the voices",
+    tag_automatic: "automatic",
+    step_voices_text: "myPiano finds the piano and shows it. The band plays along quietly. \
+                       You can change this in the sidebar on the left.",
+    step_voices_text_touch: "myPiano finds the piano and shows it. The band plays along \
+                             quietly. You can change this in the ☰ panel.",
+    step_keyboard: "Connect a keyboard",
+    tag_connected: "connected",
+    tag_optional: "optional",
+    step_keyboard_text: "With a MIDI keyboard you play along: Wait mode pauses until you hit \
+                         the right key.",
+    choose_file: "Choose file…",
+    drop_here: "Drop a MIDI file here",
+    drop_here_touch: "Open a MIDI file",
+    tip_before: "Tip: Press",
+    tip_after: "for all keyboard shortcuts. You'll find this overview later under Help → \
+                Getting Started.",
+    close: "Close",
+    close_esc: "Close (Esc)",
+};

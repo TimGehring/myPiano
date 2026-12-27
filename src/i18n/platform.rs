@@ -34,3 +34,24 @@ pub const DE: Platform = Platform {
         "~/Library/Application Support/myPiano/soundfonts"
     },
 };
+
+pub const EN: Platform = Platform {
+    file_manager: if cfg!(target_os = "macos") {
+        "Finder"
+    } else if cfg!(target_os = "ios") {
+        "Files app"
+    } else if cfg!(target_os = "windows") {
+        "Explorer"
+    } else {
+        "file manager"
+    },
+    open_cap: if CMD { "⌘ O" } else { "Ctrl O" },
+    open_keys: if CMD { "⌘O" } else { "Ctrl+O" },
+    soundfont_dir: if cfg!(target_os = "windows") {
+        r"%APPDATA%\myPiano\soundfonts"
+    } else if cfg!(target_os = "ios") {
+        "myPiano › SoundFonts (Finder via USB)"
+    } else {
+        "~/Library/Application Support/myPiano/soundfonts"
+    },
+};

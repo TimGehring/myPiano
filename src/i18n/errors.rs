@@ -55,3 +55,32 @@ pub const DE: Errors = Errors {
         }
     },
 };
+
+pub const EN: Errors = Errors {
+    no_audio_device: "no audio output device",
+    audio_device: |e| format!("audio device: {e}"),
+    sample_format: |format| format!("audio device: sample format {format} not supported"),
+    output_not_found: |name| format!("MIDI output “{name}” not found"),
+    output_failed: |name, e| format!("MIDI output “{name}”: {e}"),
+    no_file_name: |path| format!("{path}: no file name"),
+    not_sf2: |name| format!("{name}: not an SF2 file"),
+    unreadable_sf2: |name, why| format!("{name}: not a readable SF2 file ({why})"),
+    midi_device: "MIDI device",
+    library: |notice| {
+        let why = match &notice.problem {
+            LibraryProblem::Unreadable(e) => format!("can't be read ({e})"),
+            LibraryProblem::Corrupt(why) => format!("is damaged ({why})"),
+            LibraryProblem::TooNew(schema) => {
+                format!("is from a newer myPiano version (schema {schema})")
+            }
+        };
+        match &notice.backup {
+            Ok(name) => {
+                format!("The library {why}. Saved a copy as {name}, settings start over.")
+            }
+            Err(e) => format!(
+                "The library {why} and couldn't be backed up ({e}). Settings won't be saved."
+            ),
+        }
+    },
+};

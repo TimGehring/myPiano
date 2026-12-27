@@ -48,3 +48,28 @@ pub const DE: Touch = Touch {
     songs_help_caption: "Öffnen, Zuletzt geöffnet …",
     songs_help_body: "Song öffnen, zuletzt geöffnete Songs, Erste Schritte.",
 };
+
+pub const EN: Touch = Touch {
+    panel_label: "Voices and practice",
+    panel: "Voices & Practice",
+    panel_body: "Voices, hands, split point, practice aids; plus Open and Recent songs.",
+    no_song_body_keys: |keys| {
+        format!("Open a song first ({keys}): in the ☰ panel under “Songs & Help”.")
+    },
+    no_song_body: "Open a song first: in the ☰ panel under “Songs & Help”.",
+    loop_label: "Loop",
+    loop_body_keys: "Repeats the bars between A and B (L). Press and hold the bar to set a \
+                     loop, drag the A and B handles to move it.",
+    loop_body: "Repeats the bars between A and B. Press and hold the bar to set a loop, drag \
+                the A and B handles to move it.",
+    tempo_with: |value| format!("Tempo {value}"),
+    tempo_body: "Practice tempo and “Speed up”.",
+    progress: "Position in song",
+    loop_start: "Loop start A",
+    loop_end: "Loop end B",
+    close: "Close",
+    songs_help_label: "Songs and help",
+    songs_help: "Songs & Help",
+    songs_help_caption: "Open, Recent …",
+    songs_help_body: "Open a song, recent songs, Getting started.",
+};

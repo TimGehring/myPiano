@@ -83,8 +83,11 @@ pub(crate) fn load_song(path: &str) -> song::Song {
 pub(crate) fn initial_state(
     menu: Option<AppHandle<State>>,
     store: Option<Box<dyn LibraryStore>>,
+    system_lang: Lang,
 ) -> State {
     let headless = rune::is_headless();
+    // Vor dem ersten Text: `State::new` und Adapter lesen `i18n::current`.
+    crate::i18n::set_current(system_lang);
     let sync_test = has_flag("--sync-test");
     let mut s = if sync_test {
         let mut s = State::new(song::Song::click_track(600), "Sync-Test".into(), headless);
@@ -93,6 +96,7 @@ pub(crate) fn initial_state(
     } else {
         State::start_screen_state(headless)
     };
+    s.system_lang = system_lang;
     // Auch im Sync-Test die Bibliothek: Klangquelle (auch ein MIDI-Ausgang) und Latenz-Ausgleich
     // kommen von dort, und der eingestellte Ausgleich wird gemerkt.
     if !headless {

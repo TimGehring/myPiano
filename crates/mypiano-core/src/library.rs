@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::aids::{CountInSettings, RampSettings};
 use crate::hands::{Hand, HandEdits, HandMode};
+use crate::lang::Lang;
 use crate::playback::LoopSpan;
 use crate::song::Voice;
 use crate::song::mix::{VoiceMix, suggest_mix};
@@ -137,8 +138,11 @@ pub struct SongEntry {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     pub note_names: bool,
-    /// Notennamen-System (Menü „Aa“). `None`: nicht gewählt, es gilt der Standard (deutsch;
-    /// später die Oberflächensprache, [[0026-zwei-sprachen-texttabelle]]).
+    /// Sprache der Oberfläche (Menü „Aa“). `None`: wie das System
+    /// ([`crate::lang::Lang::from_system`], [[0026-zwei-sprachen-texttabelle]]).
+    pub ui_lang: Option<Lang>,
+    /// Notennamen-System (Menü „Aa“). `None`: nicht gewählt, es folgt der Sprache
+    /// ([`Lang::note_naming`]).
     pub note_naming: Option<NoteNaming>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“, Schritt 16; Standard an).
     pub chord_marks: bool,
@@ -162,6 +166,7 @@ impl Default for Globals {
     fn default() -> Globals {
         Globals {
             note_names: true,
+            ui_lang: None,
             note_naming: None,
             chord_marks: true,
             sidebar: None,

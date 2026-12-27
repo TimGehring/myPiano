@@ -103,6 +103,7 @@ impl Song {
                     note_count: paired.len(),
                     mean_pitch: mean_pitch as f32,
                     hand: None,
+                    source: NameSource::default(),
                 });
                 voice_tracks.push((name.clone(), in_track));
                 notes.extend(paired.into_iter().map(|n| {
@@ -128,17 +129,13 @@ impl Song {
                 _ => None,
             });
         }
-        let labels: Vec<VoiceLabel> = voices
-            .iter()
-            .zip(&voice_tracks)
-            .map(|(v, (track_name, in_track))| VoiceLabel {
-                track_name: track_name.as_deref(),
-                voices_in_track: *in_track,
-                channel: v.channel,
-                program: v.program,
-            })
-            .collect();
-        for (v, name) in voices.iter_mut().zip(name_voices(&labels)) {
+        for (v, (track_name, in_track)) in voices.iter_mut().zip(&voice_tracks) {
+            v.source.track_name = track_name.clone().filter(|_| *in_track == 1);
+        }
+        // Deutsch wie bisher; die App bildet die Namen in ihrer Sprache neu
+        // (`Song::name_voices`).
+        let names = name_voices(&voices, Lang::German);
+        for (v, name) in voices.iter_mut().zip(names) {
             v.name = name;
         }
 

@@ -14,6 +14,7 @@ mod fonts;
 mod hand_sections;
 mod hands;
 mod keyboard;
+mod language;
 mod persist;
 mod polish;
 mod progress_loop;
@@ -374,7 +375,11 @@ fn fake_start(song: &song::Song, font: soundfont_synth::LoadedFont) -> AudioResu
         .push((font.name.clone(), clock.clone()));
     Ok(AudioReady {
         clock,
-        missing: soundfonts::missing_instruments(&song.voices, &font.presets()),
+        missing: soundfonts::missing_instruments(
+            &song.voices,
+            &font.presets(),
+            crate::lang::Lang::German,
+        ),
         description: format!("Test, {}", font.name),
         font: Some(font),
         output: None,

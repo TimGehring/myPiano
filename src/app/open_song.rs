@@ -152,6 +152,8 @@ impl State {
     ) -> ReplaceTimes {
         self.clock.pause();
         self.clock.seek(0.0);
+        let mut song = song;
+        song.name_voices(self.lang());
         self.song = Arc::new(song);
         self.song_title = title;
         self.song_notice = None;

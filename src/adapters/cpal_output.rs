@@ -45,7 +45,11 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         Ok((sequencer, RustySynth(synth), RustySynth(live)))
     })?;
     let description = format!("{}, {}", stream.description, font.name);
-    let missing = crate::soundfonts::missing_instruments(&song.voices, &font.presets());
+    let missing = crate::soundfonts::missing_instruments(
+        &song.voices,
+        &font.presets(),
+        crate::i18n::current_lang(),
+    );
     Ok(AudioOutput {
         clock: Arc::new(AudioClock::new(stream.links, stream.now)),
         description,

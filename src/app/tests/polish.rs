@@ -359,7 +359,8 @@ fn a_key_from_the_file_spells_with_sharps() {
 }
 
 /// Tonnamen im Menü „Aa“: Englisch benennt Notenbalken, Akkorde und Tonart sofort um (ohne
-/// neue Erkennung), global gespeichert. Ohne Wahl bleibt es deutsch und die Datei hat `null`.
+/// neue Erkennung), global gespeichert. Ohne Wahl folgen sie der Sprache (in Tests deutsch)
+/// und die Datei hat `null`.
 #[test]
 fn the_aa_menu_switches_note_naming_live_and_saves_it() {
     use crate::theory::NoteNaming::{self, English, German};
@@ -378,7 +379,11 @@ fn the_aa_menu_switches_note_naming_live_and_saves_it() {
     assert!(spans > 0);
     click(&mut rt, "view-menu");
     let menu = rt.popup_menu().expect("Menü offen").clone();
-    assert!(menu.find("naming-german").unwrap().is_checked());
+    assert!(
+        menu.find("naming-auto").unwrap().is_checked(),
+        "ohne Wahl: wie Sprache"
+    );
+    assert!(!menu.find("naming-german").unwrap().is_checked());
     assert!(!menu.find("naming-english").unwrap().is_checked());
     rt.resolve_popup(Some("naming-english")).unwrap();
     rt.frame(0.0);
@@ -421,7 +426,7 @@ fn the_aa_menu_switches_note_naming_live_and_saves_it() {
     assert_eq!(*rt.state.chords, rt.state.song.chords(German));
 }
 
-/// Eine Bibliothek ohne Wahl speichert `null` und bleibt deutsch.
+/// Eine Bibliothek ohne Wahl speichert `null` und folgt der Sprache (in Tests deutsch).
 #[test]
 fn without_a_choice_note_naming_is_german_and_saved_as_null() {
     let dir = TempDir::new("note-naming-default");

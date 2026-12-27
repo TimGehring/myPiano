@@ -138,3 +138,88 @@ pub const DE: Practice = Practice {
     role_you: "DU",
     role_app: "APP",
 };
+
+pub const EN: Practice = Practice {
+    heading: "Practice",
+    hand_modes: "Hands",
+    hand_mode: |mode| match mode {
+        HandMode::Right => "Right hand",
+        HandMode::Left => "Left hand",
+        HandMode::Both => "Both",
+    },
+    context: |mode| match mode {
+        HandMode::Right => "You play the **right hand**. myPiano plays the left one quietly.",
+        HandMode::Left => "You play the **left hand**. myPiano plays the right one quietly.",
+        HandMode::Both => "You play **both hands**. myPiano plays only the accompaniment.",
+    },
+    context_wait: |mode| match mode {
+        HandMode::Right => {
+            "You play the **right hand**. myPiano plays the left one quietly. Wait mode waits \
+             for the right hand only."
+        }
+        HandMode::Left => {
+            "You play the **left hand**. myPiano plays the right one quietly. Wait mode waits \
+             for the left hand only."
+        }
+        HandMode::Both => {
+            "You play **both hands**. myPiano plays only the accompaniment. Wait mode waits \
+             for both hands."
+        }
+    },
+    info_practice_label: "What does Practice do?",
+    info_split_label: "What is the split point?",
+    info_aids_label: "What are practice aids?",
+    practice_title: "Hands",
+    practice_body: "Choose the hand you play. myPiano plays the other one and shows it faded.",
+    split_title: "Split point",
+    split_body: "With “Auto”, myPiano splits the notes by range and hand span. If notes end up \
+                 in the wrong hand, move the split with − / + (with a loop, only there) or \
+                 click the note while paused. Applies to this song only.",
+    aids_title: "Practice aids",
+    aids_body_keys: "The count-in clicks one or two bars before playback starts (key V), and \
+                     before every loop pass if you like. Speed up makes each loop pass a bit \
+                     faster until the target is reached. Both apply to this song only.",
+    aids_body: "The count-in clicks one or two bars before playback starts, and before every \
+                loop pass if you like. Speed up makes each loop pass a bit faster until the \
+                target is reached. Both apply to this song only.",
+    split: "Split point",
+    auto: "Auto",
+    split_at: |note| format!("Right hand from {note} up"),
+    split_at_body: "The left hand plays below. “Auto” splits automatically again.",
+    split_auto_title: "Split automatically",
+    split_auto_body: "Use − / + to set the split yourself.",
+    split_down: "Lower split point",
+    split_down_hint: "Split point one semitone lower",
+    split_min_title: "Lowest split point",
+    split_min_body: "It can't go below A0. Use + or “Auto” to go back.",
+    split_up: "Raise split point",
+    split_up_hint: "Split point one semitone higher",
+    split_max_title: "Highest split point",
+    split_max_body: "It can't go above C8. Use − or “Auto” to go back.",
+    split_auto_button: "Split automatically",
+    split_auto_hint: "Split automatically again",
+    split_scope_bars: |a, b| {
+        if a == b {
+            format!("for bar {a}")
+        } else {
+            format!("for bars {a}–{b}")
+        }
+    },
+    split_scope_loop_title: "Split point for the loop only",
+    split_scope_loop_body: "− / + change only these bars. Without a loop, the split point \
+                            applies to the whole song.",
+    split_scope_song: |n| match n {
+        1 => "for the whole song except 1 section".to_string(),
+        n => format!("for the whole song except {n} sections"),
+    },
+    split_scope_sections_title: "Sections with their own split point",
+    split_scope_sections_body: "They are marked on the progress bar. Set a loop there to \
+                                change them.",
+    split_reset_label: "Reset split point for the loop",
+    split_reset_title: "Reset section",
+    split_reset_body: "The notes in the loop follow the song's split point again, including \
+                       ones you changed one by one.",
+    split_reset: "Reset",
+    role_you: "YOU",
+    role_app: "APP",
+};

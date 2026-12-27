@@ -26,6 +26,7 @@ use std::fmt;
 use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
 use crate::hands::{Hand, HandEdits, Hands};
+use crate::lang::Lang;
 use crate::theory::NoteNaming;
 use crate::theory::chords::{BeatMark, ChordTimeline, Sounding};
 use crate::theory::key::KeyMap;
@@ -275,6 +276,7 @@ impl Song {
                 note_count: notes.len(),
                 mean_pitch: 80.0,
                 hand: None,
+                source: NameSource::default(),
             }],
             hands: None,
             hand_edits: HandEdits::default(),

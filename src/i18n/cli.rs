@@ -33,3 +33,23 @@ pub const DE: Cli = Cli {
     unknown_flag: "Unbekannter Schalter",
     unexpected_arg: "Unerwartetes Argument",
 };
+
+pub const EN: Cli = Cli {
+    flag: |name| match name {
+        "--song" => "PATH  open this MIDI file",
+        "--soundfont" => "PATH  use this SoundFont (*.sf2) until one is picked in the menu",
+        "--sync-test" => "click track instead of a song, prints buffer and latency",
+        "--chords" => "print the detected chords when loading",
+        "--help" => "this help (also -h)",
+        "--version" => "version (also -V)",
+        _ => "",
+    },
+    usage: "Usage: mypiano [FLAGS]",
+    flags: "Flags:",
+    file_args: "Also: mypiano FILE.mid opens this MIDI file.",
+    tooling: "Builds with Rune's tooling (debug, --features rune/tooling) also take Rune's \
+              flags, e.g. --snap FILE.png --scene NAME --at S --size WxH.",
+    needs_value: |arg| format!("{arg} needs a value"),
+    unknown_flag: "Unknown flag",
+    unexpected_arg: "Unexpected argument",
+};

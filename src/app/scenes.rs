@@ -79,7 +79,7 @@ pub const SCENES: &[Scene] = &[
     ("chip-lost", |s| {
         s.show_sample_devices(&[], &[]);
         s.lost_output = Some("MB PRO.DX".into());
-        s.output_notice = Some((crate::i18n::DE.sound.output_lost)("MB PRO.DX"));
+        s.output_notice = Some((s.texts().sound.output_lost)("MB PRO.DX"));
         s.seek(2.0)
     }),
     // Schritt 15: Übe-Hilfen. Vorzähler 1 Takt am Song-Anfang, Position am Beginn des Vorlaufs

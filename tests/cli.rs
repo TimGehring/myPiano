@@ -1,15 +1,21 @@
 //! Die echte Binary mit unbekanntem Schalter: Meldung, Exit-Code 2, kein Fenster. Sicherheitsnetz:
 //! Läuft sie nach 10 s noch (Fenster offen), wird sie beendet und der Test schlägt fehl. Die
-//! Bibliothek zeigt auf ein leeres Temp-Verzeichnis, nie auf die echte.
+//! Bibliothek zeigt auf ein leeres Temp-Verzeichnis, nie auf die echte. Die Sprache ist fest
+//! (`MYPIANO_LANG`, gilt im Debug-Build), sonst hinge der Text von der Systemsprache ab.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    run_in("de", args)
+}
+
+fn run_in(lang: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let dir = std::env::temp_dir().join(format!("mypiano-cli-test-{}", std::process::id()));
     let mut child = Command::new(env!("CARGO_BIN_EXE_mypiano"))
         .args(args)
         .env("MYPIANO_LIBRARY_DIR", &dir)
+        .env("MYPIANO_LANG", lang)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -60,4 +66,13 @@ fn help_and_version_print_and_exit_0() {
     let (code, out, _) = run(&["--help"]);
     assert_eq!(code, Some(0));
     assert!(out.contains("--song"), "{out}");
+}
+
+#[test]
+fn messages_follow_the_language() {
+    let (code, _, err) = run_in("en", &["--bogus"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("Unknown flag: --bogus"), "{err}");
+    let (_, out, _) = run_in("en", &["--help"]);
+    assert!(out.contains("Usage: mypiano [FLAGS]"), "{out}");
 }

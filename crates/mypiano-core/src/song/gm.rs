@@ -1,6 +1,8 @@
-//! Deutsche Namen der 128 General-MIDI-Instrumente (Programm 0–127, 0-basiert).
+//! Namen der 128 General-MIDI-Instrumente (Programm 0–127, 0-basiert), deutsch und englisch.
 
-const NAMES: [&str; 128] = [
+use crate::lang::Lang;
+
+const GERMAN: [&str; 128] = [
     // Klavier 0–7
     "Akustischer Flügel",
     "Heller Flügel",
@@ -147,9 +149,145 @@ const NAMES: [&str; 128] = [
     "Schuss",
 ];
 
-/// Deutscher GM-Name für Programm `program` (0–127; größere Werte werden auf 7 Bit gekürzt).
-pub fn instrument_name(program: u8) -> &'static str {
-    NAMES[usize::from(program & 0x7f)]
+/// Englisch, nach der GM-1-Liste, gekürzt wie in gängigen Synthesizern.
+const ENGLISH: [&str; 128] = [
+    "Acoustic Grand Piano",
+    "Bright Piano",
+    "Electric Grand Piano",
+    "Honky-tonk Piano",
+    "Electric Piano 1",
+    "Electric Piano 2",
+    "Harpsichord",
+    "Clavinet",
+    "Celesta",
+    "Glockenspiel",
+    "Music Box",
+    "Vibraphone",
+    "Marimba",
+    "Xylophone",
+    "Tubular Bells",
+    "Dulcimer",
+    "Drawbar Organ",
+    "Percussive Organ",
+    "Rock Organ",
+    "Church Organ",
+    "Reed Organ",
+    "Accordion",
+    "Harmonica",
+    "Bandoneon",
+    "Nylon Guitar",
+    "Steel Guitar",
+    "Jazz Guitar",
+    "Clean Guitar",
+    "Muted Guitar",
+    "Overdriven Guitar",
+    "Distortion Guitar",
+    "Guitar Harmonics",
+    "Acoustic Bass",
+    "Fingered Bass",
+    "Picked Bass",
+    "Fretless Bass",
+    "Slap Bass 1",
+    "Slap Bass 2",
+    "Synth Bass 1",
+    "Synth Bass 2",
+    "Violin",
+    "Viola",
+    "Cello",
+    "Contrabass",
+    "Tremolo Strings",
+    "Pizzicato Strings",
+    "Harp",
+    "Timpani",
+    "Strings",
+    "Slow Strings",
+    "Synth Strings 1",
+    "Synth Strings 2",
+    "Choir Aahs",
+    "Voice Oohs",
+    "Synth Voice",
+    "Orchestra Hit",
+    "Trumpet",
+    "Trombone",
+    "Tuba",
+    "Muted Trumpet",
+    "French Horn",
+    "Brass Section",
+    "Synth Brass 1",
+    "Synth Brass 2",
+    "Soprano Sax",
+    "Alto Sax",
+    "Tenor Sax",
+    "Baritone Sax",
+    "Oboe",
+    "English Horn",
+    "Bassoon",
+    "Clarinet",
+    "Piccolo",
+    "Flute",
+    "Recorder",
+    "Pan Flute",
+    "Blown Bottle",
+    "Shakuhachi",
+    "Whistle",
+    "Ocarina",
+    "Square Lead",
+    "Sawtooth Lead",
+    "Calliope Lead",
+    "Chiff Lead",
+    "Charang Lead",
+    "Voice Lead",
+    "Fifths Lead",
+    "Bass + Lead",
+    "New Age Pad",
+    "Warm Pad",
+    "Polysynth Pad",
+    "Choir Pad",
+    "Bowed Pad",
+    "Metallic Pad",
+    "Halo Pad",
+    "Sweep Pad",
+    "Rain",
+    "Soundtrack",
+    "Crystal",
+    "Atmosphere",
+    "Brightness",
+    "Goblins",
+    "Echoes",
+    "Sci-Fi",
+    "Sitar",
+    "Banjo",
+    "Shamisen",
+    "Koto",
+    "Kalimba",
+    "Bagpipe",
+    "Fiddle",
+    "Shanai",
+    "Tinkle Bell",
+    "Agogo",
+    "Steel Drums",
+    "Woodblock",
+    "Taiko Drum",
+    "Melodic Tom",
+    "Synth Drum",
+    "Reverse Cymbal",
+    "Guitar Fret Noise",
+    "Breath Noise",
+    "Seashore",
+    "Bird Tweet",
+    "Telephone Ring",
+    "Helicopter",
+    "Applause",
+    "Gunshot",
+];
+
+/// GM-Name für Programm `program` (0–127; größere Werte werden auf 7 Bit gekürzt).
+pub fn instrument_name(program: u8, lang: Lang) -> &'static str {
+    let names = match lang {
+        Lang::German => &GERMAN,
+        Lang::English => &ENGLISH,
+    };
+    names[usize::from(program & 0x7f)]
 }
 
 #[cfg(test)]
@@ -158,13 +296,22 @@ mod tests {
 
     #[test]
     fn names_cover_all_programs() {
-        assert_eq!(instrument_name(0), "Akustischer Flügel");
-        assert_eq!(instrument_name(33), "E-Bass (Finger)");
-        assert_eq!(instrument_name(40), "Violine");
-        assert_eq!(instrument_name(127), "Schuss");
-        let mut unique = NAMES.to_vec();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), 128, "jeder Name nur einmal");
+        let de = |p| instrument_name(p, Lang::German);
+        assert_eq!(de(0), "Akustischer Flügel");
+        assert_eq!(de(33), "E-Bass (Finger)");
+        assert_eq!(de(40), "Violine");
+        assert_eq!(de(127), "Schuss");
+        let en = |p| instrument_name(p, Lang::English);
+        assert_eq!(en(0), "Acoustic Grand Piano");
+        assert_eq!(en(33), "Fingered Bass");
+        assert_eq!(en(40), "Violin");
+        assert_eq!(en(127), "Gunshot");
+        for names in [GERMAN, ENGLISH] {
+            assert!(names.iter().all(|n| !n.is_empty()));
+            let mut unique = names.to_vec();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), 128, "jeder Name nur einmal");
+        }
     }
 }

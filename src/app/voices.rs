@@ -237,32 +237,67 @@ impl State {
         }
     }
 
-    /// Texte der Oberfläche in der geltenden Sprache (bis i18n Phase c immer deutsch).
+    /// Sprache der Oberfläche: die gewählte, sonst die des Systems.
+    pub fn lang(&self) -> Lang {
+        self.ui_lang_choice.unwrap_or(self.system_lang)
+    }
+
+    /// Texte der Oberfläche in der geltenden Sprache.
     pub fn texts(&self) -> &'static crate::i18n::Texts {
-        &crate::i18n::DE
+        crate::i18n::texts(self.lang())
     }
 
-    /// Notennamen-System, das gilt: das gewählte, sonst deutsch (ab i18n Phase c die
-    /// Oberflächensprache).
+    /// Notennamen-System, das gilt: das gewählte, sonst das der Sprache.
     pub fn note_naming(&self) -> NoteNaming {
-        self.note_naming_choice.unwrap_or_default()
+        self.note_naming_choice
+            .unwrap_or_else(|| self.lang().note_naming())
     }
 
-    /// Notennamen-System wählen (`None`: Standard). Ändert sich das geltende, bekommen Akkorde
-    /// und Notenbalken neue Namen; die Erkennung selbst läuft nicht neu.
+    /// Notennamen-System wählen (`None`: wie die Sprache).
     pub(crate) fn set_note_naming(&mut self, choice: Option<NoteNaming>) {
         let before = self.note_naming();
         self.note_naming_choice = choice;
-        let naming = self.note_naming();
-        if naming != before {
-            self.chords = Arc::new(
-                self.chords
-                    .as_ref()
-                    .clone()
-                    .spelled(&self.song.keys, naming),
-            );
-            self.rebuild_view_data();
+        self.respell_if_changed(before);
+    }
+
+    /// Sprache wählen (`None`: wie das System), auch beim Start (Bibliothek, Systemsprache).
+    /// Ohne Neustart: Stimmennamen, Akkorde (folgen die Tonnamen der Sprache), „Zuletzt
+    /// geöffnet“ und das native Menü bekommen die neue Sprache. Offene Hinweise behalten ihren
+    /// Text, bis sie verschwinden; nur „Lädt Klänge…“ wechselt mit.
+    pub(crate) fn set_ui_lang(&mut self, choice: Option<Lang>) {
+        let (before, naming_before) = (self.lang(), self.note_naming());
+        let loading_before = self.texts().sound.loading;
+        self.ui_lang_choice = choice;
+        let lang = self.lang();
+        crate::i18n::set_current(lang);
+        if lang == before {
+            return;
         }
+        if self.audio_notice.as_deref() == Some(loading_before) {
+            self.audio_notice = Some(self.texts().sound.loading.to_string());
+        }
+        // Die Stimmennamen stehen nur in der View (nicht in der Roll), die baut sich neu.
+        Arc::make_mut(&mut self.song).name_voices(lang);
+        self.respell_if_changed(naming_before);
+        crate::menu::set_system_labels(self.texts());
+        self.refresh_recent();
+    }
+
+    /// Hat sich das geltende Notennamen-System seit `before` geändert, bekommen Akkorde und
+    /// Notenbalken neue Namen; die Erkennung selbst läuft nicht neu. `true`, wenn neu gebaut.
+    fn respell_if_changed(&mut self, before: NoteNaming) -> bool {
+        let naming = self.note_naming();
+        if naming == before {
+            return false;
+        }
+        self.chords = Arc::new(
+            self.chords
+                .as_ref()
+                .clone()
+                .spelled(&self.song.keys, naming),
+        );
+        self.rebuild_view_data();
+        true
     }
 
     /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.

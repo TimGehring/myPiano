@@ -3,6 +3,7 @@
 use super::*;
 use crate::ChipState;
 use crate::i18n::Texts;
+use crate::lang::Lang;
 
 /// Chip-Text: Hauptteil (Gerät bzw. Klangquelle) und Zusatz nach „–“, der bei Platzmangel
 /// zuerst wegfällt (Spezifikation Abschnitt 1).
@@ -184,19 +185,28 @@ pub fn pick_app_menu(s: &mut State, id: &str, tx: &mut Tx) {
 }
 
 pub fn view_menu(s: &State) -> PopupMenu {
-    let naming = s.note_naming();
     let t = &s.texts().menus;
+    let lang = s.ui_lang_choice;
+    let naming = s.note_naming_choice;
     PopupMenu::new()
         .item(PopupItem::new("note-names", t.note_names).checked(s.show_note_names))
         .item(PopupItem::new("chord-marks", t.chord_marks).checked(s.show_chord_marks))
         .separator()
+        .item(PopupItem::new("lang-header", t.language).enabled(false))
+        .item(PopupItem::new("lang-system", t.language_system).checked(lang.is_none()))
+        // Die Sprachen heißen immer in ihrer eigenen Sprache.
+        .item(PopupItem::new("lang-german", "Deutsch").checked(lang == Some(Lang::German)))
+        .item(PopupItem::new("lang-english", "English").checked(lang == Some(Lang::English)))
+        .separator()
         .item(PopupItem::new("naming-header", t.naming).enabled(false))
+        .item(PopupItem::new("naming-auto", t.naming_auto).checked(naming.is_none()))
         .item(
-            PopupItem::new("naming-german", t.naming_german).checked(naming == NoteNaming::German),
+            PopupItem::new("naming-german", t.naming_german)
+                .checked(naming == Some(NoteNaming::German)),
         )
         .item(
             PopupItem::new("naming-english", t.naming_english)
-                .checked(naming == NoteNaming::English),
+                .checked(naming == Some(NoteNaming::English)),
         )
 }
 
@@ -205,6 +215,10 @@ pub fn pick_view_menu(s: &mut State, id: &str) {
     match id {
         "note-names" => s.show_note_names = !s.show_note_names,
         "chord-marks" => s.show_chord_marks = !s.show_chord_marks,
+        "lang-system" => s.set_ui_lang(None),
+        "lang-german" => s.set_ui_lang(Some(Lang::German)),
+        "lang-english" => s.set_ui_lang(Some(Lang::English)),
+        "naming-auto" => s.set_note_naming(None),
         "naming-german" => s.set_note_naming(Some(NoteNaming::German)),
         "naming-english" => s.set_note_naming(Some(NoteNaming::English)),
         _ => {}

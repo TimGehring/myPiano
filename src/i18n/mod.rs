@@ -2,7 +2,7 @@
 //! Struct pro Bereich, Felder sind feste Texte oder Funktionen (Platzhalter, Plural). Eine
 //! Sprache ist eine `static` dieses Typs; fehlt ein Feld, kompiliert sie nicht.
 //!
-//! Zugriff in der View über [`crate::app::State::texts`]. Bis Phase c gibt es nur [`DE`].
+//! Zugriff in der View über [`crate::app::State::texts`], sonst über [`current`].
 
 pub mod aids;
 pub mod cli;
@@ -17,11 +17,49 @@ pub mod toolbar;
 pub mod touch;
 pub mod voices;
 
+use crate::lang::Lang;
+
+/// Gilt gerade Englisch? Gesetzt nur von [`set_current`] (aus `State`, wenn die Sprache
+/// feststeht oder sich ändert, und in `main` vor der Kommandozeile).
+#[cfg(not(test))]
+static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// In Tests pro Thread: Die Tests laufen parallel, jeder `Runtime` auf seinem Thread; ein Test,
+// der auf Englisch schaltet, darf die anderen nicht treffen.
+#[cfg(test)]
+thread_local! {
+    static ENGLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Die Sprache für Stellen ohne `State` (Adapter, Hintergrund-Threads, `main`): siehe
+/// [`current`]. Bis `State` sie setzt, deutsch.
+pub fn set_current(lang: Lang) {
+    let english = lang == Lang::English;
+    #[cfg(not(test))]
+    ENGLISH.store(english, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    ENGLISH.with(|e| e.set(english));
+}
+
+pub fn current_lang() -> Lang {
+    #[cfg(not(test))]
+    let english = ENGLISH.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let english = ENGLISH.with(std::cell::Cell::get);
+    if english { Lang::English } else { Lang::German }
+}
+
 /// Texte für Stellen ohne `State` (Adapter, Hintergrund-Threads, `main` vor dem Start): die
-/// Sprache, die gerade gilt. Bis Phase c immer [`DE`]; danach setzt `State` sie, wenn sich die
-/// Sprache ändert. Die View nimmt [`crate::app::State::texts`].
+/// Sprache, die gerade gilt. Die View nimmt [`crate::app::State::texts`].
 pub fn current() -> &'static Texts {
-    &DE
+    texts(current_lang())
+}
+
+pub fn texts(lang: Lang) -> &'static Texts {
+    match lang {
+        Lang::German => &DE,
+        Lang::English => &EN,
+    }
 }
 
 /// Alle Texte einer Sprache.
@@ -54,6 +92,22 @@ pub static DE: Texts = Texts {
     errors: errors::DE,
     sound: sound::DE,
     cli: cli::DE,
+};
+
+/// Englisch.
+pub static EN: Texts = Texts {
+    toolbar: toolbar::EN,
+    practice: practice::EN,
+    voices: voices::EN,
+    touch: touch::EN,
+    aids: aids::EN,
+    songs: songs::EN,
+    menus: menus::EN,
+    shortcuts: shortcuts::EN,
+    platform: platform::EN,
+    errors: errors::EN,
+    sound: sound::EN,
+    cli: cli::EN,
 };
 
 #[cfg(test)]

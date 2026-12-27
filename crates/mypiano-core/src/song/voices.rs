@@ -20,6 +20,19 @@ pub struct Voice {
     pub mean_pitch: f32,
     /// Hand, wenn die Stimme eine Hand einer Klavierstimme ist (siehe [`crate::hands`]).
     pub hand: Option<Hand>,
+    /// Woraus `name` entsteht; beim Sprachwechsel bildet [`Song::name_voices`] ihn neu.
+    pub source: NameSource,
+}
+
+/// Was außer Kanal und Programm in den Namen einer Stimme eingeht.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NameSource {
+    /// Spurname, nur wenn die Spur genau diese eine Stimme hat (sonst passt er auf keine allein;
+    /// in Format 0 ist er meist der Songtitel).
+    pub track_name: Option<String>,
+    /// Hälfte einer automatisch geteilten Klavierstimme: „Klavier · rechts“. Die linke Hälfte
+    /// steht direkt hinter der rechten (siehe [`crate::hands`]).
+    pub split: Option<Hand>,
 }
 
 impl Voice {
@@ -43,85 +56,98 @@ impl Voice {
             note_count,
             mean_pitch: 60.0,
             hand: None,
+            source: NameSource::default(),
         }
     }
 }
 
-/// Was für den Namen einer Stimme zählt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VoiceLabel<'a> {
-    pub track_name: Option<&'a str>,
-    /// Wie viele Stimmen die Spur dieser Stimme hat.
-    pub voices_in_track: usize,
-    pub channel: u8,
-    pub program: Option<u8>,
-}
-
 /// Namen für alle Stimmen eines Songs, in derselben Reihenfolge:
-/// 1. Spurname, aber nur, wenn die Spur genau eine Stimme hat (sonst passt er auf keine allein;
-///    in Format 0 ist er meist der Songtitel).
-/// 2. Schlagzeug (Kanal 10) heißt „Schlagzeug“, sonst der deutsche GM-Name des Programms.
-/// 3. Sonst „Stimme N“ (N = Position ab 1).
+/// 1. Spurname ([`NameSource::track_name`]).
+/// 2. Schlagzeug (Kanal 10) heißt „Schlagzeug“, sonst der GM-Name des Programms.
+/// 3. Sonst „Stimme N“ (N = Position ab 1, die zweite Hälfte einer geteilten Stimme zählt
+///    nicht mit).
 ///
-/// Doppelte Namen werden durchnummeriert: „Klavier“, „Klavier 2“.
-pub fn name_voices(labels: &[VoiceLabel]) -> Vec<String> {
-    let base: Vec<String> = labels
+/// Doppelte Namen werden durchnummeriert: „Klavier“, „Klavier 2“. Die Hälften einer geteilten
+/// Stimme teilen sich den Namen und bekommen die Hand dazu: „Klavier · rechts“, „Klavier · links“.
+pub fn name_voices(voices: &[Voice], lang: Lang) -> Vec<String> {
+    let (drums, voice) = match lang {
+        Lang::German => ("Schlagzeug", "Stimme"),
+        Lang::English => ("Drums", "Voice"),
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut bases: Vec<String> = Vec::with_capacity(voices.len());
+    let mut position = 0;
+    for (i, v) in voices.iter().enumerate() {
+        let second_half = v.source.split == Some(Hand::Left)
+            && i > 0
+            && voices[i - 1].source.split == Some(Hand::Right);
+        if second_half {
+            bases.push(bases[i - 1].clone());
+            continue;
+        }
+        position += 1;
+        let base = match (&v.source.track_name, v.program) {
+            (Some(name), _) => name.clone(),
+            _ if v.is_drums() => drums.to_owned(),
+            (None, Some(p)) => gm::instrument_name(p, lang).to_owned(),
+            (None, None) => format!("{voice} {position}"),
+        };
+        let n = seen.entry(base.clone()).or_insert(0);
+        *n += 1;
+        bases.push(if *n == 1 { base } else { format!("{base} {n}") });
+    }
+    voices
         .iter()
-        .enumerate()
-        .map(|(i, l)| match (l.track_name, l.voices_in_track) {
-            (Some(name), 1) => name.to_owned(),
-            _ if l.channel == DRUM_CHANNEL => "Schlagzeug".to_owned(),
-            _ => match l.program {
-                Some(p) => gm::instrument_name(p).to_owned(),
-                None => format!("Stimme {}", i + 1),
-            },
-        })
-        .collect();
-    let mut seen: HashMap<&str, usize> = HashMap::new();
-    base.iter()
-        .map(|name| {
-            let n = seen.entry(name.as_str()).or_insert(0);
-            *n += 1;
-            if *n == 1 {
-                name.clone()
-            } else {
-                format!("{name} {n}")
-            }
+        .zip(bases)
+        .map(|(v, base)| match v.source.split {
+            Some(hand) => format!("{base} · {}", hand.label(lang)),
+            None => base,
         })
         .collect()
+}
+
+impl Song {
+    /// Stimmennamen in `lang` neu bilden (beim Import und beim Sprachwechsel).
+    pub fn name_voices(&mut self, lang: Lang) {
+        let names = name_voices(&self.voices, lang);
+        for (v, name) in self.voices.iter_mut().zip(names) {
+            v.name = name;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn label(
-        track_name: Option<&str>,
-        voices_in_track: usize,
-        channel: u8,
-        program: Option<u8>,
-    ) -> VoiceLabel<'_> {
-        VoiceLabel {
-            track_name,
-            voices_in_track,
+    fn voice(track_name: Option<&str>, channel: u8, program: Option<u8>) -> Voice {
+        Voice {
             channel,
             program,
+            source: NameSource {
+                track_name: track_name.map(str::to_owned),
+                split: None,
+            },
+            ..Voice::for_test(0, channel, 1)
         }
+    }
+
+    fn voices() -> Vec<Voice> {
+        vec![
+            voice(Some("Melodie"), 0, Some(40)), // Spurname gewinnt
+            voice(None, 0, Some(0)),             // Spur mit zwei Stimmen: Instrument
+            voice(None, 9, Some(0)),             // Schlagzeug, nicht „Flügel“
+            voice(None, 1, Some(0)),             // zweiter Flügel: nummeriert
+            voice(None, 2, None),                // nichts bekannt
+            voice(Some("Drums"), 9, None),       // eigene Spur: Spurname
+            voice(None, 9, None),                // zweites Schlagzeug
+        ]
     }
 
     #[test]
     fn voice_names() {
-        let names = name_voices(&[
-            label(Some("Melodie"), 1, 0, Some(40)), // Spurname gewinnt
-            label(Some("Song"), 2, 0, Some(0)),     // Spur mit zwei Stimmen: Instrument
-            label(Some("Song"), 2, 9, Some(0)),     // Schlagzeug, nicht „Flügel“
-            label(None, 1, 1, Some(0)),             // zweiter Flügel: nummeriert
-            label(None, 1, 2, None),                // nichts bekannt
-            label(Some("Drums"), 1, 9, None),       // eigene Spur: Spurname
-            label(None, 1, 9, None),                // zweites Schlagzeug
-        ]);
         assert_eq!(
-            names,
+            name_voices(&voices(), Lang::German),
             vec![
                 "Melodie",
                 "Akustischer Flügel",
@@ -130,6 +156,48 @@ mod tests {
                 "Stimme 5",
                 "Drums",
                 "Schlagzeug 2",
+            ]
+        );
+        // Englisch: „Drums“ gibt es schon als Spurname, das Schlagzeug wird mitgezählt.
+        assert_eq!(
+            name_voices(&voices(), Lang::English),
+            vec![
+                "Melodie",
+                "Acoustic Grand Piano",
+                "Drums",
+                "Acoustic Grand Piano 2",
+                "Voice 5",
+                "Drums 2",
+                "Drums 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn halves_of_a_split_voice_share_the_name_and_get_the_hand() {
+        let half = |hand| Voice {
+            hand: Some(hand),
+            source: NameSource {
+                track_name: None,
+                split: Some(hand),
+            },
+            ..voice(None, 0, Some(0))
+        };
+        let voices = [half(Hand::Right), half(Hand::Left), voice(None, 1, None)];
+        assert_eq!(
+            name_voices(&voices, Lang::German),
+            [
+                "Akustischer Flügel · rechts",
+                "Akustischer Flügel · links",
+                "Stimme 2"
+            ]
+        );
+        assert_eq!(
+            name_voices(&voices, Lang::English),
+            [
+                "Acoustic Grand Piano · right",
+                "Acoustic Grand Piano · left",
+                "Voice 2"
             ]
         );
     }

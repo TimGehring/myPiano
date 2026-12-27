@@ -34,3 +34,27 @@ pub const DE: Shortcuts = Shortcuts {
     },
     space: "Leertaste",
 };
+
+pub const EN: Shortcuts = Shortcuts {
+    title: "Keyboard shortcuts",
+    close_hint: "Close with Esc or ?",
+    group: |group| match group {
+        Group::Playback => "Playback",
+        Group::Practice => "Practice",
+        Group::File => "File",
+        Group::Help => "Help",
+    },
+    what: |action| match action {
+        Action::PlayPause => "Play / Pause",
+        Action::BarBack => "back one bar",
+        Action::BarForward => "forward one bar",
+        Action::LoopStart => "set loop start",
+        Action::LoopEnd => "set loop end",
+        Action::LoopToggle => "loop on / off",
+        Action::Wait => "wait mode on / off",
+        Action::CountIn => "count-in on / off",
+        Action::Open => "open song",
+        Action::Shortcuts => "this overview",
+    },
+    space: "Space",
+};

@@ -73,3 +73,42 @@ pub const DE: Sound = Sound {
         }
     },
 };
+
+pub const EN: Sound = Sound {
+    loading: "Loading sounds…",
+    load_not_started: |e| format!("Loading didn't start: {e}"),
+    load_aborted: |e| format!("Loading stopped ({e})"),
+    no_font_dir: "no SoundFont folder",
+    no_font_in: |dir| format!("no SoundFont (*.sf2) in {dir}"),
+    output_fallback: |reason| format!("{reason} – back to the SoundFont"),
+    font_not_loaded: |reason| format!("SoundFont not loaded: {reason}"),
+    no_sound: |reason| format!("No sound: {reason}. Pass a SoundFont with --soundfont PATH."),
+    output_lost: |port| {
+        format!("MIDI output “{port}” disconnected – playback paused, back to the SoundFont")
+    },
+    font_not_added_no_dir: "SoundFont not added: no SoundFont folder",
+    font_not_added: |e| format!("SoundFont not added: {e}"),
+    instruments_missing: |n| match n {
+        1 => "1 instrument is missing from this SoundFont".to_string(),
+        n => format!("{n} instruments are missing from this SoundFont"),
+    },
+    keyboard_lost: "MIDI keyboard disconnected – playback paused",
+    interrupted: "Sound interrupted – press Play to continue",
+    memory: "Sounds unloaded to free memory – Play loads them again",
+    small_font: "Low memory: playing with a smaller SoundFont until the app restarts",
+    reconnect: "Reconnect",
+    port_back: |port| format!("“{port}” is back"),
+    port_back_body: "Click to play through the device again.",
+    port_missing: |port| format!("“{port}” isn't connected"),
+    port_missing_body: "Plug the device back in to continue here.",
+    latency: "Latency offset",
+    latency_keys: "↑ / ↓  ±1 ms   ·   Shift  ±10 ms",
+    latency_no_output: "only with a MIDI output as the sound source (device menu)",
+    loop_bars: |a, b| {
+        if a == b {
+            format!("Loop bar {a}")
+        } else {
+            format!("Loop bars {a}–{b}")
+        }
+    },
+};

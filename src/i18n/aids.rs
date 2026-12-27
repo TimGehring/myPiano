@@ -85,3 +85,49 @@ pub const DE: Aids = Aids {
     nudge_down: |label, unit| format!("{label} um {unit} % tiefer"),
     percent: |v| format!("{v} %"),
 };
+
+pub const EN: Aids = Aids {
+    heading: "Practice aids",
+    count_in: "Count-in",
+    off: "Off",
+    one_bar: "1 bar",
+    two_bars: "2 bars",
+    each_pass: "before every loop pass",
+    count_in_each: |bars| format!("myPiano counts in **{bars}**, also before every loop pass."),
+    count_in_start: |bars| format!("myPiano counts in **{bars}** before playback starts."),
+    ramp_status: |status| match status {
+        RampStatus::Running { pass, pct, target } => {
+            format!("Speed up: **pass {pass} · {}% → {target}%**", pct.round())
+        }
+        RampStatus::Reached { pass, .. } => {
+            format!("Speed up: **pass {pass} · target tempo reached**")
+        }
+    },
+    ramp_needs_loop_keys: "Speed up needs a loop: set one with **A** and **B**.",
+    ramp_needs_loop_touch: "Speed up needs a loop: press and hold the **progress bar** to set \
+                            one.",
+    ramp: "Speed up",
+    ramp_why_keys_title: "Set a loop with A and B",
+    ramp_why_keys_body: "Speed up makes each loop pass a bit faster. Without a loop there are \
+                         no passes.",
+    ramp_why_touch_title: "Set a loop first",
+    ramp_why_touch_body: "Press and hold the progress bar, then drag the A and B handles. \
+                          Without a loop there are no passes.",
+    clean_only: "only if played cleanly",
+    clean_why_title: "Needs a MIDI keyboard",
+    clean_why_body: "Only with a keyboard can myPiano tell whether a pass was clean. Without \
+                     one, the tempo goes up after every pass.",
+    field: |field| match field {
+        RampField::Start => "Start",
+        RampField::Target => "Target",
+        RampField::Step => "Step",
+    },
+    step_up: |label| format!("Raise {label}"),
+    step_down: |label| format!("Lower {label}"),
+    max_reached: "Highest value reached",
+    min_reached: "Lowest value reached",
+    limit: |label, limit| format!("{label}: {limit}% is the limit."),
+    nudge_up: |label, unit| format!("{label} up by {unit}%"),
+    nudge_down: |label, unit| format!("{label} down by {unit}%"),
+    percent: |v| format!("{v}%"),
+};

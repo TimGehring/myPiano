@@ -6,6 +6,7 @@ use rune_json::Value;
 
 use crate::aids::{CountInSettings, RampSettings};
 use crate::hands::{Hand, HandEdits, HandMode, NoteHand, SectionSplit};
+use crate::lang::Lang;
 use crate::library::*;
 use crate::playback::LoopSpan;
 use crate::song::mix::VoiceMix;
@@ -224,6 +225,7 @@ pub fn to_json(lib: &Library) -> String {
             "globals",
             obj(vec![
                 ("note_names", Value::Bool(lib.globals.note_names)),
+                ("ui_lang", lang_json(lib.globals.ui_lang)),
                 ("note_naming", naming_json(lib.globals.note_naming)),
                 ("chord_marks", Value::Bool(lib.globals.chord_marks)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
@@ -286,6 +288,23 @@ fn naming_from(v: Option<&Value>) -> Option<NoteNaming> {
     match v.and_then(Value::as_str)? {
         "german" => Some(NoteNaming::German),
         "english" => Some(NoteNaming::English),
+        _ => None,
+    }
+}
+
+fn lang_json(lang: Option<Lang>) -> Value {
+    match lang {
+        None => Value::Null,
+        Some(Lang::German) => Value::String("de".into()),
+        Some(Lang::English) => Value::String("en".into()),
+    }
+}
+
+/// Fehlt das Feld (Bibliothek vor i18n Phase c) oder ist es unbrauchbar: wie das System.
+fn lang_from(v: Option<&Value>) -> Option<Lang> {
+    match v.and_then(Value::as_str)? {
+        "de" => Some(Lang::German),
+        "en" => Some(Lang::English),
         _ => None,
     }
 }
@@ -489,6 +508,7 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
     let globals = doc.get("globals");
     let globals = Globals {
         note_names: globals.is_none_or(|g| get_bool(g, "note_names", true)),
+        ui_lang: globals.and_then(|g| lang_from(g.get("ui_lang"))),
         note_naming: globals.and_then(|g| naming_from(g.get("note_naming"))),
         chord_marks: globals.is_none_or(|g| get_bool(g, "chord_marks", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
@@ -537,6 +557,7 @@ mod tests {
         let mut lib = Library {
             globals: Globals {
                 note_names: false,
+                ui_lang: Some(Lang::German),
                 note_naming: Some(NoteNaming::English),
                 chord_marks: false,
                 sidebar: Some(SidebarChoice {
@@ -633,6 +654,10 @@ mod tests {
         .unwrap();
         assert!(lib.globals.chord_marks && !lib.globals.note_names);
         assert_eq!(lib.globals.note_naming, None, "vor i18n: nicht gewählt");
+        assert_eq!(
+            lib.globals.ui_lang, None,
+            "vor i18n Phase c: wie das System"
+        );
         let old = lib.songs[0].settings.as_ref().unwrap();
         assert!(!old.volumes_saved);
         let mixes: Vec<VoiceMix> = old.voices.iter().map(|v| v.1).collect();
@@ -696,7 +721,7 @@ mod tests {
     fn bad_fields_fall_back_to_defaults() {
         let text = r#"{
           "schema": 1,
-          "globals": { "note_names": "ja", "note_naming": "klingonisch", "sidebar": { "open": 1 }, "play_own_notes": 1,
+          "globals": { "note_names": "ja", "note_naming": "klingonisch", "ui_lang": "tlh", "sidebar": { "open": 1 }, "play_own_notes": 1,
                        "soundfont": "../../etc/passwd", "midi_out": "  ", "keyboard": 3,
                        "midi_latency_ms": { "A": "x", "": 4 } },
           "songs": [

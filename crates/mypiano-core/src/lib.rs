@@ -9,6 +9,7 @@ pub mod engine;
 pub mod hands;
 pub mod input;
 pub mod keys;
+pub mod lang;
 pub mod library;
 pub mod midi_out;
 pub mod playback;

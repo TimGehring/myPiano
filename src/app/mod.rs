@@ -31,6 +31,7 @@ use crate::bars::Bars;
 use crate::display::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown};
 use crate::hands::HandMode;
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
+use crate::lang::Lang;
 use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::ports::{KeyboardWatcher, LibraryStore};
@@ -140,6 +141,11 @@ pub struct State {
     pub show_note_names: bool,
     /// Gewähltes Notennamen-System (Menü „Aa“), `None`: Standard, siehe [`State::note_naming`].
     pub note_naming_choice: Option<NoteNaming>,
+    /// Sprache des Systems, nur von `main` bestimmt (headless und in Tests deutsch, siehe
+    /// [`initial_state`]).
+    pub system_lang: Lang,
+    /// Gewählte Sprache der Oberfläche (Menü „Aa“), `None`: wie das System.
+    pub ui_lang_choice: Option<Lang>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“).
     pub show_chord_marks: bool,
     /// Gibt es das native Menü (Ablage, Hilfe)? Startwert [`crate::platform::NATIVE_MENU`]
@@ -323,6 +329,8 @@ impl State {
             driver,
             show_note_names: true,
             note_naming_choice: None,
+            system_lang: Lang::German,
+            ui_lang_choice: None,
             show_chord_marks: true,
             native_menu: crate::platform::NATIVE_MENU,
             voice_hover: None,

@@ -11,9 +11,10 @@
 //! Rein, ohne Rune und Audio. Siehe `docs/architecture.md` (*Hände trennen*) und
 //! [[0016-haende-trennen]].
 
+use crate::lang::Lang;
 use crate::practice::CHORD_S;
 use crate::song::mix::VoiceMix;
-use crate::song::{Song, Voice};
+use crate::song::{NameSource, Song, Voice};
 
 mod edits;
 #[cfg(test)]
@@ -38,10 +39,12 @@ impl Hand {
     }
 
     /// Für Stimmennamen („Klavier · rechts“).
-    pub fn label(self) -> &'static str {
-        match self {
-            Hand::Right => "rechts",
-            Hand::Left => "links",
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Hand::Right, Lang::German) => "rechts",
+            (Hand::Left, Lang::German) => "links",
+            (Hand::Right, Lang::English) => "right",
+            (Hand::Left, Lang::English) => "left",
         }
     }
 
@@ -232,12 +235,17 @@ pub(crate) fn separate(song: &mut Song, track_names: &[Option<&str>]) {
 fn split_voice(song: &mut Song, p: usize) {
     let base = song.voices[p].clone();
     let hand_voice = |hand: Hand| Voice {
-        name: format!("{} · {}", base.name, hand.label()),
         hand: Some(hand),
+        source: NameSource {
+            split: Some(hand),
+            ..base.source.clone()
+        },
         ..base.clone()
     };
     song.voices[p] = hand_voice(Hand::Right);
     song.voices.insert(p + 1, hand_voice(Hand::Left));
+    // Beim Import deutsch wie alle Namen (siehe `Song::from_smf_unsplit`).
+    song.name_voices(Lang::German);
     for n in &mut song.notes {
         if n.voice > p {
             n.voice += 1;
@@ -565,7 +573,7 @@ pub fn report(song: &Song) -> String {
         let label = |k: u8| crate::theory::NoteNaming::German.note_label(k);
         out.push_str(&format!(
             "  {}: {} Noten, {}–{}, {} auf der anderen Seite von C4, {} Griffe weiter als {} Halbtöne\n",
-            hand.label(),
+            hand.label(Lang::German),
             notes.len(),
             if notes.is_empty() {
                 "–".into()

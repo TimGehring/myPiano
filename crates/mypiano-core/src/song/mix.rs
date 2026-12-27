@@ -245,6 +245,7 @@ mod tests {
                 note_count,
                 mean_pitch,
                 hand: None,
+                source: Default::default(),
             })
             .collect()
     }

@@ -74,3 +74,39 @@ pub const DE: Toolbar = Toolbar {
     labels_body: "Notennamen und Akkorde in der Roll ein- oder ausblenden.",
     sidebar: "Seitenleiste",
 };
+
+pub const EN: Toolbar = Toolbar {
+    open: "Open",
+    open_song: "Open song",
+    open_song_keys: |keys| format!("Open song ({keys})"),
+    no_song_title: "No song open",
+    no_song_body: |keys| format!("Open a song first ({keys}) or drop a MIDI file on the window."),
+    menu: "Menu",
+    menu_body: "Recent songs, Getting started and keyboard shortcuts.",
+    voices: |n| match n {
+        1 => "1 voice".to_string(),
+        n => format!("{n} voices"),
+    },
+    key_estimated: "Estimated from the notes",
+    play: "Play",
+    pause: "Pause",
+    with_space_key: |label| format!("{label} (Space)"),
+    loop_title: "Loop (L)",
+    loop_body: "Repeats the bars between A and B. Set them with A/B or Shift-drag on the bar.",
+    rewind: "Back to start",
+    wait: "Wait mode",
+    wait_needs_keyboard: "Wait mode needs a MIDI keyboard",
+    wait_connect_keyboard: "Connect a keyboard via USB and press a key. myPiano will then wait \
+                            for you at every note.",
+    wait_press_key: |name| {
+        format!("Press a key on “{name}”. myPiano will then wait for you at every note.")
+    },
+    wait_on: |key| format!("Wait mode on{key}"),
+    wait_off: |key| format!("Wait mode{key}"),
+    wait_body: "Playback stops before each note until you play it.",
+    tempo: "Tempo",
+    percent: |v| format!("{v:.0}%"),
+    labels: "Labels",
+    labels_body: "Show or hide note names and chords on the falling notes.",
+    sidebar: "Sidebar",
+};

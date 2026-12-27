@@ -46,8 +46,8 @@
 // Der Kern (Domäne, Wiedergabe, Ports) liegt in `crates/mypiano-core`; die Re-Exporte
 // halten die Pfade `crate::song` usw. in der App gleich.
 pub use mypiano_core::{
-    aids, bars, engine, hands, input, keys, library, midi_out, playback, ports, practice, song,
-    soundfonts, theory, timeline,
+    aids, bars, engine, hands, input, keys, lang, library, midi_out, playback, ports, practice,
+    song, soundfonts, theory, timeline,
 };
 
 mod adapters;
@@ -67,6 +67,7 @@ mod ui;
 use rune::AppSpec;
 
 use adapters::library_file::Store;
+use lang::Lang;
 
 pub use app::{
     Action, Cap, ChipState, DROP_EXTENSIONS, Group, InfoTopic, LATENCY_STEPS_MS, MIDI_EXTENSIONS,
@@ -75,6 +76,29 @@ pub use app::{
 };
 use app::{initial_state, on_key, on_key_capture, on_open_files, on_quit, poll, setup};
 
+/// Sprache des Systems, nur hier bestimmt (wie der Speicherort der Bibliothek). Headless
+/// (Snapshots) deutsch, damit die Bilder auf jedem Rechner gleich sind. `MYPIANO_LANG=de|en`
+/// geht headless und in Debug-Builds vor (Snapshots auf Englisch, Tests, Prüfläufe); im
+/// Release-Fenster gilt immer das System.
+fn system_lang() -> Lang {
+    if rune::is_headless() {
+        return env_lang().unwrap_or(Lang::German);
+    }
+    debug_lang().unwrap_or_else(|| Lang::from_system(&rune::system_languages()))
+}
+
+fn env_lang() -> Option<Lang> {
+    match std::env::var("MYPIANO_LANG").ok()?.as_str() {
+        "de" => Some(Lang::German),
+        "en" => Some(Lang::English),
+        _ => None,
+    }
+}
+
+fn debug_lang() -> Option<Lang> {
+    env_lang().filter(|_| cfg!(debug_assertions))
+}
+
 /// Obergrenze der Bildrate für Bewegung ohne Eingabe (`App::ambient_fps`), also die
 /// abspielende Roll.
 const PLAYBACK_FPS: f32 = 60.0;
@@ -82,6 +106,10 @@ const PLAYBACK_FPS: f32 = 60.0;
 fn main() {
     // Messpunkte nur mit `MYPIANO_PERF=DATEI` (`scripts/perf.sh`), sonst ohne Wirkung.
     perf::init();
+    // `--help` und Fehlermeldungen schon in der Systemsprache (eine Wahl im Menü kennt erst die
+    // Bibliothek). Ohne `rune::is_headless`: Das liest in Tooling-Builds schon die Argumente,
+    // und `--help` zeigte dann Runes Hilfe statt unserer.
+    i18n::set_current(debug_lang().unwrap_or_else(|| Lang::from_system(&rune::system_languages())));
     // Erst die Kommandozeile: Ein unbekannter Schalter öffnet kein Fenster (siehe `cli`).
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let cli = cli::early(&raw).unwrap_or_else(|| cli::check(rune::extra_args()));
@@ -109,7 +137,7 @@ fn main() {
         ..AppSpec::new(
             "myPiano",
             (1280.0, 800.0),
-            || initial_state(None, None),
+            || initial_state(None, None, Lang::German),
             ui::view,
         )
     };
@@ -120,8 +148,11 @@ fn main() {
         families: (style::WINDOWS_SANS, "ui-monospace"),
         ..spec
     };
-    menu::set_system_labels(&i18n::DE);
-    let app = menu::items(&i18n::DE, &[])
+    // Startwerte des Menüs in der Systemsprache; mit der Wahl aus der Bibliothek setzt `setup`
+    // es neu (`set_menu`).
+    let start_texts = i18n::texts(system_lang());
+    menu::set_system_labels(start_texts);
+    let app = menu::items(start_texts, &[])
         .into_iter()
         .fold(rune::App::new(spec), rune::App::menu_item)
         // Bedienleiste als Titelleiste: Inhalt bis ganz oben, Ampel in der Leiste zentriert,
@@ -175,8 +206,9 @@ fn main() {
         .then(|| std::env::var_os("HOME"))
         .flatten()
         .map(|home| std::path::PathBuf::from(home).join("Documents"));
+    let system_lang = system_lang();
     app.init(move || {
-        let mut s = initial_state(Some(handle), store);
+        let mut s = initial_state(Some(handle), store, system_lang);
         if let Some(documents) = &documents {
             s.use_documents(documents);
         }

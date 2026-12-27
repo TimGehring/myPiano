@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::lang::Lang;
 use crate::song::{Voice, gm};
 
 pub const EXTENSION: &str = "sf2";
@@ -102,7 +103,7 @@ pub fn pick<'a>(files: &'a [FontFile], wanted: Option<&str>) -> Option<&'a FontF
 /// Program Change Programm 0), Schlagzeug (Kanal 10) in Bank 128, notfalls Kit 128:0. Was
 /// fehlt, spielt rustysynth mit dem Preset mit der kleinsten Nummer (in GM-SoundFonts
 /// Programm 0, Klavier).
-pub fn missing_instruments(voices: &[Voice], presets: &[(i32, i32)]) -> Vec<String> {
+pub fn missing_instruments(voices: &[Voice], presets: &[(i32, i32)], lang: Lang) -> Vec<String> {
     let has = |bank: i32, patch: i32| presets.contains(&(bank, patch));
     let mut missing: Vec<String> = Vec::new();
     for v in voices.iter().filter(|v| v.note_count > 0) {
@@ -111,12 +112,16 @@ pub fn missing_instruments(voices: &[Voice], presets: &[(i32, i32)]) -> Vec<Stri
             if has(128, program) || has(128, 0) {
                 continue;
             }
-            "Schlagzeug".to_string()
+            match lang {
+                Lang::German => "Schlagzeug",
+                Lang::English => "Drums",
+            }
+            .to_string()
         } else {
             if has(0, program) {
                 continue;
             }
-            gm::instrument_name(program as u8).to_string()
+            gm::instrument_name(program as u8, lang).to_string()
         };
         if !missing.contains(&name) {
             missing.push(name);
@@ -159,17 +164,21 @@ mod tests {
         ];
         let piano_only = [(0, 0)];
         assert_eq!(
-            missing_instruments(&voices, &piano_only),
+            missing_instruments(&voices, &piano_only, Lang::German),
             ["Violine", "Schlagzeug"]
+        );
+        assert_eq!(
+            missing_instruments(&voices, &piano_only, Lang::English),
+            ["Violin", "Drums"]
         );
         let gm = [(0, 0), (0, 40), (128, 0)];
         assert!(
-            missing_instruments(&voices, &gm).is_empty(),
+            missing_instruments(&voices, &gm, Lang::German).is_empty(),
             "Kit 25 → 128:0"
         );
         // Stimmen ohne Noten zählen nicht.
         let mut silent = voice(1, Some(40));
         silent.note_count = 0;
-        assert!(missing_instruments(&[silent], &piano_only).is_empty());
+        assert!(missing_instruments(&[silent], &piano_only, Lang::German).is_empty());
     }
 }

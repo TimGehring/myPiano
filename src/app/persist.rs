@@ -25,6 +25,7 @@ pub(crate) struct Persisted {
     position_s: f64,
     note_names: bool,
     note_naming: Option<NoteNaming>,
+    ui_lang: Option<Lang>,
     chord_marks: bool,
     sidebar: Option<SidebarChoice>,
     play_own: bool,
@@ -51,6 +52,7 @@ impl Persisted {
             && self.loop_on == s.loop_on
             && self.note_names == s.show_note_names
             && self.note_naming == s.note_naming_choice
+            && self.ui_lang == s.ui_lang_choice
             && self.chord_marks == s.show_chord_marks
             && self.sidebar == s.sidebar_choice.get()
             && self.play_own == s.input.play_own
@@ -76,6 +78,7 @@ impl Persisted {
         self.loop_on = s.loop_on;
         self.note_names = s.show_note_names;
         self.note_naming = s.note_naming_choice;
+        self.ui_lang = s.ui_lang_choice;
         self.chord_marks = s.show_chord_marks;
         self.sidebar = s.sidebar_choice.get();
         self.play_own = s.input.play_own;
@@ -113,6 +116,7 @@ impl State {
         notice: Option<String>,
     ) {
         self.show_note_names = library.globals.note_names;
+        self.set_ui_lang(library.globals.ui_lang);
         self.set_note_naming(library.globals.note_naming);
         self.show_chord_marks = library.globals.chord_marks;
         self.sidebar_choice.set(library.globals.sidebar);
@@ -164,6 +168,7 @@ impl State {
         }
         self.library.globals = Globals {
             note_names: self.show_note_names,
+            ui_lang: self.ui_lang_choice,
             note_naming: self.note_naming_choice,
             chord_marks: self.show_chord_marks,
             sidebar: self.sidebar_choice.get(),
