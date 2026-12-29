@@ -768,3 +768,15 @@ Anzeige aus [[dynamics]] Teil 3: Dynamik-Stufen in OKLCH, Pedal-Spur, Zeichen �
 - **Kosten beim Öffnen:** `Dynamics::analyze` und `sustain_spans` heben die View-Daten um ~1,4 ms (5925 Noten), die Summe bleibt bei ~7 ms. Sie laufen auch beim Umschalten von Stimmen und Schaltern (`rebuild_view_data`), nie pro Frame.
 - **Wiedergabe unverändert:** Frames, Display-Clock (Live-Wert „Ped.“ kommt dazu: +0,004 %), CPU und Audio im Rauschen. Ein Ausreißer im Salamander-Lauf (ein Bild 159 ms, ein Frame 10 ms, ein verspäteter Callback) nur in einem von drei Läufen; im GeneralUser-Lauf nichts dergleichen.
 - **Ruhe-CPU p95 1,13 % ❌:** Grenzwert wie schon nach dem MIDI-Watcher (dort p95 1,00 %, Mittel 0,42 %). Die Display-Clock steht in der Ruhe (0,000 %), die Anzeige setzt dort nichts; 30 statt 20 gezeichnete Bilder in drei Läufen. Ich halte es für Rauschen, beim nächsten Lauf (Rune-Bump) wieder ansehen.
+
+## Weicher Clipper am Ausgang (2026-12-29)
+
+[[0028-limiter-und-lautstaerke-ausgleich]] Teil a, gemessen offline (`cargo test --release -- --ignored --nocapture loudness_`, `src/adapters/tests_loudness.rs`), echte Engine mit zwei rustysynth-Synths, Timbres of Heaven 3.4, *Geronimo's Cadillac*, 48 kHz, 512 Frames je Puffer (Budget 10 667 µs). `scripts/perf.sh` nicht nötig: Der Clipper rechnet nur im Audio-Callback, die UI bleibt unberührt.
+
+| Messung | ohne | mit |
+|---|---|---|
+| Clipper allein auf echten, übersteuerten Puffern | – | 0,47 µs je Puffer (0,004 %) |
+| ganze Engine je Puffer (bester von 3 Läufen) | 83,9 µs | 84,2 µs |
+
+- Unter −2 dBFS kostet ein Sample einen Betrag und einen Vergleich, `tanh` nur darüber (bei TOH 0,3–0,6 % der Samples). Kein Budget betroffen.
+- Spitzen mit TOH ohne → mit Clipper: *You Can Win* +6,9 → 0,0 dBFS, *Geronimo's Cadillac* +6,2 → 0,0, *With a Little Love* +5,2 → 0,0, *Geronimo* +17,6 → 0,0, *Bohemian Rhapsody* (Klavier solo) −11,8 → −11,8 (unberührt).

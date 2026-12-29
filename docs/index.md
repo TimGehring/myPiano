@@ -26,4 +26,5 @@
   - [[0021-messpunkte-und-budgets]]
   - [[0023-windows-port]]
   - [[0027-pedal-beim-anhalten]]
-- Design: [[ui-redesign|UI-Redesign (Schritt 7)]], [[dynamics|Dynamik und Pedal (Plan)]]
+  - [[0028-limiter-und-lautstaerke-ausgleich]]
+- Design: [[ui-redesign|UI-Redesign (Schritt 7)]], [[dynamics|Dynamik und Pedal (Plan)]], [[loudness|Lautstärke: Limiter und Ausgleich]]

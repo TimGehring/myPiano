@@ -8,7 +8,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rustysynth::{Synthesizer, SynthesizerSettings};
 
 use crate::adapters::soundfont_synth::{LoadedFont, RustySynth};
-use crate::engine::{AudioClock, ClockLinks, Engine, StreamNow, links};
+use crate::engine::{AudioClock, ClockLinks, Engine, Master, StreamNow, links};
 use crate::playback::{Sequencer, Synth, Transport};
 use crate::song::Song;
 
@@ -35,7 +35,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
     // Lautstärke pro Stimme über CC7 auf eigenen Kanälen, nicht über die Velocity (die würde
     // Klangfarbe und Dynamik verändern), wie am MIDI-Ausgang.
     let (sequencer, _) = crate::midi_out::mixing_sequencer(song);
-    let stream = open_stream(&font.name, |sample_rate| {
+    let stream = open_stream(&font.name, Master::built_in(), |sample_rate| {
         let settings = SynthesizerSettings::new(sample_rate as i32);
         let synth =
             Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
@@ -77,7 +77,7 @@ pub fn start_midi(
     let (sequencer, used) = midi_out::mixing_sequencer(song);
     let live_channel = midi_out::live_channel(used);
     let ((song_ring, live_ring), consumers) = midi_out::rings();
-    let stream = open_stream(port, move |_| {
+    let stream = open_stream(port, Master::off(), move |_| {
         Ok((
             sequencer,
             OutSink::song(song_ring, used),
@@ -109,9 +109,11 @@ struct OpenStream {
 
 /// Öffnet das Standard-Ausgabegerät und startet den Stream. `make` bekommt die Sample-Rate und
 /// liefert Sequencer, Song-Synth und Live-Synth. `label` benennt den Stream in der Messung
-/// (`MYPIANO_PERF`, siehe `perf`).
+/// (`MYPIANO_PERF`, siehe `perf`). `master` ist die Stufe am Ausgang: weicher Clipper für den
+/// eingebauten Klang, keine für einen MIDI-Ausgang.
 fn open_stream<S: Synth + Send + 'static>(
     label: &str,
+    master: Master,
     make: impl FnOnce(u32) -> Result<(Sequencer, S, S), String>,
 ) -> Result<OpenStream, String> {
     let t = &crate::i18n::current().errors;
@@ -136,7 +138,8 @@ fn open_stream<S: Synth + Send + 'static>(
         engine_links,
         sample_rate,
         channels,
-    );
+    )
+    .with_master(master);
 
     // Messung: Dauer pro Callback, allokationsfrei (nur mit `MYPIANO_PERF`).
     let probe = crate::perf::CallbackStats::new(label, sample_rate).map(crate::perf::StreamProbe);

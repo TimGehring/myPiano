@@ -1094,3 +1094,53 @@ fn switching_the_sound_source_does_not_trip_the_stall_rule() {
         assert!(!old.stalled());
     }
 }
+
+/// Synth mit festem Pegel (rechts etwas leiser), für die Master-Stufe.
+struct LevelSynth(f32);
+
+impl Synth for LevelSynth {
+    fn midi(&mut self, _event: MidiEvent) {}
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        left.fill(self.0);
+        right.fill(0.75 * self.0);
+    }
+}
+
+fn render_level(level: f32, master: Master, channels: usize) -> Vec<f32> {
+    let (engine_links, _clock_links) = links();
+    let mut engine = Engine::new(
+        Transport::new(Sequencer::new(&song())),
+        LevelSynth(level),
+        LevelSynth(level / 2.0),
+        engine_links,
+        SR,
+        channels,
+    )
+    .with_master(master);
+    let mut data = vec![0.0; 512 * channels];
+    engine.process(&mut data, 0.0, 0.0);
+    data
+}
+
+#[test]
+fn master_leaves_normal_levels_bit_identical() {
+    for level in [0.0, 0.1, 0.3, SOFT_CLIP_THRESHOLD / 1.5] {
+        for channels in [1, 2] {
+            let plain = render_level(level, Master::off(), channels);
+            let limited = render_level(level, Master::built_in(), channels);
+            let bits = |d: &[f32]| d.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&plain), bits(&limited), "{level} / {channels}");
+        }
+    }
+}
+
+#[test]
+fn master_keeps_loud_mixes_at_or_below_one() {
+    for channels in [1, 2] {
+        let plain = render_level(4.0, Master::off(), channels);
+        assert!(plain.iter().any(|x| x.abs() > 1.0));
+        let limited = render_level(4.0, Master::built_in(), channels);
+        assert!(limited.iter().all(|x| x.abs() <= 1.0));
+        assert!(limited.iter().any(|x| x.abs() > 0.99));
+    }
+}

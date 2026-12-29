@@ -31,6 +31,8 @@ pub struct Engine<S> {
     /// Stille-Wächter für den Song- und den Live-Synth (Ruhe-CPU, siehe [`Quiet`]).
     song_quiet: Quiet,
     live_quiet: Quiet,
+    /// Clipper am Ausgang (nur beim eingebauten Klang, siehe [`Engine::with_master`]).
+    master: Master,
 }
 
 /// Unter diesem Pegel (−100 dB) gilt ein Sample als Stille.
@@ -92,7 +94,14 @@ impl<S: Synth> Engine<S> {
             callbacks: 0,
             song_quiet: Quiet::default(),
             live_quiet: Quiet::default(),
+            master: Master::off(),
         }
+    }
+
+    /// Mit Master-Stufe am Ausgang (eingebauter Klang). Ohne bleibt sie aus.
+    pub fn with_master(mut self, master: Master) -> Engine<S> {
+        self.master = master;
+        self
     }
 
     /// Neue Warte-Pläne übernehmen. Der alte geht über den Rückgabe-Ring zurück; passt er nicht,
@@ -209,6 +218,7 @@ impl<S: Synth> Engine<S> {
                 left[i] += live_left[i];
                 right[i] += live_right[i];
             }
+            self.master.apply(left, right);
             for (i, frame) in chunk.chunks_exact_mut(self.channels).enumerate() {
                 match frame {
                     [mono] => *mono = 0.5 * (left[i] + right[i]),
