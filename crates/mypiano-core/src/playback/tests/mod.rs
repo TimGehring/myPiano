@@ -9,6 +9,7 @@ use super::*;
 mod clocks;
 mod count_in;
 mod device;
+mod dynamics;
 mod sequencer;
 mod transport;
 mod wait;

@@ -25,4 +25,4 @@
   - [[0015-ports-und-adapters]]
   - [[0021-messpunkte-und-budgets]]
   - [[0023-windows-port]]
-- Design: [[ui-redesign|UI-Redesign (Schritt 7)]]
+- Design: [[ui-redesign|UI-Redesign (Schritt 7)]], [[dynamics|Dynamik und Pedal (Plan)]]
