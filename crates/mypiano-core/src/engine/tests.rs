@@ -1127,7 +1127,7 @@ fn master_leaves_normal_levels_bit_identical() {
     for level in [0.0, 0.1, 0.3, SOFT_CLIP_THRESHOLD / 1.5] {
         for channels in [1, 2] {
             let plain = render_level(level, Master::off(), channels);
-            let limited = render_level(level, Master::built_in(), channels);
+            let limited = render_level(level, Master::built_in(1.0), channels);
             let bits = |d: &[f32]| d.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!(bits(&plain), bits(&limited), "{level} / {channels}");
         }
@@ -1139,8 +1139,40 @@ fn master_keeps_loud_mixes_at_or_below_one() {
     for channels in [1, 2] {
         let plain = render_level(4.0, Master::off(), channels);
         assert!(plain.iter().any(|x| x.abs() > 1.0));
-        let limited = render_level(4.0, Master::built_in(), channels);
+        let limited = render_level(4.0, Master::built_in(1.0), channels);
         assert!(limited.iter().all(|x| x.abs() <= 1.0));
         assert!(limited.iter().any(|x| x.abs() > 0.99));
+    }
+}
+
+#[test]
+fn output_gain_reaches_the_master_without_touching_the_anchor() {
+    for (master, expected) in [(Master::built_in(1.0), 0.125), (Master::off(), 0.25)] {
+        let (engine_links, clock_links) = links();
+        let mut engine = Engine::new(
+            Transport::new(Sequencer::new(&song())),
+            FakeSynth::default(),
+            FakeSynth::silent(),
+            engine_links,
+            SR,
+            2,
+        )
+        .with_master(master);
+        let clock = AudioClock::new(clock_links, Arc::new(|| 0.0));
+        let mut data = vec![0.0; 512 * 2];
+        engine.process(&mut data, 0.0, 0.0);
+        let applied = clock.stats().applied;
+        clock.set_output_gain(0.5);
+        // Die Rampe (50 ms = 2400 Frames) ist nach fünf Puffern durch.
+        for i in 1..=6 {
+            engine.process(&mut data, f64::from(i) * 512.0 / f64::from(SR), 0.0);
+        }
+        assert_eq!(
+            clock.stats().applied,
+            applied,
+            "zählt nicht als Befehl mit Anker"
+        );
+        assert!((data[0] - expected).abs() < 1e-6, "{}", data[0]);
+        assert!((data[1] + expected).abs() < 1e-6, "{}", data[1]);
     }
 }

@@ -11,6 +11,7 @@ pub mod input;
 pub mod keys;
 pub mod lang;
 pub mod library;
+pub mod loudness;
 pub mod midi_out;
 pub mod playback;
 pub mod ports;

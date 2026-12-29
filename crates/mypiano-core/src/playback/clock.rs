@@ -22,6 +22,9 @@ pub trait Clock: Send + Sync {
     /// Lautstärke einer Stimme (0 = stumm, 1 = original). Nur mit Ton wirksam, ohne Ton
     /// (Wanduhr, virtuelle Uhr) gibt es nichts zu regeln.
     fn set_voice_gain(&self, _voice: usize, _gain: f32) {}
+    /// Gain am Ausgang (Lautstärke-Ausgleich der SoundFont, linear). Nur beim eingebauten Klang
+    /// wirksam, sonst nichts zu regeln.
+    fn set_output_gain(&self, _gain: f32) {}
     /// Loop A–B (oder keiner). Greift, wenn die Position vor B liegt (siehe [`LoopSpan`]).
     fn set_loop(&self, span: Option<LoopSpan>);
     /// Der eingestellte Loop, ob gerade aktiv oder nicht.

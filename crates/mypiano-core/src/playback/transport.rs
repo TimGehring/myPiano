@@ -33,6 +33,10 @@ pub enum Command {
         voice: usize,
         gain: f32,
     },
+    /// Gain am Ausgang des eingebauten Klangs (Lautstärke-Ausgleich der SoundFont, linear, 1 =
+    /// unverändert). Nur für die Master-Stufe der `Engine`, gleitet dort kurz; ändert den Anker
+    /// nicht.
+    SetOutputGain(f32),
     /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). Zählt für den Warte-Modus; die
     /// `Engine` spielt ihn mit `sound` über einen eigenen Synth. Ändert den Anker nicht direkt
     /// (gibt er einen Haltepunkt frei, kommt das mit dem nächsten Puffer).
@@ -222,7 +226,7 @@ impl Transport {
                 }
             }
             Command::SetVoiceGain { voice, gain } => self.seq.set_voice_gain(voice, gain, out),
-            Command::SustainInput { .. } => {}
+            Command::SustainInput { .. } | Command::SetOutputGain(_) => {}
             Command::NoteInput { key, velocity, .. } => {
                 if velocity > 0 {
                     let (pos, window) = (self.seq.position(), self.window());

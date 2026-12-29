@@ -1,7 +1,7 @@
 //! Adapter rustysynth: SoundFont laden, Synthesizer als [`Synth`].
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -161,6 +161,9 @@ pub struct LoadedFont {
     pub font: Arc<SoundFont>,
     pub name: String,
     pub path: PathBuf,
+    /// SHA-256 der Datei (hex), wenn beim Laden gerechnet oder aus der Bibliothek bekannt;
+    /// Schlüssel des Lautstärke-Ausgleichs.
+    pub sha256: Option<String>,
 }
 
 impl LoadedFont {
@@ -176,15 +179,53 @@ impl LoadedFont {
 
 /// Liest eine SF2-Datei. Fehler als lesbarer Text.
 pub fn load_soundfont(path: &Path) -> Result<LoadedFont, String> {
+    load(path, false)
+}
+
+/// Wie [`load_soundfont`], rechnet dabei den SHA-256 der Datei mit (derselbe Lesedurchgang).
+pub fn load_soundfont_hashed(path: &Path) -> Result<LoadedFont, String> {
+    load(path, true)
+}
+
+/// Reicht die Bytes durch und hasht sie dabei.
+struct Hashing<R> {
+    inner: R,
+    sha: rune_sha::Sha256,
+}
+
+impl<R: Read> Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.sha.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn load(path: &Path, hash: bool) -> Result<LoadedFont, String> {
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let file = File::open(path).map_err(|e| format!("{name}: {e}"))?;
-    let font = SoundFont::new(&mut BufReader::new(file))
-        .map_err(|e| (crate::i18n::current().errors.unreadable_sf2)(&name, &format!("{e:?}")))?;
+    let unreadable = |e: rustysynth::SoundFontError| {
+        (crate::i18n::current().errors.unreadable_sf2)(&name, &format!("{e:?}"))
+    };
+    let (font, sha256) = if hash {
+        let mut reader = Hashing {
+            inner: BufReader::new(file),
+            sha: rune_sha::Sha256::new(),
+        };
+        let font = SoundFont::new(&mut reader).map_err(unreadable)?;
+        // Was rustysynth nicht gelesen hat (Reste hinter dem letzten Chunk), zählt mit.
+        std::io::copy(&mut reader, &mut std::io::sink()).map_err(|e| format!("{name}: {e}"))?;
+        (font, Some(rune_sha::hex_lower(&reader.sha.finalize())))
+    } else {
+        let font = SoundFont::new(&mut BufReader::new(file)).map_err(unreadable)?;
+        (font, None)
+    };
     Ok(LoadedFont {
         font: Arc::new(font),
         name,
         path: path.to_path_buf(),
+        sha256,
     })
 }

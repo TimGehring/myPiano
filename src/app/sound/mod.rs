@@ -223,6 +223,29 @@ impl State {
         self.reload_font_if_needed();
     }
 
+    /// Lautstärke-Ausgleich der SoundFont, die gerade spielt (`None`: MIDI-Ausgang, still,
+    /// nicht gemessen).
+    pub fn font_level(&self) -> Option<&FontLevel> {
+        if self.output.is_some() || !self.audio_live {
+            return None;
+        }
+        let sha = self.font.as_ref()?.sha256.as_deref()?;
+        library::font_by_hash(&self.library.fonts, sha)
+    }
+
+    /// Nachjustierung der spielenden SoundFont (dB, ganzzahlig, ±[`library::TRIM_MAX_DB`]).
+    /// Wirkt sofort (kurze Rampe im Audio-Thread) und wird mit ihr gespeichert.
+    pub fn set_font_trim(&mut self, trim_db: f64) {
+        let Some(sha) = self.font_level().map(|l| l.sha256.clone()) else {
+            return;
+        };
+        if let Some(level) = self.library.set_font_trim(&sha, trim_db.round()) {
+            self.clock
+                .set_output_gain(level.gain(font_level::REFERENCE_LUFS));
+            self.library_dirty = true;
+        }
+    }
+
     /// Latenz-Ausgleich des gewählten Ausgangs (ms). Wirkt sofort auf die Anzeige.
     pub fn set_latency(&mut self, ms: f64) {
         if let Some(port) = self.fonts.wanted_output().map(str::to_owned) {

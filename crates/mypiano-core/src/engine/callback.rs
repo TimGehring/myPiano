@@ -177,6 +177,9 @@ impl<S: Synth> Engine<S> {
             ) {
                 self.live_quiet.wake();
             }
+            if let Command::SetOutputGain(gain) = command {
+                self.master.set_gain(gain, self.sample_rate);
+            }
             self.play_live(command);
             self.transport.apply(command, &mut self.synth);
             self.applied = seq;

@@ -39,6 +39,7 @@ fn the_menu_has_an_input_and_a_sound_section_with_midi_outputs() {
             "font:0",
             "out:0",
             "out:1",
+            "submenu",
             "font-add",
             "font-folder",
             "font-song"
@@ -406,6 +407,7 @@ fn real_soundfont_switch() {
     let first = start_audio_output(
         &song,
         soundfont_synth::load_soundfont(Path::new(&a)).unwrap(),
+        1.0,
     )
     .expect("Stream A");
     retire_clock(switch.switch_to(first.clock));
@@ -413,6 +415,7 @@ fn real_soundfont_switch() {
     let second = start_audio_output(
         &song,
         soundfont_synth::load_soundfont(Path::new(&b)).unwrap(),
+        1.0,
     )
     .expect("Stream B");
     eprintln!("A: {} / B: {}", first.description, second.description);

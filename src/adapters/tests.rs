@@ -50,7 +50,7 @@ fn real_soundfont_makes_sound() {
 fn real_device_loop_runs_without_jitter() {
     let path = std::env::var("MYPIANO_SOUNDFONT").expect("MYPIANO_SOUNDFONT setzen");
     let font = load_soundfont(Path::new(&path)).expect("SoundFont laden");
-    let out = start(&Song::click_track(8), font).expect("Audio starten");
+    let out = start(&Song::click_track(8), font, 1.0).expect("Audio starten");
     eprintln!("Gerät: {}", out.description);
     let clock = out.clock;
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -103,7 +103,7 @@ fn real_device_loop_runs_without_jitter() {
 fn real_device_clock_runs_in_real_time() {
     let path = std::env::var("MYPIANO_SOUNDFONT").expect("MYPIANO_SOUNDFONT setzen");
     let font = load_soundfont(Path::new(&path)).expect("SoundFont laden");
-    let out = start(&Song::empty(), font).expect("Audio starten");
+    let out = start(&Song::empty(), font, 1.0).expect("Audio starten");
     eprintln!("Gerät: {}", out.description);
     let clock = out.clock;
     std::thread::sleep(std::time::Duration::from_millis(300));

@@ -4,10 +4,10 @@ pub mod app_files;
 #[cfg(target_os = "ios")]
 pub mod audio_session;
 pub mod cpal_output;
+pub mod font_level;
 pub mod library_file;
 pub mod midir_in;
 pub mod midir_out;
-#[cfg(test)]
 pub mod offline;
 pub mod soundfont_dir;
 pub mod soundfont_synth;

@@ -36,7 +36,7 @@ use crate::practice::WaitPlan;
 
 pub use audio_clock::{AudioClock, StreamNow};
 pub use callback::Engine;
-pub use master::{Master, SOFT_CLIP_THRESHOLD, soft_clip};
+pub use master::{GAIN_RAMP_S, MAX_GAIN, Master, SOFT_CLIP_THRESHOLD, soft_clip};
 
 /// Platz für Befehle, die der Audio-Thread noch nicht abgeholt hat. Er holt bei jedem Puffer
 /// (alle paar ms) alle ab; 256 reichen auch für schnelles Ziehen am Tempo-Regler und für

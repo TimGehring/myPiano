@@ -16,17 +16,27 @@ pub struct AudioReady {
     pub(crate) description: String,
     /// Die echte Audio-Uhr (für `--sync-test`), in Tests keine.
     pub(crate) sync: Option<Arc<engine::AudioClock>>,
+    /// Lautstärke-Ausgleich der SoundFont (gemessen oder aus der Bibliothek), für die
+    /// Bibliothek; `None` bei einem MIDI-Ausgang oder wenn die Messung scheiterte.
+    pub(crate) level: Option<FontLevel>,
 }
 
-/// Startet den Ton für einen Song mit einer geladenen SoundFont. Im Fenster
-/// [`start_audio_output`], in Tests eine Fake-Uhr (nie ein echtes Audiogerät).
-pub(crate) type AudioStarter = fn(&song::Song, soundfont_synth::LoadedFont) -> AudioResult;
+/// Startet den Ton für einen Song mit einer geladenen SoundFont und ihrem Ausgleich (Gain,
+/// linear, gilt sofort). Im Fenster [`start_audio_output`], in Tests eine Fake-Uhr (nie ein
+/// echtes Audiogerät).
+pub(crate) type AudioStarter = fn(&song::Song, soundfont_synth::LoadedFont, f32) -> AudioResult;
+
+/// Misst die Lautheit des Referenzstücks mit einer SoundFont (LUFS). Im Fenster
+/// [`font_level::measure`], in Tests ein fester Wert (die echte Messung dauert im Debug-Build
+/// Sekunden).
+pub(crate) type FontMeter = fn(&soundfont_synth::LoadedFont) -> Result<f64, String>;
 
 pub(crate) fn start_audio_output(
     song: &song::Song,
     font: soundfont_synth::LoadedFont,
+    gain: f32,
 ) -> AudioResult {
-    let out = cpal_output::start(song, font)?;
+    let out = cpal_output::start(song, font, gain)?;
     Ok(AudioReady {
         clock: out.clock.clone(),
         font: Some(out.font),
@@ -34,7 +44,79 @@ pub(crate) fn start_audio_output(
         missing: out.missing,
         description: out.description,
         sync: Some(out.clock),
+        level: None,
     })
+}
+
+/// Was der Hintergrund-Job braucht: Starter, MIDI-Starter, Messer.
+pub(crate) type Loaders = (AudioStarter, MidiStarter, FontMeter);
+
+/// SoundFont aus einer Datei: Kennt die Bibliothek Name, Größe und Zeit, gilt deren Hash
+/// (kein Hashen); sonst wird beim Lesen gehasht.
+fn load_font(path: &Path, levels: &[FontLevel]) -> Result<soundfont_synth::LoadedFont, String> {
+    let known = font_level::stamp(path)
+        .and_then(|stamp| library::font_by_stamp(levels, &stamp))
+        .map(|l| l.sha256.clone());
+    match known {
+        Some(sha) => {
+            let mut font = soundfont_synth::load_soundfont(path)?;
+            font.sha256 = Some(sha);
+            Ok(font)
+        }
+        None => soundfont_synth::load_soundfont_hashed(path),
+    }
+}
+
+/// Ausgleich der SoundFont: aus der Bibliothek (per Hash, Stempel nachgeführt), sonst gemessen
+/// (eine alte Messung behält ihre Nachjustierung). Scheitert die Messung: keiner.
+fn resolve_level(
+    font: &soundfont_synth::LoadedFont,
+    levels: &[FontLevel],
+    meter: FontMeter,
+) -> Option<FontLevel> {
+    let sha256 = font.sha256.clone()?;
+    let stamp = font_level::stamp(&font.path).unwrap_or_else(|| library::FontStamp {
+        file: font.name.clone(),
+        size: 0,
+        modified: 0,
+    });
+    let known = library::font_by_hash(levels, &sha256);
+    if let Some(level) = known.filter(|l| l.method == font_level::METHOD) {
+        return Some(FontLevel {
+            stamp,
+            ..level.clone()
+        });
+    }
+    let t0 = std::time::Instant::now();
+    match meter(font) {
+        Ok(lufs) => {
+            let level = FontLevel {
+                sha256,
+                stamp,
+                lufs,
+                trim_db: known.map_or(0.0, |l| l.trim_db),
+                method: font_level::METHOD,
+            };
+            eprintln!(
+                "SoundFont {}: {lufs:.1} LUFS, Ausgleich {:+.1} dB ({} ms gemessen)",
+                font.name,
+                level.gain_db(font_level::REFERENCE_LUFS),
+                t0.elapsed().as_millis()
+            );
+            if crate::perf::on() {
+                crate::perf::event(
+                    "font_measure",
+                    &[("ms", crate::perf::ms_since(t0)), ("lufs", lufs)],
+                    &[("font", &font.name)],
+                );
+            }
+            Some(level)
+        }
+        Err(e) => {
+            eprintln!("SoundFont {}: Lautheit nicht gemessen ({e})", font.name);
+            None
+        }
+    }
 }
 
 /// Startet den Ton für einen Song an einem MIDI-Ausgang (Portname). Im Fenster
@@ -50,24 +132,28 @@ pub(crate) fn start_midi_output(song: &song::Song, port: &str) -> AudioResult {
         missing: Vec::new(),
         description: out.description,
         sync: Some(out.clock),
+        level: None,
     })
 }
 
-/// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), Stream
-/// starten. Jeder Fehler wird ein lesbarer Grund, nie ein Panic.
+/// Läuft im Hintergrund: SoundFont laden (oder wiederverwenden, oder hinzufügen), beim ersten
+/// Mal ihre Lautheit messen, Stream mit ihrem Ausgleich starten. `levels` ist eine Kopie der
+/// gemessenen SoundFonts aus der Bibliothek. Jeder Fehler wird ein lesbarer Grund, nie ein
+/// Panic.
 pub(crate) fn load_audio(
     song: &song::Song,
     source: FontSource,
-    (starter, midi_starter): (AudioStarter, MidiStarter),
+    levels: &[FontLevel],
+    (starter, midi_starter, meter): Loaders,
 ) -> AudioResult {
     let t0 = std::time::Instant::now();
     let reused = matches!(source, FontSource::Reuse(_));
     let font = match source {
         FontSource::Midi(port) => return midi_starter(song, &port),
         FontSource::Reuse(font) => font,
-        FontSource::Path(path) => soundfont_synth::load_soundfont(&path)?,
+        FontSource::Path(path) => load_font(&path, levels)?,
         FontSource::Import { src, dir } => {
-            let mut font = soundfont_synth::load_soundfont(&src)?;
+            let mut font = soundfont_synth::load_soundfont_hashed(&src)?;
             let dest = soundfont_dir::import(&src, &dir)?;
             font.name = dest
                 .file_name()
@@ -77,14 +163,24 @@ pub(crate) fn load_audio(
         }
         FontSource::Missing(reason) => return Err(reason),
     };
+    let load_ms = crate::perf::ms_since(t0);
+    let level = resolve_level(&font, levels, meter);
+    let gain = level
+        .as_ref()
+        .map_or(1.0, |l| l.gain(font_level::REFERENCE_LUFS));
+    let start = |font| {
+        starter(song, font, gain).map(|mut ready| {
+            ready.level = level.clone();
+            ready
+        })
+    };
     if !crate::perf::on() {
-        return starter(song, font);
+        return start(font);
     }
     // Messung (`scripts/perf.sh`): SoundFont lesen, dann Synth + Stream starten.
-    let load_ms = crate::perf::ms_since(t0);
     let name = font.name.clone();
     let t1 = std::time::Instant::now();
-    let result = starter(song, font);
+    let result = start(font);
     crate::perf::event(
         "font_load",
         &[
@@ -178,8 +274,11 @@ impl State {
                 p.file_name().map(|n| n.to_string_lossy().into_owned())
             }
         };
-        let starters = (self.starter, self.midi_starter);
-        match rune::task::spawn_reply("audio", wake, move || load_audio(&song, source, starters)) {
+        let loaders = (self.starter, self.midi_starter, self.font_meter);
+        let levels = self.library.fonts.clone();
+        match rune::task::spawn_reply("audio", wake, move || {
+            load_audio(&song, source, &levels, loaders)
+        }) {
             Ok(reply) => self.audio_load = Some(reply),
             Err(e) => {
                 let reason = (self.texts().sound.load_not_started)(&e.to_string());
@@ -292,6 +391,11 @@ impl State {
                     (!output.missing.is_empty())
                         .then(|| (self.texts().sound.instruments_missing)(output.missing.len())),
                 );
+                if let Some(level) = output.level
+                    && self.library.record_font(level)
+                {
+                    self.library_dirty = true;
+                }
                 self.font = Some(font);
                 self.output = None;
                 self.input.slot.exclude(None);

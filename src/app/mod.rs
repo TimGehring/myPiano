@@ -25,14 +25,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rune::{AppHandle, Key, KeyEvent, Phase, Tx, Waker};
 
 use crate::adapters::{
-    cpal_output, library_file, midir_in, midir_out, soundfont_dir, soundfont_synth,
+    cpal_output, font_level, library_file, midir_in, midir_out, soundfont_dir, soundfont_synth,
 };
 use crate::bars::Bars;
 use crate::display::{DisplayClock, InputSide, LiveTargets, Scrub, ShowCache, Shown};
 use crate::hands::HandMode;
 use crate::input::{DeviceStatus, InputFeed, StatusSlot};
 use crate::lang::Lang;
-use crate::library::{Debounce, Globals, Library, SidebarChoice, SongKey, SongSettings};
+use crate::library::{Debounce, FontLevel, Globals, Library, SidebarChoice, SongKey, SongSettings};
 use crate::playback::{Clock, LoopSpan, SwitchClock, VirtualClock, WallClock};
 use crate::ports::{KeyboardWatcher, LibraryStore};
 use crate::song::mix::{self, Preset, VoiceMix};
@@ -191,6 +191,8 @@ pub struct State {
     starter: AudioStarter,
     /// Startet den Ton an einem MIDI-Ausgang (in Tests ersetzt).
     midi_starter: MidiStarter,
+    /// Misst den Lautstärke-Ausgleich einer neuen SoundFont (in Tests ersetzt).
+    font_meter: FontMeter,
     /// Der MIDI-Ausgang, der gerade spielt (`None`: SoundFont oder still).
     pub output: Option<String>,
     /// Hinweis zum MIDI-Ausgang (getrennt, nicht zu öffnen). Verschwindet mit Play oder einer
@@ -400,6 +402,7 @@ impl State {
             fonts: FontState::new(),
             starter: start_audio_output,
             midi_starter: start_midi_output,
+            font_meter: font_level::measure,
             output: None,
             output_notice: None,
             audio_live: false,

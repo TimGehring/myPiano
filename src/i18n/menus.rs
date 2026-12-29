@@ -74,6 +74,16 @@ pub struct Menus {
     pub latency_less: &'static str,
     pub latency_less_zero: &'static str,
     pub latency_more: &'static str,
+    /// Lautstärke der SoundFont: Untermenü-Titel mit Nachjustierung (dB, 0 = Messwert).
+    pub level: fn(f64) -> String,
+    /// Mit gemessenem Ausgleich (dB) gegenüber GeneralUser GS.
+    pub level_info: fn(f64) -> String,
+    pub level_quieter: &'static str,
+    pub level_quieter_min: &'static str,
+    pub level_louder: &'static str,
+    pub level_louder_max: &'static str,
+    /// Stufe (dB, 0 = Messwert).
+    pub level_step: fn(f64) -> String,
     pub ms: fn(f64) -> String,
     pub font_add: &'static str,
     /// Mit Dateimanager („Finder“, „Explorer“).
@@ -179,6 +189,31 @@ pub const DE: Menus = Menus {
     latency_less: "1 ms weniger",
     latency_less_zero: "1 ms weniger (schon 0 ms)",
     latency_more: "1 ms mehr",
+    level: |db| {
+        if db == 0.0 {
+            "Lautstärke: Messwert".into()
+        } else {
+            format!("Lautstärke: Messwert {}", de_db(db))
+        }
+    },
+    level_info: |db| {
+        format!(
+            "Gemessen: {} gegenüber GeneralUser GS. Klingt sie dir zu leise oder zu laut, hier \
+             nachjustieren (gilt für diese SoundFont).",
+            de_db(db)
+        )
+    },
+    level_quieter: "1 dB leiser",
+    level_quieter_min: "1 dB leiser (schon −12 dB)",
+    level_louder: "1 dB lauter",
+    level_louder_max: "1 dB lauter (schon +12 dB)",
+    level_step: |db| {
+        if db == 0.0 {
+            "Messwert".into()
+        } else {
+            de_db(db)
+        }
+    },
     ms: |ms| format!("{ms} ms"),
     font_add: "SoundFont hinzufügen…",
     font_folder: |manager| format!("Ordner im {manager} zeigen"),
@@ -250,6 +285,31 @@ pub const EN: Menus = Menus {
     latency_less: "1 ms less",
     latency_less_zero: "1 ms less (already 0 ms)",
     latency_more: "1 ms more",
+    level: |db| {
+        if db == 0.0 {
+            "Volume: as measured".into()
+        } else {
+            format!("Volume: as measured {}", en_db(db))
+        }
+    },
+    level_info: |db| {
+        format!(
+            "Measured: {} relative to GeneralUser GS. If it sounds too quiet or too loud, adjust \
+             it here (applies to this SoundFont).",
+            en_db(db)
+        )
+    },
+    level_quieter: "1 dB quieter",
+    level_quieter_min: "1 dB quieter (already −12 dB)",
+    level_louder: "1 dB louder",
+    level_louder_max: "1 dB louder (already +12 dB)",
+    level_step: |db| {
+        if db == 0.0 {
+            "As measured".into()
+        } else {
+            en_db(db)
+        }
+    },
     ms: |ms| format!("{ms} ms"),
     font_add: "Add SoundFont…",
     font_folder: |manager| format!("Show folder in {manager}"),
@@ -258,3 +318,34 @@ pub const EN: Menus = Menus {
     font_song_no_song: "For this song only (open a song first)",
     font_song_no_source: "For this song only (no sound source)",
 };
+
+/// Dezibel mit Vorzeichen (echtes Minus), ganze Werte ohne Nachkomma: „+2 dB“, „−11,7 dB“.
+fn en_db(db: f64) -> String {
+    let text = if db.fract() == 0.0 {
+        format!("{db:+.0}")
+    } else {
+        format!("{db:+.1}")
+    };
+    format!("{} dB", text.replace('-', "−"))
+}
+
+/// Wie [`en_db`] mit deutschem Komma.
+fn de_db(db: f64) -> String {
+    en_db(db).replace('.', ",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decibels_have_a_real_minus_and_the_local_decimal_mark() {
+        assert_eq!((DE.level)(0.0), "Lautstärke: Messwert");
+        assert_eq!((DE.level)(2.0), "Lautstärke: Messwert +2 dB");
+        assert_eq!((EN.level)(-3.0), "Volume: as measured −3 dB");
+        assert!((DE.level_info)(-11.7).starts_with("Gemessen: −11,7 dB"));
+        assert!((EN.level_info)(-11.7).starts_with("Measured: −11.7 dB"));
+        assert_eq!((EN.level_step)(0.0), "As measured");
+        assert_eq!((DE.level_step)(6.0), "+6 dB");
+    }
+}

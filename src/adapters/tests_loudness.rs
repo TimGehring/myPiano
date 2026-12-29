@@ -72,7 +72,7 @@ fn loudness_toh_band_mix_never_exceeds_one() {
     for name in SONGS {
         let song = song(name);
         let (raw, _) = peaks(&song, &toh, Master::off());
-        let (limited, share) = peaks(&song, &toh, Master::built_in());
+        let (limited, share) = peaks(&song, &toh, Master::built_in(1.0));
         println!(
             "{name}: ohne {:+.1} dBFS, mit {:+.2} dBFS, {:.3} % über −2 dBFS",
             20.0 * raw.log10(),
@@ -98,7 +98,7 @@ fn loudness_clipper_cost() {
         blocks.push((left, right));
     })
     .unwrap();
-    let mut master = Master::built_in();
+    let mut master = Master::built_in(1.0);
     let mut work: Vec<(Vec<f32>, Vec<f32>)> = blocks.clone();
     let mut spent = Duration::ZERO;
     let rounds = 20;
@@ -132,7 +132,7 @@ fn loudness_clipper_cost() {
             .min()
             .unwrap()
     };
-    let (off, on) = (run(Master::off), run(Master::built_in));
+    let (off, on) = (run(Master::off), run(|| Master::built_in(1.0)));
     let n = blocks.len() as f64;
     println!(
         "Engine je Puffer: ohne {:.1} µs, mit {:.1} µs",
@@ -140,4 +140,56 @@ fn loudness_clipper_cost() {
         on.as_secs_f64() * 1e6 / n
     );
     assert!(per_block_us < 0.05 * budget_us, "{per_block_us} µs");
+}
+
+const GENERALUSER: &str = "GeneralUser";
+/// Die drei geprüften SoundFonts mit eigenem Ausgleich.
+const OTHERS: [&str; 3] = [TOH, "Arachno", "MuseScore_General"];
+/// Ziel: Abstand zu GeneralUser je Song nach dem Ausgleich (entschieden 29.12.2026).
+const TOLERANCE_DB: f64 = 3.0;
+
+/// `REFERENCE_LUFS` ist die Lautheit des Referenzstücks mit GeneralUser GS auf dem Weg der App.
+#[test]
+#[ignore = "braucht SoundFonts (MYPIANO_SOUNDFONT_DIR), --release"]
+fn loudness_reference_matches_generaluser() {
+    let lufs = super::font_level::measure(&font(GENERALUSER)).unwrap();
+    println!("GeneralUser: {lufs:.3} LUFS");
+    assert!(
+        (lufs - super::font_level::REFERENCE_LUFS).abs() < 0.05,
+        "{lufs} statt {}",
+        super::font_level::REFERENCE_LUFS
+    );
+}
+
+/// Nach dem Ausgleich liegen die fünf Songs mit TOH, Arachno und MuseScore je innerhalb
+/// ±3 dB von GeneralUser.
+#[test]
+#[ignore = "braucht SoundFonts (MYPIANO_SOUNDFONT_DIR) und private MIDI-Dateien, --release"]
+fn loudness_compensation_brings_songs_close_to_generaluser() {
+    use super::font_level::{REFERENCE_LUFS, measure, measure_song};
+    let songs: Vec<Song> = SONGS.iter().map(|n| song(n)).collect();
+    let gu = font(GENERALUSER);
+    let reference: Vec<f64> = songs
+        .iter()
+        .map(|s| measure_song(s, &gu).unwrap())
+        .collect();
+    drop(gu);
+    let mut worst: f64 = 0.0;
+    for name in OTHERS {
+        let f = font(name);
+        let gain_db = REFERENCE_LUFS - measure(&f).unwrap();
+        let mut line = format!("{name}: Ausgleich {gain_db:+.2} dB, Abstand je Song");
+        let mut errors = Vec::new();
+        for (s, gu_lufs) in songs.iter().zip(&reference) {
+            let error = measure_song(s, &f).unwrap() + gain_db - gu_lufs;
+            line += &format!(" {error:+.2}");
+            errors.push(error);
+        }
+        println!("{line}");
+        for (n, e) in SONGS.iter().zip(&errors) {
+            assert!(e.abs() <= TOLERANCE_DB, "{name}, {n}: {e:+.2} dB");
+            worst = worst.max(e.abs());
+        }
+    }
+    println!("größter Abstand: {worst:.2} dB");
 }

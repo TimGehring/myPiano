@@ -73,6 +73,9 @@ impl Clock for SwitchClock {
     fn set_voice_gain(&self, voice: usize, gain: f32) {
         self.current().set_voice_gain(voice, gain)
     }
+    fn set_output_gain(&self, gain: f32) {
+        self.current().set_output_gain(gain)
+    }
     fn set_loop(&self, span: Option<LoopSpan>) {
         self.current().set_loop(span)
     }

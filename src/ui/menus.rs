@@ -124,7 +124,8 @@ pub(super) fn device_chip(s: &State, m: &Metrics) -> El {
 /// Menü am Gerät, zwei Abschnitte. **Eingabe (Keyboard):** eine Zeile pro Eingang
 /// (`device:N`, das verbundene mit Haken), `play-own`. **Klangquelle:** SoundFonts (`font:N`)
 /// und MIDI-Ausgänge (`out:N`), die spielende mit Haken; mit gewähltem Ausgang das Untermenü
-/// „Latenz-Ausgleich“ (`latency:MS`, `latency-minus`, `latency-plus`); `font-add`,
+/// „Latenz-Ausgleich“ (`latency:MS`, `latency-minus`, `latency-plus`); mit spielender, gemessener
+/// SoundFont das Untermenü „Lautstärke“ (`level:DB`, `level-minus`, `level-plus`); `font-add`,
 /// `font-folder`, `font-song` („Nur für diesen Song“).
 /// Menü „Aa“: Beschriftungen, beide global gespeichert.
 /// Menü-Knopf ohne natives Menü (Windows, [`State::native_menu`]): dieselben Funktionen und
@@ -336,6 +337,9 @@ pub(super) fn font_menu(s: &State, mut menu: PopupMenu) -> PopupMenu {
             latency_menu(s.texts(), fonts.latency(port)),
         );
     }
+    if let Some(level) = s.font_level() {
+        menu = menu.submenu((t.level)(level.trim_db), level_menu(s.texts(), level));
+    }
     menu = menu.item(PopupItem::new("font-add", t.font_add));
     // Touch (iPad): Den Ordner zeigt die Dateien-App, ein „Zeigen“ gibt es nicht.
     if !s.touch {
@@ -409,6 +413,59 @@ pub(super) fn latency_menu(t: &Texts, current: f64) -> PopupMenu {
     menu
 }
 
+/// Stufen im Untermenü „Lautstärke“ (dB um den Messwert), dazu ±1 dB bis ±12 dB.
+const LEVEL_STEPS_DB: [i32; 9] = [-6, -4, -3, -2, 0, 2, 3, 4, 6];
+
+/// Untermenü „Lautstärke“ der spielenden SoundFont: gemessener Ausgleich, ±1 dB und feste
+/// Stufen, die eingestellte mit Haken. Wie beim Latenz-Ausgleich kein Schieberegler (natives
+/// Menü, [[0028-limiter-und-lautstaerke-ausgleich]]).
+pub fn level_menu(t: &Texts, level: &crate::library::FontLevel) -> PopupMenu {
+    let t = &t.menus;
+    let trim = level.trim_db;
+    let measured = (level.gain_db(crate::adapters::font_level::REFERENCE_LUFS) - trim) * 10.0;
+    let max = crate::library::TRIM_MAX_DB;
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new("level-info", (t.level_info)(measured.round() / 10.0)).enabled(false))
+        .separator()
+        .item(
+            PopupItem::new(
+                "level-minus",
+                if trim > -max {
+                    t.level_quieter
+                } else {
+                    t.level_quieter_min
+                },
+            )
+            .enabled(trim > -max),
+        )
+        .item(
+            PopupItem::new(
+                "level-plus",
+                if trim < max {
+                    t.level_louder
+                } else {
+                    t.level_louder_max
+                },
+            )
+            .enabled(trim < max),
+        )
+        .separator();
+    if !LEVEL_STEPS_DB.iter().any(|&db| f64::from(db) == trim) {
+        menu = menu.item(
+            PopupItem::new("level-current", (t.level_step)(trim))
+                .checked(true)
+                .enabled(false),
+        );
+    }
+    for db in LEVEL_STEPS_DB {
+        menu = menu.item(
+            PopupItem::new(format!("level:{db}"), (t.level_step)(f64::from(db)))
+                .checked(f64::from(db) == trim),
+        );
+    }
+    menu
+}
+
 /// Wahl im Menü am Gerät (Ids siehe [`device_menu`]). `font-add` öffnet den Dialog, daher `tx`.
 pub fn pick_device_menu(s: &mut State, id: &str, tx: &mut Tx) {
     match id {
@@ -420,7 +477,18 @@ pub fn pick_device_menu(s: &mut State, id: &str, tx: &mut Tx) {
             let current = s.fonts.wanted_output().map_or(0.0, |p| s.fonts.latency(p));
             return s.set_latency(current + step);
         }
+        "level-minus" | "level-plus" => {
+            let step = if id == "level-plus" { 1.0 } else { -1.0 };
+            let current = s.font_level().map_or(0.0, |l| l.trim_db);
+            return s.set_font_trim(current + step);
+        }
         _ => {}
+    }
+    if let Some(db) = id
+        .strip_prefix("level:")
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        return s.set_font_trim(db);
     }
     if let Some(ms) = id
         .strip_prefix("latency:")

@@ -199,15 +199,96 @@ pub enum Match {
     New,
 }
 
+/// Größte Nachjustierung von Hand, in dB.
+pub const TRIM_MAX_DB: f64 = 12.0;
+/// Größter Ausgleich insgesamt (Messung + Nachjustierung), in dB.
+pub const GAIN_MAX_DB: f64 = 18.0;
+
+/// Datei einer SoundFont ohne Inhalt: Name, Größe, Änderungszeit. Passt sie zu einem
+/// Eintrag, gilt dessen Hash, ohne die Datei zu hashen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontStamp {
+    pub file: String,
+    pub size: u64,
+    /// Sekunden seit 1970.
+    pub modified: u64,
+}
+
+/// Gemessene Lautheit einer SoundFont und die Nachjustierung von Hand
+/// ([[0028-limiter-und-lautstaerke-ausgleich]]). Schlüssel ist der SHA-256 der Datei.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontLevel {
+    pub sha256: String,
+    pub stamp: FontStamp,
+    /// Lautheit des Referenzstücks mit dieser SoundFont (LUFS).
+    pub lufs: f64,
+    pub trim_db: f64,
+    /// Version von Messung und Referenzstück; eine andere gilt als nicht gemessen.
+    pub method: u32,
+}
+
+impl FontLevel {
+    /// Ausgleich bis zur Lautheit `reference_lufs` plus Nachjustierung, in dB, begrenzt.
+    pub fn gain_db(&self, reference_lufs: f64) -> f64 {
+        let gain = reference_lufs - self.lufs + self.trim_db.clamp(-TRIM_MAX_DB, TRIM_MAX_DB);
+        if gain.is_finite() {
+            gain.clamp(-GAIN_MAX_DB, GAIN_MAX_DB)
+        } else {
+            0.0
+        }
+    }
+
+    /// Wie [`FontLevel::gain_db`], als Faktor.
+    pub fn gain(&self, reference_lufs: f64) -> f32 {
+        10f64.powf(self.gain_db(reference_lufs) / 20.0) as f32
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Library {
     pub globals: Globals,
     pub songs: Vec<SongEntry>,
+    /// Gemessene SoundFonts.
+    pub fonts: Vec<FontLevel>,
+}
+
+/// Suche in gemessenen SoundFonts (auch auf einer Kopie im Hintergrund).
+pub fn font_by_stamp<'a>(fonts: &'a [FontLevel], stamp: &FontStamp) -> Option<&'a FontLevel> {
+    fonts.iter().find(|f| &f.stamp == stamp)
+}
+
+pub fn font_by_hash<'a>(fonts: &'a [FontLevel], sha256: &str) -> Option<&'a FontLevel> {
+    fonts.iter().find(|f| f.sha256 == sha256)
 }
 
 impl Library {
     pub fn find(&self, key: &SongKey) -> Option<&SongEntry> {
         self.songs.iter().find(|e| &e.key == key)
+    }
+
+    /// Eintrag einer SoundFont übernehmen (per Hash ersetzt, sonst neu). `true`, wenn sich
+    /// etwas geändert hat.
+    pub fn record_font(&mut self, level: FontLevel) -> bool {
+        match self.fonts.iter_mut().find(|f| f.sha256 == level.sha256) {
+            Some(known) if *known == level => false,
+            Some(known) => {
+                *known = level;
+                true
+            }
+            None => {
+                self.fonts.push(level);
+                true
+            }
+        }
+    }
+
+    /// Nachjustierung einer SoundFont setzen (begrenzt). Der neue Eintrag, falls es ihn gibt.
+    pub fn set_font_trim(&mut self, sha256: &str, trim_db: f64) -> Option<&FontLevel> {
+        let level = self.fonts.iter_mut().find(|f| f.sha256 == sha256)?;
+        if trim_db.is_finite() {
+            level.trim_db = trim_db.clamp(-TRIM_MAX_DB, TRIM_MAX_DB);
+        }
+        Some(level)
     }
 
     /// Song geöffnet: Eintrag per Hash finden, sonst per Pfad (Datei geändert, dann
@@ -661,5 +742,54 @@ pub mod tests {
         assert_eq!(ago(now, now - 40 * 86_400), Ago::Months(1));
         assert_eq!(ago(now, now - 400 * 86_400), Ago::Years(1));
         assert_eq!(ago(now, now + 100), Ago::JustNow, "Uhr zurückgestellt");
+    }
+
+    #[cfg(test)]
+    fn level(sha: &str, file: &str, lufs: f64) -> FontLevel {
+        FontLevel {
+            sha256: sha.into(),
+            stamp: FontStamp {
+                file: file.into(),
+                size: 10,
+                modified: 1,
+            },
+            lufs,
+            trim_db: 0.0,
+            method: 1,
+        }
+    }
+
+    #[test]
+    fn font_levels_are_found_by_stamp_or_hash_and_replaced_by_hash() {
+        let mut lib = Library::default();
+        assert!(lib.record_font(level("aa", "A.sf2", -12.0)));
+        assert!(!lib.record_font(level("aa", "A.sf2", -12.0)), "unverändert");
+        assert!(lib.record_font(level("bb", "B.sf2", -20.0)));
+        let stamp = lib.fonts[0].stamp.clone();
+        assert_eq!(font_by_stamp(&lib.fonts, &stamp).unwrap().sha256, "aa");
+        // Umbenannt: neuer Name, gleicher Hash → derselbe Eintrag.
+        let renamed = level("aa", "A neu.sf2", -12.0);
+        assert!(lib.record_font(renamed));
+        assert_eq!(lib.fonts.len(), 2);
+        assert!(font_by_stamp(&lib.fonts, &stamp).is_none());
+        assert_eq!(
+            font_by_hash(&lib.fonts, "aa").unwrap().stamp.file,
+            "A neu.sf2"
+        );
+        assert_eq!(lib.set_font_trim("bb", 40.0).unwrap().trim_db, TRIM_MAX_DB);
+        assert!(lib.set_font_trim("zz", 1.0).is_none());
+    }
+
+    #[test]
+    fn gain_follows_the_reference_and_the_trim_within_limits() {
+        let mut l = level("aa", "A.sf2", -12.0);
+        assert!((l.gain_db(-24.0) + 12.0).abs() < 1e-12);
+        l.trim_db = 2.0;
+        assert!((l.gain_db(-24.0) + 10.0).abs() < 1e-12);
+        assert!((l.gain(-24.0) - 10f32.powf(-0.5)).abs() < 1e-6);
+        l.lufs = -60.0;
+        assert_eq!(l.gain_db(-24.0), GAIN_MAX_DB);
+        l.lufs = f64::NAN;
+        assert_eq!(l.gain_db(-24.0), 0.0);
     }
 }

@@ -31,11 +31,12 @@ pub struct AudioOutput {
 /// pausiert). Für einen neuen Song gibt es einen neuen Stream mit derselben SoundFont. Der alte
 /// Stream endet, wenn seine `AudioClock` fällt, und das passiert nie im Callback. Jeder Fehler
 /// kommt als lesbarer Text zurück, nie als Panic.
-pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
+/// `gain` ist der Lautstärke-Ausgleich der SoundFont (linear), er gilt vom ersten Sample an.
+pub fn start(song: &Song, font: LoadedFont, gain: f32) -> Result<AudioOutput, String> {
     // Lautstärke pro Stimme über CC7 auf eigenen Kanälen, nicht über die Velocity (die würde
     // Klangfarbe und Dynamik verändern), wie am MIDI-Ausgang.
     let (sequencer, _) = crate::midi_out::mixing_sequencer(song);
-    let stream = open_stream(&font.name, Master::built_in(), |sample_rate| {
+    let stream = open_stream(&font.name, Master::built_in(gain), |sample_rate| {
         let settings = SynthesizerSettings::new(sample_rate as i32);
         let synth =
             Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;

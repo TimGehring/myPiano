@@ -237,6 +237,10 @@ impl Clock for AudioClock {
     fn set_voice_gain(&self, voice: usize, gain: f32) {
         self.send_unanchored(Command::SetVoiceGain { voice, gain });
     }
+    /// Wie [`Self::set_voice_gain`]: ändert den Anker nicht.
+    fn set_output_gain(&self, gain: f32) {
+        self.send_unanchored(Command::SetOutputGain(gain));
+    }
     /// Wie [`Self::set_voice_gain`]: ändert den Anker nicht selbst. Gibt der Ton einen
     /// Haltepunkt frei, läuft die Position mit dem nächsten veröffentlichten Anker weiter.
     fn note_input(&self, key: u8, velocity: u8, sound: bool) {

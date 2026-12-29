@@ -16,6 +16,7 @@ mod hand_sections;
 mod hands;
 mod keyboard;
 mod language;
+mod loudness;
 mod persist;
 mod polish;
 mod progress_loop;
@@ -373,15 +374,135 @@ fn live_index(rt: &Runtime<State>, key: u8) -> usize {
 static FAKE_CLOCKS: std::sync::Mutex<Vec<(String, Arc<VirtualClock>)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Uhr des Fake-Starts: alles an die virtuelle Uhr, dazu die Ausgangs-Gains mitgeschrieben
+/// (der erste ist der, mit dem der Stream startete).
+struct FontClock {
+    inner: Arc<VirtualClock>,
+    output: Arc<std::sync::Mutex<Vec<f32>>>,
+}
+
+impl Clock for FontClock {
+    fn position(&self) -> f64 {
+        self.inner.position()
+    }
+    fn is_playing(&self) -> bool {
+        self.inner.is_playing()
+    }
+    fn speed(&self) -> f64 {
+        self.inner.speed()
+    }
+    fn play(&self) {
+        self.inner.play()
+    }
+    fn pause(&self) {
+        self.inner.pause()
+    }
+    fn seek(&self, pos_s: f64) {
+        self.inner.seek(pos_s)
+    }
+    fn set_speed(&self, speed: f64) {
+        self.inner.set_speed(speed)
+    }
+    fn set_voice_gain(&self, voice: usize, gain: f32) {
+        self.inner.set_voice_gain(voice, gain)
+    }
+    fn set_output_gain(&self, gain: f32) {
+        self.output.lock().unwrap().push(gain);
+    }
+    fn set_loop(&self, span: Option<LoopSpan>) {
+        self.inner.set_loop(span)
+    }
+    fn loop_span(&self) -> Option<LoopSpan> {
+        self.inner.loop_span()
+    }
+    fn is_looping(&self) -> bool {
+        self.inner.is_looping()
+    }
+    fn set_wait(&self, plan: Option<Arc<practice::WaitPlan>>) {
+        self.inner.set_wait(plan)
+    }
+    fn wait_plan(&self) -> Option<Arc<practice::WaitPlan>> {
+        self.inner.wait_plan()
+    }
+    fn note_input(&self, key: u8, velocity: u8, sound: bool) {
+        self.inner.note_input(key, velocity, sound)
+    }
+    fn sustain_input(&self, value: u8, sound: bool) {
+        self.inner.sustain_input(value, sound)
+    }
+    fn play_counted(&self, count_in: crate::playback::CountIn) {
+        self.inner.play_counted(count_in)
+    }
+    fn loop_passes(&self) -> u64 {
+        self.inner.loop_passes()
+    }
+    fn set_display_delay(&self, delay_s: f64) {
+        self.inner.set_display_delay(delay_s)
+    }
+    fn display_delay(&self) -> f64 {
+        self.inner.display_delay()
+    }
+    fn stalled(&self) -> bool {
+        self.inner.stalled()
+    }
+}
+
+/// Ausgangs-Gains je Fake-Stream (Dateiname → Liste, erster = Start-Gain).
+type GainLog = Arc<std::sync::Mutex<Vec<f32>>>;
+
+static FAKE_OUTPUT_GAINS: std::sync::Mutex<Vec<(String, GainLog)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Ausgangs-Gains des letzten Fake-Streams mit dieser SoundFont.
+fn fake_output_gains(name: &str) -> Vec<f32> {
+    FAKE_OUTPUT_GAINS
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(n, _)| n == name)
+        .map(|(_, g)| g.lock().unwrap().clone())
+        .unwrap_or_else(|| panic!("kein Stream für {name}"))
+}
+
+/// Fake-Messung: Lautheit aus dem Dateinamen („…-m12.sf2“ = −12 LUFS), sonst die Referenz
+/// (Ausgleich 0 dB). Zählt die Messungen.
+fn fake_meter(font: &soundfont_synth::LoadedFont) -> Result<f64, String> {
+    FAKE_MEASURED.lock().unwrap().push(font.name.clone());
+    let lufs = font
+        .name
+        .strip_suffix(".sf2")
+        .and_then(|n| n.rsplit_once("-m"))
+        .and_then(|(_, n)| n.parse::<f64>().ok())
+        .map_or(font_level::REFERENCE_LUFS, |n| -n);
+    Ok(lufs)
+}
+
+static FAKE_MEASURED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn fake_measured(name: &str) -> usize {
+    FAKE_MEASURED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| *n == name)
+        .count()
+}
+
 /// Wie `start_audio_output`, aber ohne Audiogerät: eine virtuelle Uhr.
-fn fake_start(song: &song::Song, font: soundfont_synth::LoadedFont) -> AudioResult {
-    let clock = Arc::new(VirtualClock::new());
+fn fake_start(song: &song::Song, font: soundfont_synth::LoadedFont, gain: f32) -> AudioResult {
+    let inner = Arc::new(VirtualClock::new());
     FAKE_CLOCKS
         .lock()
         .unwrap()
-        .push((font.name.clone(), clock.clone()));
+        .push((font.name.clone(), inner.clone()));
+    let output = Arc::new(std::sync::Mutex::new(vec![gain]));
+    FAKE_OUTPUT_GAINS
+        .lock()
+        .unwrap()
+        .push((font.name.clone(), output.clone()));
     Ok(AudioReady {
-        clock,
+        clock: Arc::new(FontClock { inner, output }),
         missing: soundfonts::missing_instruments(
             &song.voices,
             &font.presets(),
@@ -391,6 +512,7 @@ fn fake_start(song: &song::Song, font: soundfont_synth::LoadedFont) -> AudioResu
         font: Some(font),
         output: None,
         sync: None,
+        level: None,
     })
 }
 
@@ -418,6 +540,7 @@ fn fake_midi_start(_: &song::Song, port: &str) -> AudioResult {
         missing: Vec::new(),
         description: format!("Test, MIDI {port}"),
         sync: None,
+        level: None,
     })
 }
 
@@ -459,6 +582,7 @@ fn font_runtime(dir: &TempDir) -> Runtime<State> {
     s.wake = Some(Arc::new(|| {}));
     s.starter = fake_start;
     s.midi_starter = fake_midi_start;
+    s.font_meter = fake_meter;
     let loaded = dir.store().load();
     let notice = loaded.notice.map(|n| (crate::i18n::DE.errors.library)(&n));
     s.attach_library(loaded.library, Some(Box::new(dir.store())), notice);

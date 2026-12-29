@@ -269,11 +269,50 @@ pub fn to_json(lib: &Library) -> String {
             "songs",
             Value::Array(lib.songs.iter().map(entry_json).collect()),
         ),
+        (
+            "soundfonts",
+            Value::Array(lib.fonts.iter().map(font_json).collect()),
+        ),
     ]);
     // Nur nicht endliche Zahlen scheitern; `seconds` und `speed_pct` sind immer endlich, weil
     // sie aus Uhr und Regler kommen. Zur Sicherheit trotzdem ohne Panic.
     doc.to_string_pretty()
         .unwrap_or_else(|_| format!("{{\"schema\": {SCHEMA}, \"songs\": []}}"))
+}
+
+/// Gemessene SoundFont ([[0028-limiter-und-lautstaerke-ausgleich]]).
+fn font_json(f: &FontLevel) -> Value {
+    obj(vec![
+        ("sha256", Value::String(f.sha256.clone())),
+        ("file", Value::String(f.stamp.file.clone())),
+        ("size", Value::Uint(f.stamp.size)),
+        ("modified", Value::Uint(f.stamp.modified)),
+        ("lufs", Value::Float(f.lufs)),
+        ("trim_db", Value::Float(f.trim_db)),
+        ("method", Value::Uint(u64::from(f.method))),
+    ])
+}
+
+/// Unbrauchbar (kein Hash aus 64 Hex-Zeichen, keine Messung) → `None`.
+fn font_from(v: &Value) -> Option<FontLevel> {
+    let sha256 = v
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))?
+        .to_ascii_lowercase();
+    Some(FontLevel {
+        sha256,
+        stamp: FontStamp {
+            file: get_name(v, "file").unwrap_or_default(),
+            size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
+            modified: v.get("modified").and_then(Value::as_u64).unwrap_or(0),
+        },
+        lufs: get_f64(v, "lufs")?,
+        trim_db: get_f64(v, "trim_db")
+            .unwrap_or(0.0)
+            .clamp(-TRIM_MAX_DB, TRIM_MAX_DB),
+        method: u32::try_from(v.get("method").and_then(Value::as_u64)?).ok()?,
+    })
 }
 
 /// Notennamen-System als `"german"`/`"english"`, nicht gewählt: `null`.
@@ -534,7 +573,23 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
             songs.push(e);
         }
     }
-    Ok(Library { globals, songs })
+    let mut fonts: Vec<FontLevel> = Vec::new();
+    for f in doc
+        .get("soundfonts")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(font_from)
+    {
+        if !fonts.iter().any(|known| known.sha256 == f.sha256) {
+            fonts.push(f);
+        }
+    }
+    Ok(Library {
+        globals,
+        songs,
+        fonts,
+    })
 }
 
 #[cfg(test)]
@@ -577,6 +632,17 @@ mod tests {
                 keyboard: Some("Digital Piano".into()),
             },
             songs: Vec::new(),
+            fonts: vec![FontLevel {
+                sha256: "ab".repeat(32),
+                stamp: FontStamp {
+                    file: "Timbres Of Heaven.sf2".into(),
+                    size: 395_249_188,
+                    modified: 1_483_401_600,
+                },
+                lufs: -11.5,
+                trim_db: -1.5,
+                method: 1,
+            }],
         };
         lib.open(
             &key("aa"),
@@ -767,5 +833,26 @@ mod tests {
                 VoiceMix::HEARD
             )]
         );
+    }
+
+    #[test]
+    fn unusable_soundfont_entries_are_dropped() {
+        let good = "cd".repeat(32);
+        let text = format!(
+            r#"{{"schema": 1, "soundfonts": [
+                {{"sha256": "{good}", "file": "a.sf2", "lufs": -20.0, "method": 1, "trim_db": 99}},
+                {{"sha256": "{good}", "file": "doppelt.sf2", "lufs": -1.0, "method": 1}},
+                {{"sha256": "kurz", "lufs": -20.0, "method": 1}},
+                {{"sha256": "{}", "method": 1}},
+                {{"sha256": "{}", "file": "../x", "lufs": -9.0}}
+            ]}}"#,
+            "ef".repeat(32),
+            "01".repeat(32)
+        );
+        let lib = from_json(&text).unwrap();
+        assert_eq!(lib.fonts.len(), 1, "{:?}", lib.fonts);
+        assert_eq!(lib.fonts[0].stamp.file, "a.sf2");
+        assert_eq!(lib.fonts[0].trim_db, TRIM_MAX_DB);
+        assert!(from_json(r#"{"schema": 1}"#).unwrap().fonts.is_empty());
     }
 }

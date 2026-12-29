@@ -1,6 +1,6 @@
 # 0028 – Weicher Clipper am Ausgang, Lautstärke-Ausgleich pro SoundFont
 
-**Datum:** 2026-12-29 · **Status:** Entwurf
+**Datum:** 2026-12-29 · **Status:** Angenommen, umgesetzt
 
 Plan und Messungen: [[loudness]].
 
@@ -22,6 +22,6 @@ SoundFonts sind verschieden laut. Timbres of Heaven 3.4 spielt die Modern-Talkin
 - **Schlüssel Dateiname:** bricht beim Umbenennen und verwechselt Versionen gleichen Namens.
 
 ## Folgen
-- Die erste Wiedergabe mit einer neuen SoundFont startet 0,2–0,6 s später (Messung).
+- Die erste Wiedergabe mit einer neuen SoundFont startet später (Messung, TOH 1,0 s; dazu das Hashen beim Lesen). Ergebnis: alle fünf Songs mit TOH, Arachno und MuseScore innerhalb ±3 dB von GeneralUser (größter Abstand 2,93 dB, [[loudness]] Abschnitt 4).
 - Gemessen wird nur einmal; ändert sich Referenzstück oder Messung, zählt `method` hoch, und alles wird neu gemessen (Nachjustierung bleibt).
 - Bei großen Überschreitungen ohne Ausgleich verzerrt der Clipper hörbar statt hart zu clippen.

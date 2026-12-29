@@ -10,6 +10,7 @@ assets/midi/*
 !assets/midi/test.mid
 !assets/midi/test-format0.mid
 !assets/midi/test-dynamics.mid
+!assets/midi/loudness-ref.mid
 
 # SoundFonts sind groß und haben eigene Lizenzen: nie ins Repo (siehe docs/decisions/0005-soundfont.md)
 *.sf2
