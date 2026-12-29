@@ -130,6 +130,17 @@ pub const SCENES: &[Scene] = &[
         s.show_chord_marks = false;
         s.seek(7.0)
     }),
+    // Dynamik und Pedal (mit `--song assets/midi/test-dynamics.mid`): Crescendo in Takt 2–4,
+    // Nachtreten an jedem Taktstrich; Streicher flach.
+    ("dynamics", |s| s.seek(4.0)),
+    // Dasselbe mit beiden Schaltern aus (zum Vergleich).
+    ("dynamics-off", |s| {
+        s.set_show_dynamics(false);
+        s.set_show_pedal(false);
+        s.seek(4.0)
+    }),
+    // pp mit langem Pedal, schnellem Nachtreten (bei 28 s) und Halbpedal (ab 31 s).
+    ("dynamics-late", |s| s.seek(26.0)),
     // Tooltip über der Sanduhr (kein Keyboard): Wartezeit schon um.
     ("hint", |s| {
         s.seek(2.0);

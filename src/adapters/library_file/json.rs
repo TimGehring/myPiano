@@ -228,6 +228,8 @@ pub fn to_json(lib: &Library) -> String {
                 ("ui_lang", lang_json(lib.globals.ui_lang)),
                 ("note_naming", naming_json(lib.globals.note_naming)),
                 ("chord_marks", Value::Bool(lib.globals.chord_marks)),
+                ("dynamics", Value::Bool(lib.globals.dynamics)),
+                ("pedal", Value::Bool(lib.globals.pedal)),
                 ("sidebar", sidebar_json(lib.globals.sidebar)),
                 ("play_own_notes", Value::Bool(lib.globals.play_own_notes)),
                 (
@@ -511,6 +513,8 @@ pub fn from_json(text: &str) -> Result<Library, LoadError> {
         ui_lang: globals.and_then(|g| lang_from(g.get("ui_lang"))),
         note_naming: globals.and_then(|g| naming_from(g.get("note_naming"))),
         chord_marks: globals.is_none_or(|g| get_bool(g, "chord_marks", true)),
+        dynamics: globals.is_none_or(|g| get_bool(g, "dynamics", true)),
+        pedal: globals.is_none_or(|g| get_bool(g, "pedal", true)),
         sidebar: sidebar_from(globals.and_then(|g| g.get("sidebar"))),
         play_own_notes: globals.is_some_and(|g| get_bool(g, "play_own_notes", false)),
         soundfont: globals.and_then(|g| get_name(g, "soundfont")),
@@ -560,6 +564,8 @@ mod tests {
                 ui_lang: Some(Lang::German),
                 note_naming: Some(NoteNaming::English),
                 chord_marks: false,
+                dynamics: false,
+                pedal: false,
                 sidebar: Some(SidebarChoice {
                     open: false,
                     narrow: true,
@@ -653,6 +659,10 @@ mod tests {
         )
         .unwrap();
         assert!(lib.globals.chord_marks && !lib.globals.note_names);
+        assert!(
+            lib.globals.dynamics && lib.globals.pedal,
+            "vor Dynamik: beides an"
+        );
         assert_eq!(lib.globals.note_naming, None, "vor i18n: nicht gewählt");
         assert_eq!(
             lib.globals.ui_lang, None,

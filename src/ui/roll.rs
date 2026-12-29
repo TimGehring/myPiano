@@ -10,6 +10,7 @@ use super::*;
 use crate::app::RollWindow;
 use crate::display::Scrub;
 use crate::playback::Clock;
+use crate::song::pedal::PedalSpan;
 use crate::theory::chords::ChordMark;
 
 // ─────────── Hauptbereich ───────────
@@ -132,6 +133,11 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         pps,
         inset: geometry.inset,
         show_note_names: s.show_note_names,
+        pedal: if s.show_pedal {
+            s.pedal.clone()
+        } else {
+            Arc::default()
+        },
     };
     // Klick auf eine Note bei Pause: Sie wechselt die Hand (Schritt 18). Treffer aus der
     // Geometrie (`note_at`), die Items der Ebene bleiben ohne Handler.
@@ -214,6 +220,8 @@ struct RollItems {
     pps: f32,
     inset: f32,
     show_note_names: bool,
+    /// Haltepedal (leer: Spur aus oder kein Pedal), siehe [`Self::pedal_bar`].
+    pedal: Arc<Vec<PedalSpan>>,
 }
 
 impl RollItems {
@@ -232,7 +240,7 @@ impl RollItems {
         let height = (note.duration * pps).max(4.0);
         let width = keys.key_w(note.midi) - inset * 2.0;
         let top = self.layer_h - note.start * pps - height;
-        let fill = st::look_bar_rgb(note.look, is_black(note.midi));
+        let fill = st::dynamic_bar_rgb(note.look, is_black(note.midi), note.level);
         let mut bar = el()
             .size(width, height)
             .absolute(keys.key_x(note.midi) + inset, top)
@@ -265,6 +273,25 @@ impl RollItems {
         bar
     }
 
+    /// Getretenes Pedal: Balken in der Spur am rechten Rand, wie eine Note in der Zeit (der linke
+    /// Rand gehört den Akkord-Etiketten). Nachtreten ist eine Lücke zwischen zwei Balken.
+    fn pedal_bar(&self, span: &PedalSpan) -> El {
+        let top = self.layer_h - span.end_s as f32 * self.pps;
+        let height = ((span.end_s - span.start_s) as f32 * self.pps).max(2.0);
+        let alpha = if span.half {
+            st::PEDAL_HALF_ALPHA
+        } else {
+            st::PEDAL_ALPHA
+        };
+        el().size(st::PEDAL_LANE_W, height)
+            .absolute(
+                self.keys.width() - st::PEDAL_LANE_W - st::PEDAL_LANE_INSET,
+                top,
+            )
+            .radius(st::PEDAL_RADIUS.min(height * 0.5))
+            .fill(rgba(st::WHITE, alpha))
+    }
+
     fn mark_y(&self, mark: &ChordMark) -> f32 {
         self.layer_h - mark.time as f32 * self.pps
     }
@@ -276,7 +303,7 @@ impl VirtualItems for RollItems {
         self.window_now().section as u64
     }
 
-    /// Von hinten nach vorn: Akkord-Linien, Balken, Akkord-Etiketten.
+    /// Von hinten nach vorn: Akkord-Linien, Pedal, Balken, Akkord-Etiketten.
     fn keys(&self) -> Vec<String> {
         let window = self.window_now();
         let marks = self.marks.iter().enumerate();
@@ -284,6 +311,12 @@ impl VirtualItems for RollItems {
             .clone()
             .filter(|(_, m)| window.mounts(m.time, m.time))
             .map(|(i, _)| format!("chord-line-{i}"));
+        let pedal = self
+            .pedal
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| window.mounts(p.start_s, p.end_s))
+            .map(|(i, _)| format!("pedal-{i}"));
         // Der Zoom enthält immer alle sichtbaren Noten; der Filter schützt nur `key_x`.
         let notes = self
             .notes
@@ -297,7 +330,7 @@ impl VirtualItems for RollItems {
         let labels = marks
             .filter(|(_, m)| m.labeled && window.mounts(m.time, m.time))
             .map(|(i, _)| format!("chord-label-{i}"));
-        lines.chain(notes).chain(labels).collect()
+        lines.chain(pedal).chain(notes).chain(labels).collect()
     }
 
     fn build(&self, key: &str) -> El {
@@ -307,6 +340,8 @@ impl VirtualItems for RollItems {
         };
         if let Some(note) = index("note-").and_then(|i| self.notes.get(i)) {
             self.note_bar(note)
+        } else if let Some(span) = index("pedal-").and_then(|i| self.pedal.get(i)) {
+            self.pedal_bar(span)
         } else if let Some(mark) = index("chord-line-").and_then(|i| self.marks.get(i)) {
             el().size(self.keys.width(), 1.0)
                 .absolute(0.0, self.mark_y(mark))
@@ -514,6 +549,7 @@ mod tests {
                 hand,
                 faded,
             },
+            level: None,
         };
         let r = note(Some(crate::hands::Hand::Right), false);
         assert_eq!(bar_labels(false, &r, 22.0, 24.0), (Some("R"), None));
@@ -568,6 +604,7 @@ mod tests {
             duration,
             voice: 0,
             look: st::VoiceLook::plain(0),
+            level: None,
         };
         // Bei Position 10 s: C4 von 11 bis 12 s (y 200–300), darüber dieselbe Taste ab 11,5 s.
         let notes = [

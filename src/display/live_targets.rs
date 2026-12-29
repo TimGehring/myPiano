@@ -8,6 +8,7 @@ use rune::{Color, Live, LiveText};
 
 use crate::keys::KeyRange;
 use crate::practice::KeySet;
+use crate::song::pedal::PedalSpan;
 use crate::style;
 use crate::timeline::{Frame, Timeline, format_signed_time, format_time};
 
@@ -61,6 +62,10 @@ pub struct LiveTargets {
     /// Glow-Farbe pro Stimme (Index = `Song::voices`), wenn gesetzt (Hände abgestuft, siehe
     /// [`Self::with_voice_colors`]); sonst die Palette nach Index.
     voice_colors: Arc<[Color]>,
+    /// Pedal-Zeichen über der Klaviatur: 1 getreten, halb bei Halbpedal, 0 oben.
+    pub pedal: Live<f32>,
+    /// Haltepedal der sichtbaren Stimmen (leer: Zeichen aus), siehe [`Self::with_pedal`].
+    pedal_spans: Arc<Vec<PedalSpan>>,
 }
 
 /// Was [`LiveTargets::show`] zuletzt gesetzt hat, damit Texte nur bei Änderungen neu gesetzt
@@ -80,6 +85,16 @@ fn same_name(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
         (None, None) => true,
         _ => false,
+    }
+}
+
+/// Deckkraft des Pedal-Zeichens bei `pos`: ganz getreten 1, Halbpedal 0,5, sonst 0.
+fn pedal_opacity(spans: &[PedalSpan], pos: f64) -> f32 {
+    let i = spans.partition_point(|s| s.start_s <= pos);
+    match spans[..i].iter().rev().take(4).find(|s| pos < s.end_s) {
+        Some(s) if s.half => 0.5,
+        Some(_) => 1.0,
+        None => 0.0,
     }
 }
 
@@ -115,7 +130,15 @@ impl LiveTargets {
                 .map(|&c| style::rgb(c))
                 .collect(),
             voice_colors: Arc::from([]),
+            pedal: Live::new(0.0),
+            pedal_spans: Arc::default(),
         }
+    }
+
+    /// Pedal-Zeichen nach diesen Spannen (leer: bleibt aus).
+    pub fn with_pedal(mut self, spans: Arc<Vec<PedalSpan>>) -> LiveTargets {
+        self.pedal_spans = spans;
+        self
     }
 
     /// Glow pro Stimme in diesen Farben (Index = `Song::voices`).
@@ -184,6 +207,8 @@ impl LiveTargets {
         for (live, &voice) in self.key_color.iter().zip(&frame.key_voice) {
             live.set(self.glow_color(voice));
         }
+        self.pedal
+            .set(pedal_opacity(&self.pedal_spans, frame.position_s));
         if cache.seconds != Some(frame.whole_seconds) {
             cache.seconds = Some(frame.whole_seconds);
             self.time.set(format_signed_time(frame.whole_seconds));

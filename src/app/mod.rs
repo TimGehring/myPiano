@@ -85,6 +85,8 @@ pub struct RollNote {
     pub look: style::VoiceLook,
     /// Hand von Hand gesetzt (Klick in der Roll): heller Rand.
     pub edited: bool,
+    /// Dynamik-Stufe (`song::dynamics`), `None`: ohne (flache Stimme oder Anzeige aus).
+    pub level: Option<u8>,
 }
 
 /// Aussehen pro Stimme: Farbplatz (beide Hände teilen einen), Hand, blass im Übemodus.
@@ -101,13 +103,20 @@ pub fn voice_looks(song: &song::Song, mode: HandMode) -> Vec<style::VoiceLook> {
 }
 
 /// Live-Ziele für eine Timeline, mit dem Glow in der Farbe jeder Stimme.
-fn live_targets(timeline: &Timeline, looks: &[style::VoiceLook]) -> LiveTargets {
-    LiveTargets::new(timeline).with_voice_colors(
-        looks
-            .iter()
-            .map(|&l| style::rgb(style::look_rgb(l)))
-            .collect(),
-    )
+/// `pedal`: Spannen für das Pedal-Zeichen (leer, wenn die Pedal-Anzeige aus ist).
+fn live_targets(
+    timeline: &Timeline,
+    looks: &[style::VoiceLook],
+    pedal: Arc<Vec<song::pedal::PedalSpan>>,
+) -> LiveTargets {
+    LiveTargets::new(timeline)
+        .with_voice_colors(
+            looks
+                .iter()
+                .map(|&l| style::rgb(style::look_rgb(l)))
+                .collect(),
+        )
+        .with_pedal(pedal)
 }
 
 /// Woher die Position kommt.
@@ -148,6 +157,16 @@ pub struct State {
     pub ui_lang_choice: Option<Lang>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“).
     pub show_chord_marks: bool,
+    /// Dynamik: Balken je nach Velocity heller/dunkler (Menü „Aa“, `docs/design/dynamics.md`).
+    pub show_dynamics: bool,
+    /// Pedal-Spur am rechten Rand der Roll (Menü „Aa“).
+    pub show_pedal: bool,
+    /// Haltepedal der sichtbaren Stimmen (aus [`build_view_data`]).
+    pub pedal: Arc<Vec<song::pedal::PedalSpan>>,
+    /// Keine Stimme des Songs hat Dynamik: Die Anzeige bleibt weg, das Menü sagt warum.
+    pub dynamics_flat: bool,
+    /// Der Song hat ein Haltepedal (sonst sagt das Menü „nicht in dieser Datei“).
+    pub has_pedal: bool,
     /// Gibt es das native Menü (Ablage, Hilfe)? Startwert [`crate::platform::NATIVE_MENU`]
     /// (nur macOS). Ohne zeigt die Bedienleiste den Menü-Knopf, und ⌘-Kürzel (Strg) laufen über
     /// `on_key`. Ein Feld statt `cfg`, damit die Tests beide Wege auf jedem System prüfen.
@@ -243,14 +262,29 @@ pub struct State {
     pub tap: TouchState,
 }
 
-/// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow) und Noten.
+/// Was die Roll aus den sichtbaren Stimmen zeichnet (siehe [`build_view_data`]).
+pub(crate) struct ViewData {
+    timeline: Arc<Timeline>,
+    notes: Arc<Vec<RollNote>>,
+    looks: Vec<style::VoiceLook>,
+    /// Haltepedal der sichtbaren Stimmen.
+    pedal: Arc<Vec<song::pedal::PedalSpan>>,
+    /// Keine Stimme des Songs hat Dynamik (Menü „Aa“ sagt es).
+    flat: bool,
+    /// Der Song hat ein Haltepedal (auf irgendeiner Stimme).
+    has_pedal: bool,
+}
+
+/// Was die Roll aus den sichtbaren Stimmen zeichnet: Timeline (Tastenbereich, Glow), Noten (mit
+/// Dynamik-Stufe, wenn `dynamics` an ist) und das Haltepedal.
 fn build_view_data(
     song: &song::Song,
     mix: &[VoiceMix],
     chords: &Arc<ChordTimeline>,
     mode: HandMode,
     naming: NoteNaming,
-) -> (Arc<Timeline>, Arc<Vec<RollNote>>, Vec<style::VoiceLook>) {
+    dynamics: bool,
+) -> ViewData {
     let range = mix::visible_range(song, mix);
     let timeline =
         Timeline::new(song, mix, chords.clone(), range, PX_PER_SECOND).practicing(song, mode);
@@ -267,6 +301,11 @@ fn build_view_data(
     if beyond > 0 {
         eprintln!("{beyond} Noten außerhalb von A0–C8 nicht darstellbar");
     }
+    let levels = song::dynamics::Dynamics::analyze(song);
+    let shown: Vec<usize> = (0..song.voices.len())
+        .filter(|&v| mix.get(v).is_some_and(|m| m.visible))
+        .collect();
+    let all: Vec<usize> = (0..song.voices.len()).collect();
     let notes = song
         .notes
         .iter()
@@ -285,9 +324,17 @@ fn build_view_data(
                 .get(n.voice)
                 .copied()
                 .unwrap_or(style::VoiceLook::plain(n.voice)),
+            level: levels.level(index).filter(|_| dynamics),
         })
         .collect();
-    (Arc::new(timeline), Arc::new(notes), looks)
+    ViewData {
+        timeline: Arc::new(timeline),
+        notes: Arc::new(notes),
+        looks,
+        pedal: Arc::new(song::pedal::sustain_spans(song, &shown)),
+        flat: levels.is_flat(),
+        has_pedal: !song::pedal::sustain_spans(song, &all).is_empty(),
+    }
 }
 
 impl State {
@@ -298,8 +345,14 @@ impl State {
         let mix = mix::suggest_mix(&song.voices);
         let naming = NoteNaming::default();
         let chords = Arc::new(song_chords(&song, naming));
-        let (timeline, notes, looks) =
-            build_view_data(&song, &mix, &chords, HandMode::Both, naming);
+        let ViewData {
+            timeline,
+            notes,
+            looks,
+            pedal,
+            flat,
+            has_pedal,
+        } = build_view_data(&song, &mix, &chords, HandMode::Both, naming, true);
         let (clock, driver, audio_notice): (Arc<dyn Clock>, Driver, _) = if headless {
             let clock = Arc::new(VirtualClock::new());
             (clock.clone(), Driver::Virtual(clock), None)
@@ -323,7 +376,7 @@ impl State {
             hand_mode: HandMode::Both,
             chords,
             notes,
-            live: live_targets(&timeline, &looks),
+            live: live_targets(&timeline, &looks, pedal.clone()),
             timeline,
             clock,
             driver,
@@ -332,6 +385,11 @@ impl State {
             system_lang: Lang::German,
             ui_lang_choice: None,
             show_chord_marks: true,
+            show_dynamics: true,
+            show_pedal: true,
+            pedal,
+            dynamics_flat: flat,
+            has_pedal,
             native_menu: crate::platform::NATIVE_MENU,
             voice_hover: None,
             sidebar_choice: Cell::new(None),

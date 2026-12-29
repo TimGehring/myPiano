@@ -6,8 +6,10 @@
 //!
 //! Eine Spur wird nach MIDI-Kanal in **Stimmen** geteilt (siehe [[0006-stimmen-spurwahl]]).
 
+pub mod dynamics;
 pub mod gm;
 pub mod mix;
+pub mod pedal;
 
 mod beats;
 mod import;

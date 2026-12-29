@@ -27,6 +27,8 @@ pub(crate) struct Persisted {
     note_naming: Option<NoteNaming>,
     ui_lang: Option<Lang>,
     chord_marks: bool,
+    dynamics: bool,
+    pedal: bool,
     sidebar: Option<SidebarChoice>,
     play_own: bool,
     font_global: Option<String>,
@@ -54,6 +56,8 @@ impl Persisted {
             && self.note_naming == s.note_naming_choice
             && self.ui_lang == s.ui_lang_choice
             && self.chord_marks == s.show_chord_marks
+            && self.dynamics == s.show_dynamics
+            && self.pedal == s.show_pedal
             && self.sidebar == s.sidebar_choice.get()
             && self.play_own == s.input.play_own
             && self.font_global == s.fonts.global
@@ -80,6 +84,8 @@ impl Persisted {
         self.note_naming = s.note_naming_choice;
         self.ui_lang = s.ui_lang_choice;
         self.chord_marks = s.show_chord_marks;
+        self.dynamics = s.show_dynamics;
+        self.pedal = s.show_pedal;
         self.sidebar = s.sidebar_choice.get();
         self.play_own = s.input.play_own;
         self.font_global.clone_from(&s.fonts.global);
@@ -119,6 +125,8 @@ impl State {
         self.set_ui_lang(library.globals.ui_lang);
         self.set_note_naming(library.globals.note_naming);
         self.show_chord_marks = library.globals.chord_marks;
+        self.set_show_pedal(library.globals.pedal);
+        self.set_show_dynamics(library.globals.dynamics);
         self.sidebar_choice.set(library.globals.sidebar);
         self.set_play_own(library.globals.play_own_notes);
         self.fonts.global = library.globals.soundfont.clone();
@@ -171,6 +179,8 @@ impl State {
             ui_lang: self.ui_lang_choice,
             note_naming: self.note_naming_choice,
             chord_marks: self.show_chord_marks,
+            dynamics: self.show_dynamics,
+            pedal: self.show_pedal,
             sidebar: self.sidebar_choice.get(),
             play_own_notes: self.input.play_own,
             soundfont: self.fonts.global.clone(),

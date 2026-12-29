@@ -9,6 +9,7 @@ use rune::{Env, Runtime};
 mod aids;
 mod basics;
 mod device_out;
+mod dynamics;
 mod explain;
 mod fonts;
 mod hand_sections;

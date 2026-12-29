@@ -191,6 +191,23 @@ pub fn view_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(PopupItem::new("note-names", t.note_names).checked(s.show_note_names))
         .item(PopupItem::new("chord-marks", t.chord_marks).checked(s.show_chord_marks))
+        // Ohne Wirkung im Song bleibt der Schalter wählbar und sagt warum (native Menüs haben
+        // keine Tooltips, [[ux-pass-2]] Leitregel 1).
+        .item(
+            PopupItem::new(
+                "dynamics",
+                if s.dynamics_flat {
+                    t.dynamics_flat
+                } else {
+                    t.dynamics
+                },
+            )
+            .checked(s.show_dynamics),
+        )
+        .item(
+            PopupItem::new("pedal", if s.has_pedal { t.pedal } else { t.pedal_none })
+                .checked(s.show_pedal),
+        )
         .separator()
         .item(PopupItem::new("lang-header", t.language).enabled(false))
         .item(PopupItem::new("lang-system", t.language_system).checked(lang.is_none()))
@@ -215,6 +232,8 @@ pub fn pick_view_menu(s: &mut State, id: &str) {
     match id {
         "note-names" => s.show_note_names = !s.show_note_names,
         "chord-marks" => s.show_chord_marks = !s.show_chord_marks,
+        "dynamics" => s.set_show_dynamics(!s.show_dynamics),
+        "pedal" => s.set_show_pedal(!s.show_pedal),
         "lang-system" => s.set_ui_lang(None),
         "lang-german" => s.set_ui_lang(Some(Lang::German)),
         "lang-english" => s.set_ui_lang(Some(Lang::English)),

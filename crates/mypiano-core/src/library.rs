@@ -146,6 +146,10 @@ pub struct Globals {
     pub note_naming: Option<NoteNaming>,
     /// Akkord-Markierungen in der Roll (Menü „Aa“, Schritt 16; Standard an).
     pub chord_marks: bool,
+    /// Dynamik als Helligkeit der Balken (Menü „Aa“; Standard an, flache Dateien zeigen nichts).
+    pub dynamics: bool,
+    /// Pedal-Spur in der Roll (Menü „Aa“; Standard an).
+    pub pedal: bool,
     /// Wahl der Seitenleiste per Button (`None`: Automatik).
     pub sidebar: Option<SidebarChoice>,
     /// „Meine Töne über die App spielen“ (MIDI-Keyboard). Standard aus: Viele E-Pianos klingen
@@ -169,6 +173,8 @@ impl Default for Globals {
             ui_lang: None,
             note_naming: None,
             chord_marks: true,
+            dynamics: true,
+            pedal: true,
             sidebar: None,
             play_own_notes: false,
             soundfont: None,

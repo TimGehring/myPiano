@@ -1,6 +1,8 @@
 //! Bedienleiste (Mac und iPad): Öffnen, Wiedergabe, Loop, Warte-Modus, Tempo, Beschriftung.
 
 pub struct Toolbar {
+    /// Zeichen über der Klaviatur, solange das Haltepedal getreten ist (Notenschrift).
+    pub pedal_mark: &'static str,
     pub open: &'static str,
     pub open_song: &'static str,
     /// Tooltip mit Tastenkürzel.
@@ -37,6 +39,7 @@ pub struct Toolbar {
 }
 
 pub const DE: Toolbar = Toolbar {
+    pedal_mark: "Ped.",
     open: "Öffnen",
     open_song: "Song öffnen",
     open_song_keys: |keys| format!("Song öffnen ({keys})"),
@@ -76,6 +79,7 @@ pub const DE: Toolbar = Toolbar {
 };
 
 pub const EN: Toolbar = Toolbar {
+    pedal_mark: "Ped.",
     open: "Open",
     open_song: "Open song",
     open_song_keys: |keys| format!("Open song ({keys})"),

@@ -61,6 +61,8 @@ pub struct Frame {
     pub chord: Option<Arc<str>>,
     /// Der nächste Akkord danach.
     pub next_chord: Option<Arc<str>>,
+    /// Die Position selbst (Song-Sekunden), z. B. für das Pedal-Zeichen.
+    pub position_s: f64,
 }
 
 impl Timeline {
@@ -133,6 +135,7 @@ impl Timeline {
             progress: 0.0,
             chord: None,
             next_chord: None,
+            position_s: 0.0,
         }
     }
 
@@ -144,6 +147,7 @@ impl Timeline {
 
     /// Wie [`Self::frame`], aber ohne Allokation (für den 120-Hz-Thread).
     pub fn frame_into(&self, pos: f64, frame: &mut Frame) {
+        frame.position_s = pos;
         frame.roll_offset = [0.0, (pos * f64::from(self.px_per_s)) as f32];
         frame.whole_seconds = pos.floor().clamp(-3600.0, 1e6) as i32;
         frame.progress = if self.duration_s > 0.0 {

@@ -300,16 +300,48 @@ impl State {
         true
     }
 
+    /// Pedal-Anzeige an/aus (Menü „Aa“): Spur in der Roll und Zeichen über der Klaviatur.
+    pub fn set_show_pedal(&mut self, on: bool) {
+        if self.show_pedal != on {
+            self.show_pedal = on;
+            self.rebuild_view_data();
+        }
+    }
+
+    /// Dynamik-Anzeige an/aus (Menü „Aa“): Die Noten bekommen ihre Stufen neu.
+    pub fn set_show_dynamics(&mut self, on: bool) {
+        if self.show_dynamics != on {
+            self.show_dynamics = on;
+            self.rebuild_view_data();
+        }
+    }
+
     /// Roll und Timeline aus `mix` neu bauen und der Display-Clock geben.
     pub(crate) fn rebuild_view_data(&mut self) {
-        let (timeline, notes, looks) = build_view_data(
+        let ViewData {
+            timeline,
+            notes,
+            looks,
+            pedal,
+            flat,
+            has_pedal,
+        } = build_view_data(
             &self.song,
             &self.mix,
             &self.chords,
             self.hand_mode,
             self.note_naming(),
+            self.show_dynamics,
         );
-        let live = live_targets(&timeline, &looks);
+        self.pedal = pedal;
+        self.dynamics_flat = flat;
+        self.has_pedal = has_pedal;
+        let shown_pedal = if self.show_pedal {
+            self.pedal.clone()
+        } else {
+            Arc::default()
+        };
+        let live = live_targets(&timeline, &looks, shown_pedal);
         // Sofort auf die aktuelle Position, bevor die View die neuen Werte bindet: sonst stünde
         // die Roll einen Frame lang bei 0.
         live.show(

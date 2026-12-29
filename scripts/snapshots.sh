@@ -31,6 +31,7 @@ mkdir -p "$out"
 bin="$root/target/debug/mypiano"
 boh="$root/assets/midi/Queen - Bohemian Rhapsody.mid"
 solo="$root/assets/midi/bohemian rhapsody piano solo.mid"
+dyn="$root/assets/midi/test-dynamics.mid"
 
 # name | Argumente
 while IFS='|' read -r name args; do
@@ -73,6 +74,9 @@ marks|--scene marks --song "$solo"
 no-marks|--scene no-marks --song "$solo"
 volume-hover|--scene volume-hover --song "$solo" --size 960x640
 playing-boh|--scene playing --at 30 --song "$boh" --size 1440x900
+dynamics|--scene dynamics --song "$dyn"
+dynamics-off|--scene dynamics-off --song "$dyn"
+dynamics-late|--scene dynamics-late --song "$dyn"
 ipad|--scene ipad --size 1194x834
 ipad-portrait|--scene ipad --size 834x1194
 ipad-panel|--scene ipad-panel --size 1194x834

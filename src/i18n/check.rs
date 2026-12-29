@@ -166,6 +166,8 @@ const SAME_IN_BOTH: &[&str] = &[
     "myPiano",
     "Loop",
     "Tempo",
+    // Pedal-Zeichen aus dem Notensatz, international gleich.
+    "Ped.",
     "MIDI",
     "SoundFont",
     "Auto",

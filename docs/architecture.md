@@ -194,6 +194,12 @@ Begründung und Alternativen: [[0019-lautstaerke-und-akkord-markierungen]].
 
 ### Menü „Aa“ (Teil 1)
 - „Aa“ öffnet ein natives Popup-Menü (`ui::menus::view_menu`, Ids `note-names`, `chord-marks`, beide mit Haken; `pick_view_menu`). Hervorgehoben, solange eine der beiden an ist. Tooltip **Beschriftung** / Notennamen und Akkorde in der Roll ein- oder ausblenden.
+- Dazu `dynamics` und `pedal` (global in `Globals`, Standard an, zählen nicht zur Hervorhebung). Ohne Wirkung im Song sagt der Titel warum („kaum Unterschiede“, „nicht in dieser Datei“). Siehe [[dynamics]].
+
+### Dynamik und Pedal in der Roll (`song::dynamics`, `song::pedal`, rein)
+- `Dynamics::analyze(song)`: Stufe 0–4 pro Note, relativ in der Gruppe (beide Hände einer Klavierstimme zusammen, sonst pro Stimme), am Takt-Median; flache Gruppen ohne Stufe. `RollNote::level`, Farbe über `style::dynamic_bar_rgb` (blasse Noten ohne Dynamik).
+- `sustain_spans(song, voices)`: CC64-Spannen der Quellkanäle der gezeigten Stimmen (Halbpedal eigene Spanne). Die Roll zeichnet sie als Spur am rechten Rand (`pedal-{i}` in `RollItems`), das Zeichen „Ped.“ in der Akkordzeile folgt über `LiveTargets::pedal` (aus `Frame::position_s`), also ohne `view()` pro Frame.
+- Beides rechnet `build_view_data` beim Bauen der View-Daten (Laden, Stimmen, Schalter), nichts pro Frame.
 
 ## Feinschliff Teil 2: Tonart, Neuanschlag beim Klangwechsel, App-Icon
 Begründung und Alternativen: [[0020-tonart-und-schreibweise]].
@@ -460,7 +466,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 
 | Modul | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `song` | `Song { voices, notes, controls, beats, duration_s, info, keys }`, `SongInfo { meter, bpm }` (Taktart und Tempo am Songanfang, für die Infozeile), `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen | `midly`, `keys`, `theory` |
+| `song` | `Song { voices, notes, controls, beats, duration_s, info, keys }`, `SongInfo { meter, bpm }` (Taktart und Tempo am Songanfang, für die Infozeile), `Beat { time_s, bar, beat, per_bar }` (Schlagraster), `Song::chords`, `Voice { track, channel, name, program, note_count, mean_pitch }` (nur Stimmen mit Noten), `Note { midi, start_s, duration_s, velocity, voice, channel }`, `ControlEvent { time_s, channel, kind }` (Program, Controller, PitchBend), MIDI-Import inkl. Tempo-Map (Ticks → Sekunden) und Taktart, Paarung siehe [[0004-noten-paarung]], `Song::click_track` für `--sync-test`; `song::mix`: `VoiceMix`, `suggest_mix`, `Preset`, `visible_range`; `song::gm`: deutsche GM-Namen; `song::dynamics`: `Dynamics` (Stufen, flach); `song::pedal`: `PedalSpan`, `sustain_spans` | `midly`, `keys`, `theory` |
 | `theory` | Namenstabelle (C, C#, D, Es, …, B, H), `note_label`; `theory::key`: `Spelling`, `Key`, `KeyMap`, `estimate` (Krumhansl-Schmuckler); `theory::chords`: `Chord`, `ChordKind`, `Profile`, `recognize`, `chord_in`, `BeatMark`, `ChordTimeline` (`build` geglättet, `per_beat`) | – |
 | `bars` | `Bars` (Taktgrenzen aus `Song::beats` + Rasterende): `nearest`, `floor`, `ceil`, `next`, `prev`, `span_around` (Loop nach außen gerundet), `bar_at`, `back_target` (Ziel von ←), `bars_from` (Loop über n Takte, langer Druck auf Touch), `move_loop_edge`/`LoopEdge` (Loop-Griff rastet, mindestens ein Takt) | `song`, `playback` |
 | `keys` | `KeyRange` (aus dem Tonumfang, auf Oktaven gerundet, max. A0–C8), `KeyRange::spanning` (kleinster Bereich mit weißen Rändern), `KeyLayout` (Tastenbreite aus Fensterbreite; `fit_zoomed`: mindestens 18 pt pro weißer Taste, sonst Zoom auf die Noten) | – |

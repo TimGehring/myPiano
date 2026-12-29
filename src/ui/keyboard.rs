@@ -51,8 +51,25 @@ pub(super) fn chord_bar(s: &State, m: &Metrics) -> El {
                         .color(rgb(st::TEXT_3))
                         .instant_changes()
                         .live_text_reflow(&s.live.next_chord),
-                ),
+                )
+                .child(pedal_mark(s, next)),
         )
+}
+
+/// „Ped.“ ganz rechts in der Akkordzeile, über dem Ende der Pedal-Spur: leuchtet, solange das
+/// Haltepedal an der Position getreten ist (halb bei Halbpedal). Deckkraft per `Live` aus der
+/// Display-Clock, kein View-Rebuild. Nur mit Pedal-Anzeige und Pedal in den sichtbaren Stimmen.
+fn pedal_mark(s: &State, font: rune::TextStyle) -> El {
+    if !s.show_pedal || s.pedal.is_empty() {
+        return el();
+    }
+    row().grow(1.0).justify_end().child(
+        text(s.texts().toolbar.pedal_mark)
+            .key("pedal-mark")
+            .font(font)
+            .color(rgb(st::TEXT_2))
+            .live_opacity(&s.live.pedal),
+    )
 }
 
 pub(super) fn keyboard(s: &State, m: &Metrics) -> El {

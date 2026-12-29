@@ -358,6 +358,39 @@ pub fn look_bar_rgb(look: VoiceLook, black_key: bool) -> u32 {
     }
 }
 
+/// Dynamik (Menü „Aa“, `docs/design/dynamics.md`): leise Stufen mischen die Balkenfarbe zur
+/// Roll-Fläche hin (Anteil Balkenfarbe für Stufe 0, 1), laute zu Weiß (Anteil Weiß für Stufe
+/// 3, 4). Stufe 2 ist die Grundfarbe. Die leiseste bleibt klar heller als „blass“
+/// ([`FADED_MIX`]), Test `dynamic_levels_stay_readable_and_apart_from_faded`.
+pub const DYNAMIC_SOFT_MIX: [f64; 2] = [0.7, 0.86];
+pub const DYNAMIC_LOUD_MIX: [f64; 2] = [0.2, 0.4];
+
+/// Balkenfarbe mit Dynamik-Stufe (`None`: ohne, wie [`look_bar_rgb`]). Blasse Balken (die Hand,
+/// die die App spielt) zeigen keine Dynamik: Blass bleibt das eindeutige Zeichen für „nicht du“.
+pub fn dynamic_bar_rgb(look: VoiceLook, black_key: bool, level: Option<u8>) -> u32 {
+    let fill = look_bar_rgb(look, black_key);
+    let Some(level) = level.filter(|_| !look.faded) else {
+        return fill;
+    };
+    match level {
+        0 | 1 => readable(mix_rgb(SURFACE, fill, DYNAMIC_SOFT_MIX[usize::from(level)])),
+        2 => fill,
+        _ => readable(mix_rgb(
+            fill,
+            WHITE,
+            DYNAMIC_LOUD_MIX[usize::from(level.min(4) - 3)],
+        )),
+    }
+}
+
+/// Pedal-Spur am rechten Rand der Roll: Breite, Abstand zum Rand, Deckkraft (ganz und halb
+/// getreten), Radius.
+pub const PEDAL_LANE_W: f32 = 6.0;
+pub const PEDAL_LANE_INSET: f32 = 3.0;
+pub const PEDAL_ALPHA: f32 = 0.42;
+pub const PEDAL_HALF_ALPHA: f32 = 0.2;
+pub const PEDAL_RADIUS: f32 = 3.0;
+
 /// Fläche des Etiketts „DU“: die Farbe der Stimme (bei Händen abgestuft), so weit mit Weiß
 /// aufgehellt, bis [`ROLE_TAG_DARK`] darauf ≥ 4,5 : 1 hat. Ergänzung zur Spezifikation
 /// („Fläche = Stimmfarbe, Text #0e0f12“): Die dunkleren linken Hände erreichen mit dem dunklen
@@ -882,6 +915,57 @@ mod tests {
                 });
                 let c = contrast(ROLE_TAG_DARK, fill);
                 assert!(c >= 4.5, "DU, Farbe {slot} {hand:?}: {fill:06x} {c:.2}");
+            }
+        }
+    }
+
+    /// Jede Dynamik-Stufe hält Notennamen lesbar (≥ 4,5 : 1), die leiseste ist klar von „blass“
+    /// zu unterscheiden, benachbarte Stufen sind verschieden. Für alle Stimmfarben, Hände und
+    /// schwarze Tasten.
+    #[test]
+    fn dynamic_levels_stay_readable_and_apart_from_faded() {
+        use mypiano_core::song::dynamics::LEVELS;
+        for slot in 0..VOICE_PALETTE.len() {
+            for hand in [None, Some(Hand::Right), Some(Hand::Left)] {
+                for black in [false, true] {
+                    let look = VoiceLook {
+                        slot,
+                        hand,
+                        faded: false,
+                    };
+                    let faded = look_bar_rgb(
+                        VoiceLook {
+                            faded: true,
+                            ..look
+                        },
+                        black,
+                    );
+                    let what = format!("Farbe {slot} {hand:?} schwarz {black}");
+                    let fills: Vec<u32> = (0..LEVELS)
+                        .map(|l| dynamic_bar_rgb(look, black, Some(l)))
+                        .collect();
+                    for (l, &fill) in fills.iter().enumerate() {
+                        let c = contrast(note_label_rgb(fill), fill);
+                        assert!(c >= LABEL_MIN_CONTRAST, "{what} Stufe {l}: {c:.2}");
+                    }
+                    let c = contrast(fills[0], faded);
+                    assert!(c >= 1.3, "{what}: leiseste gegen blass {c:.2}");
+                    for w in fills.windows(2) {
+                        assert_ne!(w[0], w[1], "{what}: Stufen gleich");
+                    }
+                    assert_eq!(
+                        dynamic_bar_rgb(
+                            VoiceLook {
+                                faded: true,
+                                ..look
+                            },
+                            black,
+                            Some(4)
+                        ),
+                        faded,
+                        "blass ohne Dynamik"
+                    );
+                }
             }
         }
     }
