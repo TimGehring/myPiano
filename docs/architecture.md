@@ -228,7 +228,7 @@ Begründung: [[0023-windows-port]], Audit und Checkliste: [[windows-port]].
 - **Dateien öffnen:** macOS `App::on_open_files`; Windows/Linux Startargument (`cli::file_arg`, `platform::FILE_ARGS`) und für einen zweiten Start `rune::single_instance` + `App::on_open_args` (`hooks::on_open_args`).
 - **Schrift:** Runes Inter; Windows `style::WINDOWS_SANS` = „Segoe UI, Inter“.
 - **Paket:** macOS `rune bundle` (`.app`, `scripts/install.sh`); Windows `rune bundle --format win-dir --icon assets/icon/myPiano.ico` über `scripts/install.ps1` (Profil, Startmenü, Zuordnung unter HKCU). Release unter Windows ohne Konsole.
-- **CI:** `.github/workflows/ci.yml`, macOS und Windows.
+- **CI:** `.github/workflows/ci.yml`: Windows bei jedem Code-Push, macOS nachts und von Hand ([windows-port](windows-port.md), *CI-Läufe*).
 - **iPad (Schritt 20, [[ipad-port]], [[0024-ipad-port]]):** gleiche App über `rune::run`, gebündelt mit Runes `scripts/ios-app` (`scripts/ios-sim.sh`, nur Simulator). Datenordner wie macOS im Container (`library_file::app_data_dir`, `cfg(target_os = "ios")`); sonst gelten die Nicht-macOS-Wege (Menü-Knopf, Song als Startargument). Touch-UI, Audio-Session, Dateien-App und Speicherwarnung: Plan in [[ipad-port]].
 
 ## Rendering

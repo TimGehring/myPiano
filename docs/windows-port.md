@@ -11,7 +11,8 @@
 
 ## CI-Läufe
 Öffentliches Repo seit 27.12.2026, Actions-Minuten kostenlos (vorher privat: macOS zählte 10×, Windows 2×, deshalb lief automatisch nur Windows):
-- **Automatisch** der **macOS- und der Windows-Job**, bei `push` auf `main`, wenn sich `src/**`, `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` oder `.github/workflows/**` ändern (reine Doku-Commits lösen nichts aus).
+- **Bei jedem Push** nur der **Windows-Job**, bei `push` auf `main`, wenn sich `src/**`, `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` oder `.github/workflows/**` ändern (reine Doku-Commits lösen nichts aus). macOS wird vor dem Push lokal geprüft.
+- **Nachts** (`schedule`, 01:30 UTC) der **macOS-Job** auf `main`. Seit 29.12.2026 so, weil die macOS-Runner bei jedem Push oft über 10 min auf einen Runner warteten oder gar keinen bekamen. Rote Nacht-Läufe: `gh run list --workflow ci.yml --event schedule -L 3`.
 - **Von Hand** (`workflow_dispatch`, Jobs einzeln wählbar):
   ```sh
   gh workflow run ci.yml                                # macOS-Job (Standard, ohne Push)

@@ -3,8 +3,11 @@
 # Cargo.toml/Cargo.lock (Git-Abhängigkeit, `--locked`). Siehe docs/windows-port.md.
 #
 # Öffentliches Repo, Actions-Minuten kostenlos:
-# - push auf main: macOS- und Windows-Job, bei Änderungen an Code, Abhängigkeiten, Toolchain
-#   oder Workflow (paths; reine Doku-Commits lösen nichts aus).
+# - push auf main: nur der Windows-Job, bei Änderungen an Code, Abhängigkeiten, Toolchain oder
+#   Workflow (paths; reine Doku-Commits lösen nichts aus). macOS wird vor dem Push lokal geprüft
+#   (CLAUDE.md); die macOS-Runner hingen oft lange in der Warteschlange.
+# - Nachts (schedule) auf main: nur der macOS-Job. Rote Nacht-Läufe beim nächsten Bericht melden:
+#     gh run list --workflow ci.yml --event schedule -L 3
 # - Von Hand (workflow_dispatch), Jobs einzeln wählbar:
 #     gh workflow run ci.yml                       macOS (Standard)
 #     gh workflow run ci.yml -f macos=false -f windows=true
@@ -21,6 +24,9 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/**"
+  # 01:30 UTC (02:30 MEZ, 03:30 MESZ); läuft immer auf dem Standard-Branch main.
+  schedule:
+    - cron: "30 1 * * *"
   workflow_dispatch:
     inputs:
       macos:
@@ -50,16 +56,16 @@ env:
   # hier also nicht: cargo test meldet sie als „ignored“.
 
 jobs:
-  # push (paths): macOS und Windows. Von Hand: macOS (macos, Standard) und/oder Windows (windows).
-  # Die Matrix entsteht aus dem Auslöser; job-weite `if` sehen `matrix` nicht.
+  # push (paths): Windows. Nachts: macOS. Von Hand: macOS (macos, Standard) und/oder Windows
+  # (windows). Die Matrix entsteht aus dem Auslöser; job-weite `if` sehen `matrix` nicht.
   check:
     name: ${{ matrix.os }}
-    if: github.event_name == 'push' || inputs.macos || inputs.windows
+    if: github.event_name == 'push' || github.event_name == 'schedule' || inputs.macos || inputs.windows
     strategy:
       fail-fast: false
       matrix:
         os: >-
-          ${{ fromJSON(github.event_name == 'push' && '["macos-latest","windows-latest"]' || format('[{0}{1}{2}]',
+          ${{ fromJSON(github.event_name == 'push' && '["windows-latest"]' || github.event_name == 'schedule' && '["macos-latest"]' || format('[{0}{1}{2}]',
           inputs.macos && '"macos-latest"' || '',
           inputs.macos && inputs.windows && ',' || '',
           inputs.windows && '"windows-latest"' || '')) }}
