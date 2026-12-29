@@ -198,7 +198,7 @@ Begründung und Alternativen: [[0019-lautstaerke-und-akkord-markierungen]].
 
 ### Dynamik und Pedal in der Roll (`song::dynamics`, `song::pedal`, rein)
 - `Dynamics::analyze(song)`: Stufe 0–4 pro Note, relativ in der Gruppe (beide Hände einer Klavierstimme zusammen, sonst pro Stimme), am Takt-Median; flache Gruppen ohne Stufe. `RollNote::level`, Farbe über `style::dynamic_bar_rgb` (blasse Noten ohne Dynamik).
-- `sustain_spans(song, voices)`: CC64-Spannen der Quellkanäle der gezeigten Stimmen (Halbpedal eigene Spanne). Die Roll zeichnet sie als Spur am rechten Rand (`pedal-{i}` in `RollItems`), das Zeichen „Ped.“ in der Akkordzeile folgt über `LiveTargets::pedal` (aus `Frame::position_s`), also ohne `view()` pro Frame.
+- `sustain_spans(song, voices)`: CC64-Spannen der Quellkanäle der gezeigten Stimmen (Halbpedal eigene Spanne). Die Roll zeichnet sie als Spur am rechten Rand (`pedal-{i}` in `RollItems`: eingefasstes Segment, oben Schild „Ped.“), das Zeichen „Ped.“ in der Akkordzeile folgt über `LiveTargets::pedal` (aus `Frame::position_s`), also ohne `view()` pro Frame.
 - Beides rechnet `build_view_data` beim Bauen der View-Daten (Laden, Stimmen, Schalter), nichts pro Frame.
 
 ## Feinschliff Teil 2: Tonart, Neuanschlag beim Klangwechsel, App-Icon

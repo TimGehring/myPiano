@@ -138,6 +138,7 @@ pub(super) fn note_roll(s: &State, m: &Metrics) -> El {
         } else {
             Arc::default()
         },
+        pedal_mark: s.texts().toolbar.pedal_mark,
     };
     // Klick auf eine Note bei Pause: Sie wechselt die Hand (Schritt 18). Treffer aus der
     // Geometrie (`note_at`), die Items der Ebene bleiben ohne Handler.
@@ -222,6 +223,8 @@ struct RollItems {
     show_note_names: bool,
     /// Haltepedal (leer: Spur aus oder kein Pedal), siehe [`Self::pedal_bar`].
     pedal: Arc<Vec<PedalSpan>>,
+    /// Schild über jedem Pedal-Segment („Ped.“, aus der Texttabelle).
+    pedal_mark: &'static str,
 }
 
 impl RollItems {
@@ -273,23 +276,56 @@ impl RollItems {
         bar
     }
 
-    /// Getretenes Pedal: Balken in der Spur am rechten Rand, wie eine Note in der Zeit (der linke
-    /// Rand gehört den Akkord-Etiketten). Nachtreten ist eine Lücke zwischen zwei Balken.
+    /// Getretenes Pedal: ein eingefasstes Segment in der Spur am rechten Rand, wie eine Note in
+    /// der Zeit (der linke Rand gehört den Akkord-Etiketten), oben ein Schild „Ped.“, wenn das
+    /// Segment hoch genug ist. Nachtreten ist eine Lücke zwischen zwei Segmenten; Halbpedal ist
+    /// blasser.
     fn pedal_bar(&self, span: &PedalSpan) -> El {
         let top = self.layer_h - span.end_s as f32 * self.pps;
         let height = ((span.end_s - span.start_s) as f32 * self.pps).max(2.0);
-        let alpha = if span.half {
-            st::PEDAL_HALF_ALPHA
+        let factor = if span.half {
+            st::PEDAL_HALF_FACTOR
         } else {
-            st::PEDAL_ALPHA
+            1.0
         };
-        el().size(st::PEDAL_LANE_W, height)
+        let lane_x = st::PEDAL_TAG_W - st::PEDAL_LANE_W;
+        let mut group = el()
+            .size(st::PEDAL_TAG_W, height)
             .absolute(
-                self.keys.width() - st::PEDAL_LANE_W - st::PEDAL_LANE_INSET,
+                self.keys.width() - st::PEDAL_TAG_W - st::PEDAL_LANE_INSET,
                 top,
             )
-            .radius(st::PEDAL_RADIUS.min(height * 0.5))
-            .fill(rgba(st::WHITE, alpha))
+            .child(
+                el().size(st::PEDAL_LANE_W, height)
+                    .absolute(lane_x, 0.0)
+                    .radius((st::PEDAL_LANE_W * 0.5).min(height * 0.5))
+                    .fill(rgba(st::WHITE, st::PEDAL_FILL_ALPHA * factor))
+                    .border(
+                        st::PEDAL_BORDER,
+                        rgba(st::WHITE, st::PEDAL_BORDER_ALPHA * factor),
+                    ),
+            );
+        if height >= st::PEDAL_TAG_H * 2.0 {
+            group = group.child(
+                row()
+                    .size(st::PEDAL_TAG_W, st::PEDAL_TAG_H)
+                    .absolute(0.0, 0.0)
+                    .justify_center()
+                    .items_center()
+                    .radius(st::PEDAL_TAG_H * 0.5)
+                    .fill(rgb(st::SURFACE_2))
+                    .border(
+                        st::PEDAL_BORDER,
+                        rgba(st::WHITE, st::PEDAL_BORDER_ALPHA * factor),
+                    )
+                    .child(
+                        text(self.pedal_mark)
+                            .font(st::NOTE_NAME)
+                            .color(rgba(st::TEXT, 0.5 + 0.5 * factor)),
+                    ),
+            );
+        }
+        group
     }
 
     fn mark_y(&self, mark: &ChordMark) -> f32 {

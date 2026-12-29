@@ -75,13 +75,12 @@ Tests: die vier Befund-Tests umgedreht, dazu je ein Test mit echtem Ablauf (Play
 - **Stufen:** 5 Stufen (`LEVELS`), Lage zwischen p5 und p95 der Gruppe in dB, gemessen am **Takt-Median** der Note. Nur wer ≥ 3 dB (`OWN_LEVEL_DB`) vom Takt-Median abweicht, bekommt seine eigene Stufe. Grund: Im pp-Teil der Testdatei (34 gegen 36) sprangen Nachbarnoten sonst zwischen Stufe 0 und 1 und flackerten.
 - **Flach:** Streuung der Takt-Mediane p90 − p10 < 3 dB **und** weniger als 5 % betonte Noten (≥ 6 dB über dem Takt-Median). Die Akzente sind damit schon im ersten Wurf dabei, sonst gälten die betonten Einsen (Takt 8–11) als flach. Alle vier vorhandenen Dateien sind flach, außer „Streicher 1“ in Bohemian Rhapsody (Test `real_files_without_dynamics_are_flat`).
 - **Farben:** `style::dynamic_bar_rgb` mischt die Stimmfarbe zur dunklen bzw. hellen Seite (`DYNAMIC_SOFT_MIX`, `DYNAMIC_LOUD_MIX`) statt OKLCH-Verschiebung; die leiseste Stufe brauchte mehr Abstand zu „blass“ (linke Hand, Schwarztaste: zuerst nur 1,26 : 1). Test `dynamic_levels_stay_readable_and_apart_from_faded`.
-- **Pedal:** `song::pedal::sustain_spans(song, voices)` statt eines eigenen `PedalTimeline`-Typs. Halbpedal (64–126) ist eine eigene Spanne, Spur und Zeichen zeigen es schwächer (`PEDAL_HALF_ALPHA`, Deckkraft 0,5). Das Zeichen ist der Text „Ped.“ rechts in der Akkordzeile über der Klaviatur (`ui::keyboard::pedal_mark`, `LiveTargets::pedal`, gesetzt aus `Frame::position_s`).
+- **Pedal:** `song::pedal::sustain_spans(song, voices)` statt eines eigenen `PedalTimeline`-Typs. Halbpedal (64–126) ist eine eigene Spanne, Spur und Zeichen zeigen es schwächer (`PEDAL_HALF_FACTOR`, Deckkraft 0,5). Die Spur sind eingefasste, abgerundete Segmente mit einem Schild „Ped.“ am oberen Ende (ab doppelter Schildhöhe); die erste Fassung (gefüllter schmaler Balken) sah aus wie eine Scrollleiste. Das Zeichen ist der Text „Ped.“ rechts in der Akkordzeile über der Klaviatur (`ui::keyboard::pedal_mark`, `LiveTargets::pedal`, gesetzt aus `Frame::position_s`).
 - **Menü:** wie geplant; EN „Dynamics (velocity)“. Die Hervorhebung des Aa-Knopfs zählt die neuen Schalter nicht mit.
 - **Szenen:** `dynamics` (4 s, Crescendo mit Nachtreten), `dynamics-off` (beide Schalter aus), `dynamics-late` (26 s, pp und Halbpedal), je DE und EN. `dynamics-flat` entfällt: Flache Dateien zeigen nichts Neues, das prüfen die 74 bestehenden Snapshots (bitgleich vor/nach Teil 3).
 - **Tests App:** `src/app/tests/dynamics.rs` (Menü, Speichern, flache Datei, Pedal-Zeichen ohne View-Neubau bei der Wiedergabe).
 
 ### Offen
-- Die Pedal-Spur am rechten Rand ähnelt einer Scrollleiste. Falls das stört: eigene Form (z. B. gestrichelt oder mit „Ped.“-Kopf) oder an die linke Seite der Klaviatur.
 - Bei hellen Stimmfarben (rechte Hand) ist der Schritt nach oben (f, ff) nur schwach zu sehen, die Mischung zur hellen Seite hat wenig Spielraum.
 - `scripts/perf.sh` mit der neuen Anzeige noch nicht im Fenster gegengemessen.
 

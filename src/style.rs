@@ -383,13 +383,18 @@ pub fn dynamic_bar_rgb(look: VoiceLook, black_key: bool, level: Option<u8>) -> u
     }
 }
 
-/// Pedal-Spur am rechten Rand der Roll: Breite, Abstand zum Rand, Deckkraft (ganz und halb
-/// getreten), Radius.
-pub const PEDAL_LANE_W: f32 = 6.0;
-pub const PEDAL_LANE_INSET: f32 = 3.0;
-pub const PEDAL_ALPHA: f32 = 0.42;
-pub const PEDAL_HALF_ALPHA: f32 = 0.2;
-pub const PEDAL_RADIUS: f32 = 3.0;
+/// Pedal-Spur am rechten Rand der Roll: eingefasste, abgerundete Segmente (keine volle Fläche,
+/// damit sie nicht wie eine Scrollleiste wirkt), oben je ein Schild „Ped.“. Breite des Segments,
+/// Abstand zum Rand, Rand und Füllung (ganz und halb getreten), Schildgröße.
+pub const PEDAL_LANE_W: f32 = 10.0;
+pub const PEDAL_LANE_INSET: f32 = 4.0;
+pub const PEDAL_BORDER: f32 = 1.5;
+pub const PEDAL_BORDER_ALPHA: f32 = 0.6;
+pub const PEDAL_FILL_ALPHA: f32 = 0.16;
+/// Halbpedal: Rand und Füllung mit diesem Faktor.
+pub const PEDAL_HALF_FACTOR: f32 = 0.5;
+pub const PEDAL_TAG_W: f32 = 36.0;
+pub const PEDAL_TAG_H: f32 = 18.0;
 
 /// Fläche des Etiketts „DU“: die Farbe der Stimme (bei Händen abgestuft), so weit mit Weiß
 /// aufgehellt, bis [`ROLE_TAG_DARK`] darauf ≥ 4,5 : 1 hat. Ergänzung zur Spezifikation
