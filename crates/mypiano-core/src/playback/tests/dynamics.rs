@@ -303,3 +303,154 @@ fn muting_a_voice_lifts_its_pedal_and_unmuting_restores_it() {
     seq.set_voice_gain(0, 0.5, &mut |e| unmute.push(e));
     assert_eq!(unmute, [cc(0, 64, 127), cc7(0, 50)]);
 }
+
+// ───────────── Eigene Testdatei `test-dynamics.mid` (`examples/make_dynamics_mid.rs`) ─────────────
+
+const TEST_DYNAMICS_MID: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/midi/test-dynamics.mid"
+);
+
+/// Takt (0-basiert) bei 120 BPM, 4/4.
+const BAR_S: f64 = 2.0;
+
+fn dynamics_song() -> Song {
+    Song::load(TEST_DYNAMICS_MID).expect("test-dynamics.mid lesbar")
+}
+
+/// Velocities einer Stimme in Zeitfolge.
+fn voice_velocities(song: &Song, voice: usize) -> Vec<(f64, u8)> {
+    song.notes
+        .iter()
+        .filter(|n| n.voice == voice)
+        .map(|n| (n.start_s, n.velocity))
+        .collect()
+}
+
+/// Kanal jeder Stimme, wie ihn die Klangquelle bekommt (`device_song`).
+fn device_channels(song: &Song) -> Vec<u8> {
+    let (device, _) = midi_out::device_song(song);
+    (0..song.voices.len())
+        .map(|v| device.notes.iter().find(|n| n.voice == v).unwrap().channel)
+        .collect()
+}
+
+/// Die Datei kommt so an, wie der Generator sie beschreibt: Klavier in zwei Hände getrennt,
+/// Crescendo, Decrescendo, betonte Einsen, pp; Streicher flach; Pedal mit Nachtreten und
+/// Halbpedal.
+#[test]
+fn test_dynamics_mid_has_dynamics_and_pedal() {
+    let song = dynamics_song();
+    let hands = song.hands.expect("Klavier in zwei Hände getrennt");
+    assert_eq!(song.voices.len(), 3);
+    let right = voice_velocities(&song, hands.right);
+    let left = voice_velocities(&song, hands.left);
+    assert_eq!((right.len(), left.len()), (64, 32));
+    let in_bars = |v: &[(f64, u8)], from: u32, to: u32| -> Vec<u8> {
+        v.iter()
+            .filter(|(t, _)| *t >= f64::from(from) * BAR_S && *t < f64::from(to) * BAR_S)
+            .map(|&(_, vel)| vel)
+            .collect()
+    };
+    let cresc = in_bars(&right, 0, 4);
+    assert!(cresc.windows(2).all(|w| w[0] < w[1]), "Crescendo {cresc:?}");
+    assert_eq!((cresc[0], cresc[15]), (30, 110));
+    let decresc = in_bars(&right, 4, 8);
+    assert!(
+        decresc.windows(2).all(|w| w[0] > w[1]),
+        "Decrescendo {decresc:?}"
+    );
+    let accents = in_bars(&right, 8, 12);
+    assert!(
+        accents.chunks(4).all(|bar| bar == [115, 60, 60, 60]),
+        "{accents:?}"
+    );
+    assert!(
+        in_bars(&right, 12, 16)
+            .iter()
+            .all(|v| (34..=36).contains(v))
+    );
+    assert!(
+        in_bars(&left, 0, 4).windows(2).all(|w| w[0] < w[1]),
+        "links mit"
+    );
+    let strings = 3 - hands.right - hands.left;
+    assert!(
+        voice_velocities(&song, strings)
+            .iter()
+            .all(|&(_, v)| v == 80)
+    );
+
+    let pedals: Vec<(f64, u8)> = song
+        .controls
+        .iter()
+        .filter_map(|c| match c.kind {
+            ControlKind::Controller {
+                controller: 64,
+                value,
+            } => Some((c.time_s, value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pedals.len(), 21);
+    assert!(pedals.contains(&(2.0 * BAR_S, 0)) && pedals.contains(&(2.0 * BAR_S + 0.0625, 127)));
+    assert!(
+        pedals.contains(&(14.0 * BAR_S + 0.03125, 127)),
+        "schnelles Nachtreten"
+    );
+    assert!(pedals.contains(&(15.0 * BAR_S + 1.0, 70)), "Halbpedal");
+    assert_eq!(pedals.last(), Some(&(16.0 * BAR_S, 0)));
+}
+
+/// Ganzer Song über die Klangquelle der App: jede Velocity wie in der Datei, das Pedal des
+/// Klavierkanals auf **beiden** Händen (eigene Kanäle), nicht auf den Streichern.
+#[test]
+fn test_dynamics_mid_plays_velocities_and_pedal_on_both_hands() {
+    let song = dynamics_song();
+    let hands = song.hands.unwrap();
+    let channels = device_channels(&song);
+    let (mut seq, _) = midi_out::mixing_sequencer(&song);
+    let mut events = Vec::new();
+    seq.advance(40.0, &mut |e| events.push(e));
+    let mut played = velocities(&events);
+    played.sort();
+    let mut file: Vec<(u8, u8)> = song.notes.iter().map(|n| (n.midi, n.velocity)).collect();
+    file.sort();
+    assert_eq!(played, file);
+    let pedal_on = |ch: u8| pedal_values(&events).iter().filter(|p| p.0 == ch).count();
+    assert_eq!(pedal_on(channels[hands.right]), 21);
+    assert_eq!(pedal_on(channels[hands.left]), 21);
+    assert_eq!(pedal_on(channels[3 - hands.right - hands.left]), 0);
+}
+
+/// Pause in einem Takt mit Pedal löst es auf beiden Händen; ein Sprung in den langen
+/// Pedal-Abschnitt (Takt 13) tritt es auf beiden genau einmal.
+#[test]
+fn test_dynamics_mid_pause_and_seek_handle_the_pedal_on_both_hands() {
+    let song = dynamics_song();
+    let hands = song.hands.unwrap();
+    let channels = device_channels(&song);
+    let (r, l) = (channels[hands.right], channels[hands.left]);
+    let (seq, _) = midi_out::mixing_sequencer(&song);
+    let mut t = Transport::new(seq);
+    let mut synth = FakeSynth::default();
+    t.apply(Command::Play, &mut synth);
+    render_seconds(&mut t, &mut synth, 1.0);
+    let from = synth.log.len();
+    t.apply(Command::Pause(1.0), &mut synth);
+    let mut lifted = pedal_values(&events_since(&synth, from));
+    lifted.sort();
+    let mut want = vec![(r, 0), (l, 0)];
+    want.sort();
+    assert_eq!(lifted, want);
+
+    let from = synth.log.len();
+    t.apply(Command::Seek(13.0 * BAR_S), &mut synth);
+    t.apply(Command::Play, &mut synth);
+    let mut pressed = pedal_values(&events_since(&synth, from));
+    pressed.sort();
+    let mut want = vec![(r, 127), (l, 127), (r, 127), (l, 127)];
+    want.sort();
+    // Sprung im Stand (Zustand gesetzt) und Play (Reset + Stand) je einmal pro Hand.
+    assert_eq!(pressed, want);
+}

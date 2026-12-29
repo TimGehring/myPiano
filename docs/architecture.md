@@ -496,7 +496,7 @@ MIDI-Sende-Thread „midi-out“: peek → wartet bis at (Uhr des Streams) → m
 - **Echtes MIDI-Gerät (hörbar):** `MYPIANO_MIDI_SAFE=1 MYPIANO_MIDI_OUT="MB PRO.DX" cargo test -- --ignored --nocapture real_midi` schickt vier Klicks (nur mit Sicherheitsfilter) und zählt Echos am gleichnamigen Eingang.
 - **Loop am echten Gerät (hörbar):** `MYPIANO_SOUNDFONT=… cargo test --release -- --ignored --nocapture real_device_loop` spielt die Klick-Spur mit Loop 2–4 s, 10 Durchläufe bei 100 %, 3 bei 25 %, und tastet die `AudioClock` mit ~500 Hz ab: nie hinter B, rückwärts nur beim Umbruch, größte Abweichung vom gleichmäßigen Lauf gemessen 0,02 ms (MacBook-Lautsprecher, 512 Frames, 14 ms Latenz).
 - Test `playback_does_not_rebuild_the_view` zählt `view()`-Aufrufe während 2 s Wiedergabe: müssen 0 sein. `toggling_a_voice_while_playing_keeps_the_position` prüft, dass ein Schalter die Uhr nicht anfasst und die neue Roll sofort an der Position steht.
-- Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes, am Ende eine Akkordfolge C – Am – F – G7) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug).
+- Testdateien aus `examples/make_test_mid.rs`: `test.mid` (Format 1, ohne Program Changes, am Ende eine Akkordfolge C – Am – F – G7) und `test-format0.mid` (Format 0, vier Kanäle inkl. Schlagzeug). Aus `examples/make_dynamics_mid.rs`: `test-dynamics.mid` (Klavier mit Crescendo, Decrescendo, betonten Noten, pp und Pedal inkl. Nachtreten und Halbpedal, dazu flache Streicher; [[dynamics]]).
 - Noten außerhalb von A0–C8 haben keine Taste und werden (mit Log-Zeile) nicht gezeichnet; alle anderen liegen im Bereich, weil er aus den Noten folgt.
 
 ## Offene Punkte

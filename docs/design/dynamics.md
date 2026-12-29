@@ -1,6 +1,6 @@
 # Dynamik und Pedal
 
-> Stand 29.12.2026: Teil 1 (Wiedergabe) umgesetzt, siehe [[0027-pedal-beim-anhalten]]; Teil 2 und 3 (Testdatei, Anzeige) folgen. Tests: `crates/mypiano-core/src/playback/tests/dynamics.rs`, `src/adapters/tests.rs`.
+> Stand 29.12.2026: Teil 1 (Wiedergabe) umgesetzt, siehe [[0027-pedal-beim-anhalten]]; Teil 2 (Testdatei) umgesetzt; Teil 3 (Anzeige) folgt. Tests: `crates/mypiano-core/src/playback/tests/dynamics.rs`, `src/adapters/tests.rs`.
 
 ## 1. Wiedergabe heute (geprüft)
 
@@ -40,7 +40,7 @@ Ausgewertet mit dem Import der App (Velocity pro Stimme: p10–p90, Streuung):
 | Bohemian Rhapsody (voll, privat) | Klavier rechts 114–123, links 116–123 (24 Werte, einzelne Ausreißer bis 18); fast alle Stimmen 110–125 | – |
 | Bohemian Rhapsody Piano Solo (privat) | alle 754 Noten genau 50 | – |
 
-Für die Umsetzung braucht es eine eigene Testdatei mit Dynamik und Pedal (selbst erzeugt, z. B. `assets/midi/test-dynamics.mid`: Crescendo, Akzente, Pedal mit Nachtreten, Halbpedal-Werte), dazu eine private echte Klavieraufnahme (Disklavier-/E-Piano-Mitschnitt).
+Dafür gibt es seit Teil 2 die eigene Testdatei `assets/midi/test-dynamics.mid` (`cargo run --example make_dynamics_mid`, 16 Takte, 32 s): eine Klavierspur „Piano“ mit beiden Händen (die App trennt sie automatisch) mit Crescendo (Takt 1–4, rechts 30 → 110), Decrescendo (5–8), betonten Einsen (9–12, 115 gegen 60) und pp (13–16, 34/36); Pedal mit Nachtreten an jedem Taktstrich (1–8), ohne Pedal (9–12), lang mit schnellem Nachtreten (31 ms) und Halbpedal 70 (13–16). Dazu eine flache Streicherspur (immer 80). Tests: `test_dynamics_mid_*` in `playback/tests/dynamics.rs`. Für die Feinabstimmung der Flach-Erkennung bleibt eine private echte Klavieraufnahme (Disklavier-/E-Piano-Mitschnitt) wünschenswert.
 
 ## 2. Was klanglich ankommt (Velocity-Stufen)
 Ausgelesen mit rustysynth 1.3.8 (gleiche Version wie die App), Preset Bank 0/Programm 0, Tasten C2, C4, C6:
@@ -98,7 +98,7 @@ Tests: die vier Befund-Tests umgedreht, dazu je ein Test mit echtem Ablauf (Play
 
 ### Reihenfolge
 1. ~~Teil 1 (P1–P4), Tests~~ erledigt.
-2. Testdatei `test-dynamics.mid` erzeugen (Generator als Test oder Skript, eigene Noten), Kern `dynamics` + `pedal` mit Tests.
+2. ~~Testdatei `test-dynamics.mid` erzeugen~~ erledigt; Kern `dynamics` + `pedal` mit Tests kommen mit Teil 3.
 3. Helligkeit, Menü, Texte, Bibliothek, Snapshots.
 4. Pedal-Spur und Pedal-Zeichen, Snapshots, Prüflauf im Fenster.
 
