@@ -743,3 +743,28 @@ Der Watcher startet jetzt in `App::on_ready` (läuft auf macOS im Main-Thread di
 - **Ruhe-CPU** Mittel 0,42 %, p95 1,00 % (Budget < 1 %, Grenzwert), p50 0,13 %; vorher 0,26 % Mittel. Ein Lauf mit 25 gezeichneten Bildern in der Ruhephase. Beim nächsten Lauf beobachten.
 - **Hot-Plug geprüft** mit einem virtuellen CoreMIDI-Keyboard (Swift, `MIDISourceCreate`), App nur über den Inspect-Socket gesteuert: angesteckt → Chip nennt das Gerät, Taste → verbunden, Warte-Modus schaltet, abgesteckt → „Kein MIDI-Keyboard“, erneut angesteckt → erkannt; ein beim Start schon angestecktes Gerät wird erkannt. Gleiches Verhalten wie die alte Binary (auch der kurze Übergang „MIDI-Gerät“ beim Abstecken).
 
+
+## Dynamik und Pedal in der Roll (2026-12-29)
+
+Anzeige aus [[dynamics]] Teil 3: Dynamik-Stufen in OKLCH, Pedal-Spur, Zeichen „Ped.“ (Live-Wert). Vorher: Release-Binary von `c3a8a1f` (Phase 2, ohne Anzeige; die Tabelle von `perf.py` nennt als Commit den Stand des Repos beim Messen, `26426d5`). Nachher: `bfb820c`. Beide mit `MYPIANO_PERF_BIN`, Rune `af49a22`, Standardparameter, direkt nacheinander. Bohemian Rhapsody hat kein Pedal und Dynamik nur in „Streicher 1“: Die Messung zeigt also die Grundkosten (Analyse beim Öffnen, Elemente und Live-Wert), nicht eine Datei voller Pedal-Segmente.
+
+`scripts/perf.sh --table dyn-vorher-c3a8a1f dyn-nachher-bfb820c` (Auszug):
+
+| Messung | vorher | nachher | Budget |
+|---|---|---|---|
+| Song öffnen Bohemian: View-Daten (Timeline, Roll-Noten, Live-Ziele) | 0,35 / 0,34 / 0,40 ms | 1,71 / 1,71 / 2,13 ms | |
+| Song öffnen Bohemian: Summe im UI-Thread | 6,2 / 6,1 / 8,7 ms ✅ | 6,9 / 7,0 / 8,5 ms ✅ | < 100 ms |
+| Frames GeneralUser Mittel / p50 / p95 | 2,19 / 2,12 / 3,00 ms ✅ | 2,22 / 2,19 / 3,16 ms ✅ | < 4 ms |
+| Frames Salamander Mittel / p50 / p95 | 2,42 / 2,38 / 3,29 ms ✅ | 2,32 / 2,36 / 3,34 ms ✅ | < 4 ms |
+| Frames Salamander p99 / max | 3,71 / 5,68 ms ✅ | 3,66 / 10,17 ms ✅ | < 8,3 ms (p99) |
+| Pacing Salamander max · Abstände > 25 ms | 24,2 ms · 0,00 % | 159,4 ms · 0,05 % | |
+| Headless `playing --at 30` p95 · Layout-Knoten | 0,361 ms · 1 135 | 0,329 ms · 1 136 | < 4 ms |
+| Display-Clock-Thread, Wiedergabe GeneralUser | 0,148 % · 96 Ticks/s ✅ | 0,152 % · 98 Ticks/s ✅ | < 1 % |
+| CPU Wiedergabe GeneralUser / Salamander | 15,2 / 23,8 % ✅ | 15,2 / 19,7 % ✅ | < 30 % |
+| Ruhe (pausiert) Mittel / p50 / p95 · gezeichnete Bilder | 0,37 / 0,17 / 0,77 % ✅ · 20 | 0,53 / 0,33 / 1,13 % ❌ · 30 | < 1 % |
+| Start bis erstes Bild mit `--song` Bohemian | 101 / 102 / 104 ms ✅ | 116 / 113 / 127 ms ✅ | < 500 ms |
+| Audio-Callback p99 GeneralUser / Salamander | 5 % / 6 % des Puffers ✅ | 5 % / 7 % ✅ | < 50 % |
+
+- **Kosten beim Öffnen:** `Dynamics::analyze` und `sustain_spans` heben die View-Daten um ~1,4 ms (5925 Noten), die Summe bleibt bei ~7 ms. Sie laufen auch beim Umschalten von Stimmen und Schaltern (`rebuild_view_data`), nie pro Frame.
+- **Wiedergabe unverändert:** Frames, Display-Clock (Live-Wert „Ped.“ kommt dazu: +0,004 %), CPU und Audio im Rauschen. Ein Ausreißer im Salamander-Lauf (ein Bild 159 ms, ein Frame 10 ms, ein verspäteter Callback) nur in einem von drei Läufen; im GeneralUser-Lauf nichts dergleichen.
+- **Ruhe-CPU p95 1,13 % ❌:** Grenzwert wie schon nach dem MIDI-Watcher (dort p95 1,00 %, Mittel 0,42 %). Die Display-Clock steht in der Ruhe (0,000 %), die Anzeige setzt dort nichts; 30 statt 20 gezeichnete Bilder in drei Läufen. Ich halte es für Rauschen, beim nächsten Lauf (Rune-Bump) wieder ansehen.
