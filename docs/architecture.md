@@ -197,8 +197,8 @@ Begründung und Alternativen: [[0019-lautstaerke-und-akkord-markierungen]].
 - Dazu `dynamics` und `pedal` (global in `Globals`, Standard an, zählen nicht zur Hervorhebung). Ohne Wirkung im Song sagt der Titel warum („kaum Unterschiede“, „nicht in dieser Datei“). Siehe [[dynamics]].
 
 ### Dynamik und Pedal in der Roll (`song::dynamics`, `song::pedal`, rein)
-- `Dynamics::analyze(song)`: Stufe 0–4 pro Note, relativ in der Gruppe (beide Hände einer Klavierstimme zusammen, sonst pro Stimme), am Takt-Median; flache Gruppen ohne Stufe. `RollNote::level`, Farbe über `style::dynamic_bar_rgb` (blasse Noten ohne Dynamik).
-- `sustain_spans(song, voices)`: CC64-Spannen der Quellkanäle der gezeigten Stimmen (Halbpedal eigene Spanne). Die Roll zeichnet sie als Spur am rechten Rand (`pedal-{i}` in `RollItems`: eingefasstes Segment, oben Schild „Ped.“), das Zeichen „Ped.“ in der Akkordzeile folgt über `LiveTargets::pedal` (aus `Frame::position_s`), also ohne `view()` pro Frame.
+- `Dynamics::analyze(song)`: Stufe 0–4 pro Note (Farbe: Helligkeit und Buntheit in OKLCH, Farbton fest), relativ in der Gruppe (beide Hände einer Klavierstimme zusammen, sonst pro Stimme), am Takt-Median; flache Gruppen ohne Stufe. `RollNote::level`, Farbe über `style::dynamic_bar_rgb` (blasse Noten ohne Dynamik).
+- `sustain_spans(song, voices)`: CC64-Spannen der Quellkanäle der gezeigten Stimmen (Halbpedal eigene Spanne). Die Roll zeichnet sie als Spur am rechten Rand (`pedal-{i}` in `RollItems`: Segment in Bernstein, unten Schild „Ped.“ am Pedalbeginn), das Zeichen „Ped.“ in der Akkordzeile folgt über `LiveTargets::pedal` (aus `Frame::position_s`), also ohne `view()` pro Frame.
 - Beides rechnet `build_view_data` beim Bauen der View-Daten (Laden, Stimmen, Schalter), nichts pro Frame.
 
 ## Feinschliff Teil 2: Tonart, Neuanschlag beim Klangwechsel, App-Icon

@@ -276,19 +276,18 @@ impl RollItems {
         bar
     }
 
-    /// Getretenes Pedal: ein eingefasstes Segment in der Spur am rechten Rand, wie eine Note in
-    /// der Zeit (der linke Rand gehört den Akkord-Etiketten), oben ein Schild „Ped.“, wenn das
-    /// Segment hoch genug ist. Nachtreten ist eine Lücke zwischen zwei Segmenten; Halbpedal ist
-    /// blasser.
+    /// Getretenes Pedal: ein gefülltes, halbtransparentes Segment in der Spur am rechten Rand,
+    /// wie eine Note in der Zeit (der linke Rand gehört den Akkord-Etiketten), am unteren Ende
+    /// (Pedalbeginn) ein Schild „Ped.“, wenn das Segment hoch genug ist. Nachtreten ist eine
+    /// Lücke zwischen zwei Segmenten; Halbpedal ist blasser.
     fn pedal_bar(&self, span: &PedalSpan) -> El {
         let top = self.layer_h - span.end_s as f32 * self.pps;
         let height = ((span.end_s - span.start_s) as f32 * self.pps).max(2.0);
-        let factor = if span.half {
-            st::PEDAL_HALF_FACTOR
+        let alpha = if span.half {
+            st::PEDAL_HALF_ALPHA
         } else {
-            1.0
+            st::PEDAL_ALPHA
         };
-        let lane_x = st::PEDAL_TAG_W - st::PEDAL_LANE_W;
         let mut group = el()
             .size(st::PEDAL_TAG_W, height)
             .absolute(
@@ -297,31 +296,24 @@ impl RollItems {
             )
             .child(
                 el().size(st::PEDAL_LANE_W, height)
-                    .absolute(lane_x, 0.0)
+                    .absolute(st::PEDAL_TAG_W - st::PEDAL_LANE_W, 0.0)
                     .radius((st::PEDAL_LANE_W * 0.5).min(height * 0.5))
-                    .fill(rgba(st::WHITE, st::PEDAL_FILL_ALPHA * factor))
-                    .border(
-                        st::PEDAL_BORDER,
-                        rgba(st::WHITE, st::PEDAL_BORDER_ALPHA * factor),
-                    ),
+                    .fill(rgba(st::PEDAL_RGB, alpha)),
             );
         if height >= st::PEDAL_TAG_H * 2.0 {
             group = group.child(
                 row()
                     .size(st::PEDAL_TAG_W, st::PEDAL_TAG_H)
-                    .absolute(0.0, 0.0)
+                    .absolute(0.0, height - st::PEDAL_TAG_H)
                     .justify_center()
                     .items_center()
                     .radius(st::PEDAL_TAG_H * 0.5)
-                    .fill(rgb(st::SURFACE_2))
-                    .border(
-                        st::PEDAL_BORDER,
-                        rgba(st::WHITE, st::PEDAL_BORDER_ALPHA * factor),
-                    )
+                    .fill(rgb(st::PEDAL_RGB))
+                    .opacity(if span.half { 0.6 } else { 1.0 })
                     .child(
                         text(self.pedal_mark)
                             .font(st::NOTE_NAME)
-                            .color(rgba(st::TEXT, 0.5 + 0.5 * factor)),
+                            .color(rgb(st::PEDAL_TAG_TEXT)),
                     ),
             );
         }

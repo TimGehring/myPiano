@@ -358,43 +358,154 @@ pub fn look_bar_rgb(look: VoiceLook, black_key: bool) -> u32 {
     }
 }
 
-/// Dynamik (Menü „Aa“, `docs/design/dynamics.md`): leise Stufen mischen die Balkenfarbe zur
-/// Roll-Fläche hin (Anteil Balkenfarbe für Stufe 0, 1), laute zu Weiß (Anteil Weiß für Stufe
-/// 3, 4). Stufe 2 ist die Grundfarbe. Die leiseste bleibt klar heller als „blass“
-/// ([`FADED_MIX`]), Test `dynamic_levels_stay_readable_and_apart_from_faded`.
-pub const DYNAMIC_SOFT_MIX: [f64; 2] = [0.7, 0.86];
-pub const DYNAMIC_LOUD_MIX: [f64; 2] = [0.2, 0.4];
+/// Farbe in OKLCH: Helligkeit `l` (0–1), Buntheit `c`, Farbton `h` (Grad). Für die Dynamik-
+/// Stufen: Helligkeit und Buntheit ändern sich, der Farbton der Stimme bleibt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Oklch {
+    pub l: f64,
+    pub c: f64,
+    pub h: f64,
+}
 
-/// Balkenfarbe mit Dynamik-Stufe (`None`: ohne, wie [`look_bar_rgb`]). Blasse Balken (die Hand,
-/// die die App spielt) zeigen keine Dynamik: Blass bleibt das eindeutige Zeichen für „nicht du“.
-pub fn dynamic_bar_rgb(look: VoiceLook, black_key: bool, level: Option<u8>) -> u32 {
-    let fill = look_bar_rgb(look, black_key);
-    let Some(level) = level.filter(|_| !look.faded) else {
-        return fill;
-    };
-    match level {
-        0 | 1 => readable(mix_rgb(SURFACE, fill, DYNAMIC_SOFT_MIX[usize::from(level)])),
-        2 => fill,
-        _ => readable(mix_rgb(
-            fill,
-            WHITE,
-            DYNAMIC_LOUD_MIX[usize::from(level.min(4) - 3)],
-        )),
+fn to_linear(v: f64) -> f64 {
+    let v = v / 255.0;
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
     }
 }
 
-/// Pedal-Spur am rechten Rand der Roll: eingefasste, abgerundete Segmente (keine volle Fläche,
-/// damit sie nicht wie eine Scrollleiste wirkt), oben je ein Schild „Ped.“. Breite des Segments,
-/// Abstand zum Rand, Rand und Füllung (ganz und halb getreten), Schildgröße.
-pub const PEDAL_LANE_W: f32 = 10.0;
+fn from_linear(v: f64) -> f64 {
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    v * 255.0
+}
+
+impl Oklch {
+    pub fn from_rgb(rgb: u32) -> Oklch {
+        let [r, g, b] = channels(rgb).map(to_linear);
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        let ok_l = 0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s;
+        let ok_a = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
+        let ok_b = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
+        Oklch {
+            l: ok_l,
+            c: ok_a.hypot(ok_b),
+            h: ok_b.atan2(ok_a).to_degrees().rem_euclid(360.0),
+        }
+    }
+
+    /// Lineares RGB, ohne Begrenzung (Werte außerhalb 0–1: nicht darstellbar).
+    fn linear(self) -> [f64; 3] {
+        let (a, b) = (
+            self.c * self.h.to_radians().cos(),
+            self.c * self.h.to_radians().sin(),
+        );
+        let l = (self.l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+        let m = (self.l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+        let s = (self.l - 0.089_484_177_5 * a - 1.291_485_548 * b).powi(3);
+        [
+            4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+            -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+            -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s,
+        ]
+    }
+
+    /// Nach sRGB; liegt die Farbe außerhalb, sinkt nur die Buntheit (Farbton und Helligkeit
+    /// bleiben, kein Kippen etwa von Hellblau nach Türkis).
+    pub fn to_rgb(self) -> u32 {
+        let fits = |c: f64| {
+            Oklch { c, ..self }
+                .linear()
+                .iter()
+                .all(|v| (-1e-4..=1.0 + 1e-4).contains(v))
+        };
+        let mut c = self.c;
+        if !fits(c) {
+            let (mut lo, mut hi) = (0.0, c);
+            for _ in 0..24 {
+                let mid = (lo + hi) * 0.5;
+                if fits(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            c = lo;
+        }
+        from_channels(
+            Oklch { c, ..self }
+                .linear()
+                .map(|v| from_linear(v.clamp(0.0, 1.0))),
+        )
+    }
+}
+
+/// Dynamik (Menü „Aa“, `docs/design/dynamics.md`): pro Stufe 0–4 Verschiebung der Helligkeit
+/// (OKLCH `l`) und Faktor der Buntheit (`c`); der Farbton bleibt. Leise: dunkler und grauer,
+/// laut: heller und satter. Stufe 2 ist die Grundfarbe. Die leiseste bleibt klar heller als
+/// „blass“ ([`FADED_MIX`]), Test `dynamic_levels_stay_readable_and_apart_from_faded`.
+pub const DYNAMIC_LIGHTNESS: [f64; 5] = [-0.17, -0.085, 0.0, 0.05, 0.1];
+pub const DYNAMIC_CHROMA: [f64; 5] = [0.45, 0.72, 1.0, 1.25, 1.5];
+
+/// Balkenfarbe mit Dynamik-Stufe (`None`: ohne, wie [`look_bar_rgb`]). Blasse Balken (die Hand,
+/// die die App spielt) zeigen keine Dynamik: Blass bleibt das eindeutige Zeichen für „nicht du“.
+/// Ist die Beschriftung nicht lesbar, sinkt die Helligkeit weiter (Farbton fest).
+pub fn dynamic_bar_rgb(look: VoiceLook, black_key: bool, level: Option<u8>) -> u32 {
+    let fill = look_bar_rgb(look, black_key);
+    let Some(level) = level.filter(|&l| !look.faded && l != 2) else {
+        return fill;
+    };
+    let i = usize::from(level.min(4));
+    let base = Oklch::from_rgb(fill);
+    let mut color = Oklch {
+        l: (base.l + DYNAMIC_LIGHTNESS[i]).clamp(0.0, 1.0),
+        c: base.c * DYNAMIC_CHROMA[i],
+        h: base.h,
+    };
+    let mut rgb = color.to_rgb();
+    // Leise Stufen nicht bis an „blass“: dann wieder etwas heller (dunkle Grundfarben, etwa
+    // Balken auf schwarzen Tasten).
+    let faded = mix_rgb(SURFACE, fill, FADED_MIX);
+    for _ in 0..40 {
+        if level >= 2 || contrast(rgb, faded) >= DYNAMIC_FADED_MIN_CONTRAST {
+            break;
+        }
+        color.l += 0.01;
+        rgb = color.to_rgb();
+    }
+    for _ in 0..40 {
+        if contrast(note_label_rgb(rgb), rgb) >= LABEL_MIN_CONTRAST {
+            break;
+        }
+        color.l -= 0.01;
+        rgb = color.to_rgb();
+    }
+    rgb
+}
+
+/// Kleinster Kontrast der leisen Stufen gegen „blass“ (Test mit 1,3).
+pub const DYNAMIC_FADED_MIN_CONTRAST: f64 = 1.35;
+
+/// Pedal-Spur am rechten Rand der Roll: gefüllte, halbtransparente Segmente in eigener warmer
+/// Farbe (Bernstein, keine Stimmfarbe, kein Grau wie eine Scrollleiste), Halbpedal blasser. Am
+/// unteren Ende (Pedalbeginn) ein Schild „Ped.“. Breite, Abstand zum Rand, Deckkraft (ganz,
+/// halb), Schildgröße.
+pub const PEDAL_RGB: u32 = 0xffb547;
+pub const PEDAL_LANE_W: f32 = 12.0;
 pub const PEDAL_LANE_INSET: f32 = 4.0;
-pub const PEDAL_BORDER: f32 = 1.5;
-pub const PEDAL_BORDER_ALPHA: f32 = 0.6;
-pub const PEDAL_FILL_ALPHA: f32 = 0.16;
-/// Halbpedal: Rand und Füllung mit diesem Faktor.
-pub const PEDAL_HALF_FACTOR: f32 = 0.5;
+pub const PEDAL_ALPHA: f32 = 0.5;
+pub const PEDAL_HALF_ALPHA: f32 = 0.22;
 pub const PEDAL_TAG_W: f32 = 36.0;
 pub const PEDAL_TAG_H: f32 = 18.0;
+/// Text auf dem Schild (auf [`PEDAL_RGB`], Test `pedal_tag_is_readable`).
+pub const PEDAL_TAG_TEXT: u32 = 0x2a1a00;
 
 /// Fläche des Etiketts „DU“: die Farbe der Stimme (bei Händen abgestuft), so weit mit Weiß
 /// aufgehellt, bis [`ROLE_TAG_DARK`] darauf ≥ 4,5 : 1 hat. Ergänzung zur Spezifikation
@@ -928,6 +1039,24 @@ mod tests {
     /// zu unterscheiden, benachbarte Stufen sind verschieden. Für alle Stimmfarben, Hände und
     /// schwarze Tasten.
     #[test]
+    fn oklch_round_trip_keeps_the_color() {
+        for &c in VOICE_PALETTE
+            .iter()
+            .chain(&[WHITE, BLACK, SURFACE, PEDAL_RGB])
+        {
+            assert_eq!(Oklch::from_rgb(c).to_rgb(), c, "{c:06x}");
+        }
+        let blue = Oklch::from_rgb(0x5b9bff);
+        assert!((blue.h - 259.0).abs() < 2.0, "Blau bei {:.1}", blue.h);
+    }
+
+    #[test]
+    fn pedal_tag_is_readable() {
+        let c = contrast(PEDAL_TAG_TEXT, PEDAL_RGB);
+        assert!(c >= LABEL_MIN_CONTRAST, "{c:.2}");
+    }
+
+    #[test]
     fn dynamic_levels_stay_readable_and_apart_from_faded() {
         use mypiano_core::song::dynamics::LEVELS;
         for slot in 0..VOICE_PALETTE.len() {
@@ -958,6 +1087,22 @@ mod tests {
                     for w in fills.windows(2) {
                         assert_ne!(w[0], w[1], "{what}: Stufen gleich");
                     }
+                    // Farbton fest (OKLCH): kein Kippen etwa von Hellblau nach Türkis.
+                    let hue = Oklch::from_rgb(fills[2]).h;
+                    for (l, &fill) in fills.iter().enumerate() {
+                        let c = Oklch::from_rgb(fill);
+                        let diff = (c.h - hue + 180.0).rem_euclid(360.0) - 180.0;
+                        assert!(
+                            c.c < 0.03 || diff.abs() < 4.0,
+                            "{what} Stufe {l}: Farbton {:.1} statt {hue:.1}",
+                            c.h
+                        );
+                    }
+                    // Laut heller als leise (Helligkeit in OKLCH steigt mit der Stufe).
+                    assert!(
+                        Oklch::from_rgb(fills[0]).l < Oklch::from_rgb(fills[4]).l,
+                        "{what}: leise nicht dunkler als laut"
+                    );
                     assert_eq!(
                         dynamic_bar_rgb(
                             VoiceLook {
