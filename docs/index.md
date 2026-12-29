@@ -25,4 +25,5 @@
   - [[0015-ports-und-adapters]]
   - [[0021-messpunkte-und-budgets]]
   - [[0023-windows-port]]
+  - [[0027-pedal-beim-anhalten]]
 - Design: [[ui-redesign|UI-Redesign (Schritt 7)]], [[dynamics|Dynamik und Pedal (Plan)]]

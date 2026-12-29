@@ -246,6 +246,9 @@ impl Clock for AudioClock {
             sound,
         });
     }
+    fn sustain_input(&self, value: u8, sound: bool) {
+        self.send_unanchored(Command::SustainInput { value, sound });
+    }
     /// Der Plan geht über einen eigenen Ring an den Audio-Thread (als `Arc`, nicht kopierbar);
     /// den alten schickt er zurück. Ist der Ring voll (der Audio-Thread steht), wird nichts
     /// geändert.

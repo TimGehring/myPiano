@@ -41,7 +41,7 @@ pub fn spawn_watcher(
         .name("midi-watcher".into())
         .spawn(move || {
             let mut devices = Devices::default();
-            let mut connection: Option<midir::MidiInputConnection<Producer<NoteMsg>>> = None;
+            let mut connection: Option<midir::MidiInputConnection<Producer<InputMsg>>> = None;
             let mut probes = Probes::default();
             loop {
                 if let Some(choice) = watch.take_choice() {
@@ -216,7 +216,7 @@ fn connect(
     scanner: &midir::MidiInput,
     port: &PortInfo,
     feed: &InputFeed,
-) -> Result<midir::MidiInputConnection<Producer<NoteMsg>>, String> {
+) -> Result<midir::MidiInputConnection<Producer<InputMsg>>, String> {
     let found = scanner
         .find_port_by_id(&port.id)
         .ok_or("Gerät nicht mehr da")?;
@@ -228,9 +228,9 @@ fn connect(
         .connect(
             &found,
             "myPiano",
-            move |_, bytes, producer: &mut Producer<NoteMsg>| {
+            move |_, bytes, producer: &mut Producer<InputMsg>| {
                 // Nie blockieren: Ring voll → Ton verwerfen (passiert nur, wenn niemand liest).
-                parse(bytes, |m| {
+                parse_input(bytes, |m| {
                     let _ = producer.push(m);
                 });
                 nudge();

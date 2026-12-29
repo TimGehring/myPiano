@@ -91,6 +91,9 @@ impl Clock for SwitchClock {
     fn note_input(&self, key: u8, velocity: u8, sound: bool) {
         self.current().note_input(key, velocity, sound)
     }
+    fn sustain_input(&self, value: u8, sound: bool) {
+        self.current().sustain_input(value, sound)
+    }
     fn play_counted(&self, count_in: CountIn) {
         self.current().play_counted(count_in)
     }

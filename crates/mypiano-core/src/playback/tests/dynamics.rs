@@ -1,8 +1,8 @@
-//! Dynamik und Pedal bei der Wiedergabe: Bestandsaufnahme für `docs/design/dynamics.md`.
+//! Dynamik und Pedal bei der Wiedergabe (`docs/design/dynamics.md`).
 //!
-//! Was schon stimmt, ist hier festgehalten (Velocity unverändert, Pedal-Regler gehen mit,
-//! Sprung stellt das Pedal her). Die Lücken stehen als **heutiges Verhalten** drin, jeweils mit
-//! „Befund P…“ aus dem Plan: Wer sie behebt, dreht die Erwartung im Test um.
+//! Velocity unverändert, Pedal-Regler gehen mit, und die Befunde P1–P4 aus dem Plan sind
+//! behoben: Pedal lösen bei Pause, Haltepunkt, Loop-Umbruch und Stummschalten, danach
+//! wiederherstellen; beim Sprung pro Regler nur der letzte Wert.
 
 use rtrb::RingBuffer;
 
@@ -153,10 +153,9 @@ fn pedal_controllers_are_played() {
     assert!(bytes.contains(&vec![0xb0, 67, 100]), "{bytes:?}");
 }
 
-/// Sprung (auch Loop setzen bei Pause → Play): `Reset` löst das Pedal (rustysynth
-/// `Channel::reset`, am Gerät CC121), danach spielt der Sequencer **alle** Regler bis zur Stelle
-/// nach. Das Pedal steht an der Zielstelle also richtig. Er schickt dabei aber jedes Treten seit
-/// dem Anfang, nicht nur den letzten Wert (Befund P4).
+/// Sprung (auch Play nach Pause): `Reset` löst das Pedal (rustysynth `Channel::reset`, am
+/// Gerät CC121), danach stellt der Sequencer die Regler der Zielstelle her, pro Regler nur den
+/// letzten Wert (P4). Ein Pedal, das an der Stelle oben ist, braucht nach `Reset` gar nichts.
 #[test]
 fn seek_restores_the_pedal_at_the_target() {
     let s = song(
@@ -171,18 +170,51 @@ fn seek_restores_the_pedal_at_the_target() {
     let mut seq = Sequencer::new(&s);
     let down = seek(&mut seq, 2.0);
     assert_eq!(down[0], MidiEvent::Reset);
-    assert_eq!(pedal_values(&down), [(0, 127), (0, 0), (0, 127)]);
-    let up = seek(&mut seq, 3.0);
-    assert_eq!(pedal_values(&up).last(), Some(&(0, 0)));
-    assert_eq!(pedal_values(&up).len(), 4, "jedes Treten seit 0 s");
+    assert_eq!(pedal_values(&down), [(0, 127)], "nur der letzte Wert");
+    let pedal_at = down.iter().position(|e| *e == cc(0, 64, 127));
+    let strike = down.iter().position(|e| *e == on(0, 60, 100));
+    assert!(pedal_at < strike, "Pedal vor dem Anschlag: {down:?}");
+    assert_eq!(pedal_values(&seek(&mut seq, 3.0)), [], "oben = Grundwert");
 }
 
-/// Befund P1: Pause (und Haltepunkt im Warte-Modus) lassen die Noten los und schicken All
-/// Notes Off, das Pedal bleibt aber unten. Mit getretenem Pedal klingen die Noten dann in der
-/// Pause weiter (rustysynth: `Voice::release_if_necessary` wartet auf `hold_pedal`; am Gerät
-/// gilt All Notes Off laut MIDI-Norm wie NoteOff, das Pedal hält also auch dort).
+/// RPN/NRPN-Folgen gehen beim Sprung vollständig und in Reihenfolge (ihre Reihenfolge zählt),
+/// alle anderen Regler nur mit dem letzten Wert.
 #[test]
-fn pause_and_hold_leave_the_pedal_down_today() {
+fn seek_keeps_parameter_sequences_whole() {
+    let ctl = |controller, value| ControlKind::Controller { controller, value };
+    let s = song(
+        &[(60, 0.0, 4.0, 0, 0)],
+        &[
+            (0.1, 0, ctl(101, 0)),
+            (0.1, 0, ctl(100, 0)),
+            (0.1, 0, ctl(6, 12)),
+            (0.2, 0, ctl(11, 40)),
+            (0.3, 0, ctl(11, 90)),
+            (0.4, 0, ctl(101, 127)),
+            (0.4, 0, ctl(100, 127)),
+        ],
+    );
+    let mut seq = Sequencer::new(&s);
+    let events = seek(&mut seq, 1.0);
+    assert_eq!(
+        events[1..],
+        [
+            cc(0, 101, 0),
+            cc(0, 100, 0),
+            cc(0, 6, 12),
+            cc(0, 101, 127),
+            cc(0, 100, 127),
+            cc(0, 11, 90),
+            on(0, 60, 100),
+        ]
+    );
+}
+
+/// P1: Pause löst nach den NoteOffs das Pedal (sonst klängen die Töne weiter: rustysynth
+/// `Voice::release_if_necessary` wartet auf `hold_pedal`, am Gerät gilt All Notes Off wie
+/// NoteOff). Play stellt es vor dem neuen Anschlag wieder her.
+#[test]
+fn pause_lifts_the_pedal_and_play_restores_it() {
     let s = song(&[(60, 0.0, 3.0, 0, 0)], &[(0.2, 0, pedal(127))]);
     let mut t = Transport::new(Sequencer::new(&s));
     let mut synth = FakeSynth::default();
@@ -190,15 +222,23 @@ fn pause_and_hold_leave_the_pedal_down_today() {
     render_seconds(&mut t, &mut synth, 0.5);
     let from = synth.log.len();
     t.apply(Command::Pause(0.5), &mut synth);
-    let after = events_since(&synth, from);
-    assert_eq!(after, [off(0, 60)]);
-    assert!(pedal_values(&after).is_empty(), "heute: kein CC64 = 0");
+    assert_eq!(events_since(&synth, from), [off(0, 60), cc(0, 64, 0)]);
     assert_eq!(
         synth.external.last().map(|e| e.1),
         Some(MidiEvent::AllNotesOff)
     );
+    let from = synth.log.len();
+    t.apply(Command::Play, &mut synth);
+    assert_eq!(
+        events_since(&synth, from),
+        [MidiEvent::Reset, cc(0, 64, 127), on(0, 60, 100)]
+    );
+}
 
-    // Haltepunkt im Warte-Modus: genauso.
+/// P1 im Warte-Modus: Am Haltepunkt löst er das Pedal, beim Weiterspielen tritt er es vor dem
+/// neuen Anschlag wieder (sonst klängen die alten Töne unter den neuen weiter).
+#[test]
+fn hold_lifts_the_pedal_and_release_restores_it() {
     let s = song(
         &[(48, 0.0, 2.0, 0, 0), (60, 0.5, 0.5, 0, 0)],
         &[(0.1, 0, pedal(127))],
@@ -209,20 +249,24 @@ fn pause_and_hold_leave_the_pedal_down_today() {
     t.apply(Command::Play, &mut synth);
     render_seconds(&mut t, &mut synth, 0.8);
     assert!(t.is_holding());
-    let pedal_log: Vec<_> = synth.log.iter().map(|e| e.1).collect();
-    assert_eq!(
-        pedal_values(&pedal_log),
-        [(0, 127)],
-        "beim Halten nicht gelöst"
-    );
+    let log: Vec<_> = synth.log.iter().map(|e| e.1).collect();
+    assert_eq!(pedal_values(&log), [(0, 127), (0, 0)], "beim Halten gelöst");
+    let held_off = log.iter().position(|e| *e == off(0, 48));
+    let lift = log.iter().position(|e| *e == cc(0, 64, 0));
+    assert!(held_off < lift, "erst loslassen, dann lösen: {log:?}");
+
+    let from = synth.log.len();
+    press(&mut t, &mut synth, 60);
+    render_seconds(&mut t, &mut synth, 0.05);
+    let after = events_since(&synth, from);
+    assert_eq!(after[..2], [cc(0, 64, 127), on(0, 48, 100)], "{after:?}");
 }
 
-/// Befund P2: Ist das Pedal über den ganzen Loop unten (getreten vor A, in [A, B) nicht
-/// geändert), bleibt es beim Umbruch unten. Die an B losgelassenen Noten klingen in den
-/// Anfang des Loops hinein. Ändert es sich im Loop, stellt der Umbruch den Stand bei A her
-/// (siehe `loop_wraps_cleanly_at_b`).
+/// P2: Beim Umbruch wird das Pedal gelöst (die an B losgelassenen Noten klingen nicht in den
+/// Loop-Anfang hinein) und dann auf den Stand bei A gesetzt, auch wenn es sich im Loop nicht
+/// ändert. Ändert es sich, siehe `loop_wraps_cleanly_at_b`.
 #[test]
-fn wrap_keeps_a_held_pedal_down_today() {
+fn wrap_lifts_a_held_pedal_and_restores_it_at_a() {
     let s = song(
         &[(48, 1.0, 0.5, 0, 0), (60, 1.5, 0.5, 0, 0)],
         &[(0.5, 0, pedal(127))],
@@ -231,22 +275,31 @@ fn wrap_keeps_a_held_pedal_down_today() {
     let _ = set_loop(&mut seq, span(1.0, 2.0));
     let _ = advance(&mut seq, 1.9);
     let wrap = advance(&mut seq, 0.2);
-    assert_eq!(wrap[0], off(0, 60), "an B losgelassen …");
-    assert!(
-        pedal_values(&wrap).is_empty(),
-        "… aber das Pedal hält: {wrap:?}"
+    assert_eq!(
+        wrap,
+        [off(0, 60), cc(0, 64, 0), cc(0, 64, 127), on(0, 48, 100),]
     );
 }
 
-/// Befund P3: Stummschalten (Gain 0) lässt die Noten der Stimme los. Hält das Pedal ihres
-/// Kanals sie, klingen sie weiter: CC7 bleibt ohne hörbare Stimme beim Wert des Songs (damit
-/// der Klick auf Kanal 10 nicht verstummt), CC64 wird nicht gelöst.
+/// P3: Stummschalten löst das Pedal des ganz stummen Kanals (die gehaltenen Töne verstummen),
+/// Pedal-Treten auf dem stummen Kanal geht nicht raus, Wiedereinschalten stellt den Stand her.
 #[test]
-fn muting_a_voice_under_the_pedal_lets_it_ring_today() {
-    let s = song(&[(60, 0.0, 3.0, 0, 0)], &[(0.1, 0, pedal(127))]);
+fn muting_a_voice_lifts_its_pedal_and_unmuting_restores_it() {
+    let s = song(
+        &[(60, 0.0, 3.0, 0, 0)],
+        &[
+            (0.1, 0, pedal(127)),
+            (1.0, 0, pedal(0)),
+            (1.5, 0, pedal(127)),
+        ],
+    );
     let (mut seq, _) = midi_out::mixing_sequencer(&s);
     let _ = advance(&mut seq, 0.5);
     let mut mute = Vec::new();
     seq.set_voice_gain(0, 0.0, &mut |e| mute.push(e));
-    assert_eq!(mute, [off(0, 60), cc7(0, 100)]);
+    assert_eq!(mute, [off(0, 60), cc(0, 64, 0), cc7(0, 100)]);
+    assert_eq!(pedal_values(&advance(&mut seq, 1.5)), [], "stumm: nichts");
+    let mut unmute = Vec::new();
+    seq.set_voice_gain(0, 0.5, &mut |e| unmute.push(e));
+    assert_eq!(unmute, [cc(0, 64, 127), cc7(0, 50)]);
 }

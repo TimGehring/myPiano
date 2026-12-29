@@ -51,13 +51,12 @@ fn seek_into_held_notes_restrikes_them_and_restores_instruments() {
     let mut s = demo();
     advance(&mut s, 0.2);
     // Bei 1,3 s klingen C4 (seit 0) und E4 (seit 1,0); die Snare ist schon vorbei.
-    // Kanal 1 hat inzwischen Programm 40.
+    // Kanal 1 hat inzwischen Programm 40 (nur der letzte Wert, nicht erst 48).
     assert_eq!(
         seek(&mut s, 1.3),
         [
             MidiEvent::Reset,
             program(0, 0),
-            program(1, 48),
             program(1, 40),
             on(0, 60, 100),
             on(1, 64, 100),

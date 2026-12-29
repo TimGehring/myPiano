@@ -41,6 +41,12 @@ pub enum Command {
         velocity: u8,
         sound: bool,
     },
+    /// Haltepedal vom MIDI-Keyboard (CC64). Nur für den eigenen Synth der `Engine` (Treten mit
+    /// `sound`, Lösen immer), die Wiedergabe berührt es nicht.
+    SustainInput {
+        value: u8,
+        sound: bool,
+    },
 }
 
 /// Ein Klangerzeuger: nimmt MIDI-Events und rendert Stereo-Samples.
@@ -216,6 +222,7 @@ impl Transport {
                 }
             }
             Command::SetVoiceGain { voice, gain } => self.seq.set_voice_gain(voice, gain, out),
+            Command::SustainInput { .. } => {}
             Command::NoteInput { key, velocity, .. } => {
                 if velocity > 0 {
                     let (pos, window) = (self.seq.position(), self.window());

@@ -11,11 +11,99 @@ use crate::playback::{MidiEvent, Synth};
 use crate::song::ControlKind;
 
 /// rustysynth als [`Synth`].
-pub struct RustySynth(pub Synthesizer);
+pub struct RustySynth {
+    synth: Synthesizer,
+    defer: PedalDefer,
+}
+
+impl RustySynth {
+    pub fn new(synth: Synthesizer) -> RustySynth {
+        RustySynth {
+            synth,
+            defer: PedalDefer::default(),
+        }
+    }
+}
+
+/// rustysynth prüft ein gelöstes Pedal erst, wenn es den nächsten Block (64 Samples) rechnet
+/// (`Voice::release_if_necessary`). Kommt „Pedal hoch“ und gleich wieder „runter“ im selben
+/// Augenblick (Loop-Umbruch: lösen, dann Stand bei A), sähe es das Lösen nie, und die
+/// losgelassenen Töne klängen weiter. Deshalb wartet ein Treten nach einem Lösen auf demselben
+/// Kanal, bis ein Block gerechnet ist. Gilt für Haltepedal (CC64) und Sostenuto (CC66).
+#[derive(Debug, Default)]
+pub(crate) struct PedalDefer {
+    /// Bit `2·Kanal + Pedal`: seit dem letzten gerechneten Block gelöst.
+    lifted: u32,
+    /// Zurückgestelltes Treten pro Kanal und Pedal.
+    pending: [[Option<u8>; 2]; 16],
+    /// Gerenderte Samples seit dem letzten Lösen (ab einer Blocklänge ist ein Block gerechnet).
+    since_lift: usize,
+}
+
+impl PedalDefer {
+    fn index(controller: u8) -> Option<usize> {
+        match controller {
+            64 => Some(0),
+            66 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Ein Pedal-Wert kommt. `true` = jetzt an den Synth, `false` = zurückgestellt.
+    pub(crate) fn pass(&mut self, channel: u8, controller: u8, value: u8) -> bool {
+        let (Some(i), true) = (Self::index(controller), channel < 16) else {
+            return true;
+        };
+        let bit = 1u32 << (u32::from(channel) * 2 + i as u32);
+        let slot = &mut self.pending[usize::from(channel)][i];
+        if value < 64 {
+            // Ab jedem Lösen neu zählen: Erst ein ganzer Block danach hat es sicher gesehen.
+            self.since_lift = 0;
+            self.lifted |= bit;
+            *slot = None;
+            true
+        } else if self.lifted & bit != 0 {
+            *slot = Some(value);
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Wie viele der nächsten `len` Samples noch vor dem Nachholen zu rendern sind (`len`, wenn
+    /// nichts wartet).
+    pub(crate) fn until_due(&self, len: usize, block: usize) -> usize {
+        if self.lifted == 0 {
+            len
+        } else {
+            len.min(block.saturating_sub(self.since_lift))
+        }
+    }
+
+    /// `n` Samples sind gerendert. Ist seit dem Lösen ein Block voll, kommen die zurückgestellten
+    /// Werte als (Kanal, Controller, Wert) heraus.
+    pub(crate) fn rendered(&mut self, n: usize, block: usize, mut f: impl FnMut(u8, u8, u8)) {
+        if self.lifted == 0 {
+            return;
+        }
+        self.since_lift += n;
+        if self.since_lift < block {
+            return;
+        }
+        self.lifted = 0;
+        for (channel, pedals) in self.pending.iter_mut().enumerate() {
+            for (i, slot) in pedals.iter_mut().enumerate() {
+                if let Some(value) = slot.take() {
+                    f(channel as u8, [64, 66][i], value);
+                }
+            }
+        }
+    }
+}
 
 impl Synth for RustySynth {
     fn midi(&mut self, event: MidiEvent) {
-        let s = &mut self.0;
+        let s = &mut self.synth;
         match event {
             MidiEvent::NoteOn {
                 channel,
@@ -27,13 +115,19 @@ impl Synth for RustySynth {
                 let (command, d1, d2) = match kind {
                     ControlKind::Program(p) => (0xC0, i32::from(p), 0),
                     ControlKind::Controller { controller, value } => {
+                        if !self.defer.pass(channel, controller, value) {
+                            return;
+                        }
                         (0xB0, i32::from(controller), i32::from(value))
                     }
                     ControlKind::PitchBend(v) => (0xE0, i32::from(v & 0x7f), i32::from(v >> 7)),
                 };
                 s.process_midi_message(channel.into(), command, d1, d2);
             }
-            MidiEvent::Reset => s.reset(),
+            MidiEvent::Reset => {
+                s.reset();
+                self.defer = PedalDefer::default();
+            }
             // Nur fürs externe Gerät: Der Sequencer hat schon alles losgelassen bzw. stellt
             // die Instrumente selbst wieder her.
             MidiEvent::Chase | MidiEvent::AllNotesOff => {}
@@ -41,7 +135,22 @@ impl Synth for RustySynth {
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.0.render(left, right);
+        let block = self.synth.get_block_size();
+        let first = self.defer.until_due(left.len(), block);
+        self.synth.render(&mut left[..first], &mut right[..first]);
+        let synth = &mut self.synth;
+        self.defer
+            .rendered(first, block, |channel, controller, value| {
+                synth.process_midi_message(
+                    channel.into(),
+                    0xB0,
+                    i32::from(controller),
+                    i32::from(value),
+                );
+            });
+        if first < left.len() {
+            self.synth.render(&mut left[first..], &mut right[first..]);
+        }
     }
 }
 

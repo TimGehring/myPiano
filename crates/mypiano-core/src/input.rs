@@ -42,10 +42,27 @@ pub struct NoteMsg {
     pub velocity: u8,
 }
 
+/// Was vom Keyboard in die App geht: Töne und das Haltepedal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMsg {
+    Note(NoteMsg),
+    /// Haltepedal (CC64), 0–127, ab 64 getreten.
+    Sustain(u8),
+}
+
 /// Zerlegt rohe MIDI-Bytes (ein Paket, auch mehrere Nachrichten und Running Status) und meldet
 /// jeden Ton: Note On, Note On mit Velocity 0 und Note Off (als Velocity 0). Alle Kanäle.
 /// Andere Nachrichten, SysEx und Realtime-Bytes werden übersprungen.
 pub fn parse(bytes: &[u8], mut out: impl FnMut(NoteMsg)) {
+    parse_input(bytes, |m| {
+        if let InputMsg::Note(n) = m {
+            out(n)
+        }
+    });
+}
+
+/// Wie [`parse`], meldet aber auch das Haltepedal (CC64, alle Kanäle).
+pub fn parse_input(bytes: &[u8], mut out: impl FnMut(InputMsg)) {
     let mut status: Option<u8> = None;
     let mut data = [0u8; 2];
     let mut have = 0;
@@ -78,14 +95,15 @@ pub fn parse(bytes: &[u8], mut out: impl FnMut(NoteMsg)) {
         }
         have = 0;
         match st & 0xf0 {
-            0x90 => out(NoteMsg {
+            0x90 => out(InputMsg::Note(NoteMsg {
                 key: data[0],
                 velocity: data[1],
-            }),
-            0x80 => out(NoteMsg {
+            })),
+            0x80 => out(InputMsg::Note(NoteMsg {
                 key: data[0],
                 velocity: 0,
-            }),
+            })),
+            0xb0 if data[0] == 64 => out(InputMsg::Sustain(data[1])),
             _ => {}
         }
     }
@@ -236,7 +254,7 @@ impl Devices {
 /// Klone teilen sich den Slot.
 #[derive(Clone)]
 pub struct InputFeed {
-    slot: Arc<Mutex<Option<Consumer<NoteMsg>>>>,
+    slot: Arc<Mutex<Option<Consumer<InputMsg>>>>,
     generation: Arc<AtomicU64>,
     /// Weckt den Leser nach jedem Paket (im Fenster: `unpark` der Display-Clock).
     nudge: Arc<dyn Fn() + Send + Sync>,
@@ -251,13 +269,13 @@ impl InputFeed {
         }
     }
 
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Consumer<NoteMsg>>> {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Consumer<InputMsg>>> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Neue Verbindung: neuer Ring, der Leser liest ab jetzt ihn. Den Producer bekommt der
     /// midir-Callback (in Tests das Fake-Keyboard, siehe [`FakeKeyboard`]).
-    pub fn open(&self) -> Producer<NoteMsg> {
+    pub fn open(&self) -> Producer<InputMsg> {
         let (producer, consumer) = RingBuffer::new(FEED_CAPACITY);
         *self.slot() = Some(consumer);
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -282,8 +300,8 @@ impl InputFeed {
         std::mem::replace(generation, now) != now
     }
 
-    /// Alle Töne der aktuellen Verbindung abholen.
-    pub fn drain(&self, mut f: impl FnMut(NoteMsg)) {
+    /// Alle Töne (und Pedal-Werte) der aktuellen Verbindung abholen.
+    pub fn drain(&self, mut f: impl FnMut(InputMsg)) {
         if let Some(consumer) = self.slot().as_mut() {
             while let Ok(msg) = consumer.pop() {
                 f(msg);
@@ -294,7 +312,7 @@ impl InputFeed {
 
 /// Fake-Eingabe für Tests: schreibt wie der midir-Callback in den Ring einer Verbindung.
 pub struct FakeKeyboard {
-    producer: Producer<NoteMsg>,
+    producer: Producer<InputMsg>,
     nudge: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -310,7 +328,7 @@ impl FakeKeyboard {
     /// Rohe MIDI-Bytes, wie vom Gerät.
     pub fn send(&mut self, bytes: &[u8]) {
         let producer = &mut self.producer;
-        parse(bytes, |m| {
+        parse_input(bytes, |m| {
             let _ = producer.push(m);
         });
         (self.nudge)();
@@ -429,6 +447,29 @@ mod tests {
             "Velocity 0 = losgelassen"
         );
         assert_eq!(parsed(&[0x80, 60, 64]), [(60, 0)], "Note Off");
+    }
+
+    /// Das Haltepedal kommt mit (alle Kanäle, auch im Running Status), andere Regler nicht.
+    #[test]
+    fn sustain_pedal_is_reported_with_the_notes() {
+        let mut got = Vec::new();
+        parse_input(
+            &[
+                0xb0, 64, 127, 0x90, 60, 90, 0xb3, 1, 20, 64, 0, 0xb0, 66, 127,
+            ],
+            |m| got.push(m),
+        );
+        assert_eq!(
+            got,
+            [
+                InputMsg::Sustain(127),
+                InputMsg::Note(NoteMsg {
+                    key: 60,
+                    velocity: 90
+                }),
+                InputMsg::Sustain(0),
+            ]
+        );
     }
 
     #[test]
@@ -566,23 +607,8 @@ mod tests {
         keys.send(&[0x90, 64, 80, 60, 0]);
         assert!(feed.reconnected(&mut seen), "neue Verbindung");
         feed.drain(|m| got.push(m));
-        assert_eq!(
-            got,
-            [
-                NoteMsg {
-                    key: 60,
-                    velocity: 100
-                },
-                NoteMsg {
-                    key: 64,
-                    velocity: 80
-                },
-                NoteMsg {
-                    key: 60,
-                    velocity: 0
-                },
-            ]
-        );
+        let note = |key, velocity| InputMsg::Note(NoteMsg { key, velocity });
+        assert_eq!(got, [note(60, 100), note(64, 80), note(60, 0)]);
         assert!(nudged.load(Ordering::Relaxed) >= 3, "Leser geweckt");
         assert!(!feed.reconnected(&mut seen));
         feed.drain(|_| panic!("leer"));

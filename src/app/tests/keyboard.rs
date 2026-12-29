@@ -338,6 +338,24 @@ fn own_notes_reach_the_clock_with_the_sound_switch() {
     );
 }
 
+/// Das Haltepedal des Keyboards geht mit dem Schalter an die Uhr; ein neu verbundenes Gerät
+/// gilt als mit gelöstem Pedal (ein abgezogenes schickt kein „Pedal hoch“).
+#[test]
+fn keyboard_sustain_pedal_reaches_the_clock() {
+    let s = test_state();
+    let clock = gain_clock();
+    let sound = Arc::new(AtomicBool::new(true));
+    let feed = InputFeed::new(Arc::new(|| {}));
+    let mut side = InputSide::new(feed.clone(), sound.clone(), Default::default());
+    let mut keyboard = input::FakeKeyboard::plug(&feed);
+    keyboard.send(&[0xb0, 64, 127, 0x90, 60, 80]);
+    side.drain(clock.as_ref(), &s.timeline, &s.live);
+    let _other = input::FakeKeyboard::plug(&feed);
+    side.drain(clock.as_ref(), &s.timeline, &s.live);
+    assert_eq!(*clock.sustain.lock().unwrap(), vec![(127, true), (0, true)]);
+    assert_eq!(clock.notes.lock().unwrap()[0], (60, 80, true));
+}
+
 /// CoreMIDI lässt sich beim Start nicht initialisieren (kommt sporadisch vor): Der Watcher wird
 /// nach 0,5 s, 2 s, 5 s und dann alle 10 s erneut gestartet, bis es klappt, und danach nicht
 /// mehr. Fake: die ersten vier Versuche scheitern.

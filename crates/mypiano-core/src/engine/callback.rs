@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::playback::{Command, MidiEvent, Synth, Transport};
 use crate::practice::WaitPlan;
+use crate::song::ControlKind;
 
 use super::*;
 
@@ -111,9 +112,21 @@ impl<S: Synth> Engine<S> {
         }
     }
 
-    /// Ein Ton vom Keyboard: auf dem eigenen Synth (Anschlag nur mit `sound`, Loslassen immer,
-    /// damit nichts hängt, wenn der Schalter inzwischen aus ist).
+    /// Ein Ton oder das Pedal vom Keyboard: auf dem eigenen Synth (Anschlag und Treten nur mit
+    /// `sound`, Loslassen und Lösen immer, damit nichts hängt, wenn der Schalter inzwischen aus
+    /// ist).
     fn play_live(&mut self, command: Command) {
+        if let Command::SustainInput { value, sound } = command
+            && (sound || value < 64)
+        {
+            self.live.midi(MidiEvent::Control {
+                channel: 0,
+                kind: ControlKind::Controller {
+                    controller: 64,
+                    value: value.min(127),
+                },
+            });
+        }
         if let Command::NoteInput {
             key,
             velocity,
@@ -149,7 +162,10 @@ impl<S: Synth> Engine<S> {
             // Jeder Befehl kann den Song-Synth betreffen (Play, Seek, Lautstärke, Neuanschlag);
             // der Live-Synth hört nur auf Töne vom Keyboard.
             self.song_quiet.wake();
-            if matches!(command, Command::NoteInput { .. }) {
+            if matches!(
+                command,
+                Command::NoteInput { .. } | Command::SustainInput { .. }
+            ) {
                 self.live_quiet.wake();
             }
             self.play_live(command);

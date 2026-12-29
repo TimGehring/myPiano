@@ -156,6 +156,8 @@ struct GainClock {
     gains: std::sync::Mutex<Vec<(usize, f32)>>,
     /// Töne vom Keyboard: (Taste, Velocity, über die App spielen).
     notes: std::sync::Mutex<Vec<(u8, u8, bool)>>,
+    /// Haltepedal vom Keyboard: (Wert, über die App spielen).
+    sustain: std::sync::Mutex<Vec<(u8, bool)>>,
     /// Latenz-Ausgleich (Sekunden).
     delay: std::sync::Mutex<f64>,
 }
@@ -184,6 +186,9 @@ impl Clock for GainClock {
     }
     fn set_voice_gain(&self, voice: usize, gain: f32) {
         self.gains.lock().unwrap().push((voice, gain));
+    }
+    fn sustain_input(&self, value: u8, sound: bool) {
+        self.sustain.lock().unwrap().push((value, sound));
     }
     fn set_loop(&self, span: Option<LoopSpan>) {
         self.inner.set_loop(span)
@@ -223,6 +228,7 @@ fn gain_clock() -> Arc<GainClock> {
         inner: VirtualClock::new(),
         gains: Default::default(),
         notes: Default::default(),
+        sustain: Default::default(),
         delay: Default::default(),
     })
 }

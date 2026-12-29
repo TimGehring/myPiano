@@ -36,6 +36,9 @@ pub trait Clock: Send + Sync {
     /// Ein Ton vom MIDI-Keyboard (`velocity` 0 = losgelassen). `sound`: über die App spielen
     /// (nur mit Ton wirksam). Zählt für den Warte-Modus.
     fn note_input(&self, key: u8, velocity: u8, sound: bool);
+    /// Haltepedal vom MIDI-Keyboard (CC64, ab 64 getreten). `sound`: über die App spielen; nur
+    /// mit Ton wirksam, zählt nicht für den Warte-Modus.
+    fn sustain_input(&self, _value: u8, _sound: bool) {}
     /// Play mit Vorzähler: Position auf `count_in.start` (darf negativ sein), dort sind die
     /// Song-Noten stumm und es klickt, ab `count_in.end` geht es normal weiter (siehe
     /// [`CountIn`]). Der Warte-Modus beginnt erst danach.

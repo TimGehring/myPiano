@@ -80,6 +80,10 @@ fn is_parameter_controller(controller: u8) -> bool {
     matches!(controller, 6 | 38 | 96..=101)
 }
 
+fn is_parameter_kind(kind: ControlKind) -> bool {
+    matches!(kind, ControlKind::Controller { controller, .. } if is_parameter_controller(controller))
+}
+
 /// Grundwert eines Reglers (wie nach `Reset`), wenn er vor A nie gesetzt wurde.
 fn control_default(slot: usize) -> Option<ControlKind> {
     match slot % SLOTS_PER_CHANNEL {
@@ -97,6 +101,24 @@ fn control_default(slot: usize) -> Option<ControlKind> {
             Some(ControlKind::Controller { controller, value })
         }
     }
+}
+
+/// Pedale, die Töne halten: Haltepedal (CC64) und Sostenuto (CC66). Der Sequencer führt ihren
+/// Stand pro Kanal mit, damit er sie beim Anhalten lösen und danach wiederherstellen kann
+/// (siehe `docs/design/dynamics.md`). Das Leise-Pedal (CC67) hält nichts und läuft normal mit.
+const HOLD_PEDALS: [u8; 2] = [64, 66];
+
+fn hold_pedal_index(controller: u8) -> Option<usize> {
+    HOLD_PEDALS.iter().position(|&c| c == controller)
+}
+
+/// Stand der haltenden Pedale (Kanal × [`HOLD_PEDALS`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct Pedals {
+    /// Wie der Song sie an der Position will.
+    song: [[u8; 2]; 16],
+    /// Was der Synth gerade hat (nach `Reset` alles 0). Weicht nach dem Lösen vom Song ab.
+    sent: [[u8; 2]; 16],
 }
 
 /// CC7-Wert × Gain, gerundet (0–127).
@@ -148,6 +170,8 @@ pub struct Sequencer {
     click_key: Option<u8>,
     /// Loop-Umbrüche seit dem Anlegen.
     wraps: u64,
+    /// Haltepedal und Sostenuto pro Kanal.
+    pedals: Pedals,
 }
 
 /// Lautstärke einer Stimme als CC7 ihres Kanals (externes Gerät, [[0013-externes-midi-geraet-als-klangquelle]]).
@@ -235,6 +259,7 @@ impl Sequencer {
             next_click: 0,
             click_key: None,
             wraps: 0,
+            pedals: Pedals::default(),
         }
     }
 
@@ -316,7 +341,81 @@ impl Sequencer {
             }
             _ => kind,
         };
+        if let ControlKind::Controller { controller, value } = kind
+            && let Some(i) = hold_pedal_index(controller)
+            && channel < 16
+        {
+            let audible = self.channel_audible(channel);
+            let c = usize::from(channel);
+            self.pedals.song[c][i] = value;
+            // Schon so (z. B. 0 nach `Reset`) oder Kanal stumm: nichts senden.
+            if self.pedals.sent[c][i] == value || !audible {
+                return;
+            }
+            self.pedals.sent[c][i] = value;
+        }
         out(MidiEvent::Control { channel, kind });
+    }
+
+    /// Hat der Kanal eine hörbare Stimme? Nur im CC7-Modus kann er ganz stumm sein; ein Kanal
+    /// ohne Stimme (Klick) gilt als hörbar.
+    fn channel_audible(&self, channel: u8) -> bool {
+        let Some(v) = &self.volume else {
+            return true;
+        };
+        let mut any = false;
+        for (&c, &g) in v.voice_channel.iter().zip(&self.gains) {
+            if c == channel {
+                if g > 0.0 {
+                    return true;
+                }
+                any = true;
+            }
+        }
+        !any
+    }
+
+    /// Haltende Pedale lösen (alle Kanäle oder nur `only`): Losgelassene Noten klingen dann aus.
+    /// Der Stand des Songs bleibt gemerkt, [`Self::restore_pedals`] stellt ihn wieder her.
+    fn lift_pedals(&mut self, only: Option<u8>, out: &mut impl FnMut(MidiEvent)) {
+        for channel in 0..16u8 {
+            if only.is_some_and(|o| o != channel) {
+                continue;
+            }
+            for (i, &controller) in HOLD_PEDALS.iter().enumerate() {
+                let sent = &mut self.pedals.sent[usize::from(channel)][i];
+                if *sent != 0 {
+                    *sent = 0;
+                    out(MidiEvent::Control {
+                        channel,
+                        kind: ControlKind::Controller {
+                            controller,
+                            value: 0,
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    /// Haltende Pedale wieder auf den Stand des Songs (stumme Kanäle nicht).
+    fn restore_pedals(&mut self, only: Option<u8>, out: &mut impl FnMut(MidiEvent)) {
+        for channel in 0..16u8 {
+            if only.is_some_and(|o| o != channel) || !self.channel_audible(channel) {
+                continue;
+            }
+            let c = usize::from(channel);
+            for (i, &controller) in HOLD_PEDALS.iter().enumerate() {
+                let value = self.pedals.song[c][i];
+                if self.pedals.sent[c][i] != value {
+                    self.pedals.sent[c][i] = value;
+                    out(MidiEvent::Control {
+                        channel,
+                        kind: ControlKind::Controller { controller, value },
+                    });
+                }
+            }
+        }
     }
 
     /// CC7-Modus: Kanäle, deren Gain nicht 1 ist, bekommen ihre skalierte Lautstärke (nach
@@ -510,12 +609,13 @@ impl Sequencer {
     /// Schlägt neu an, was an der Position klingt (Start davor, Ende danach). Nur gültig, wenn
     /// nichts klingt (nach [`Self::release_all`]); der Warte-Modus nach dem Halten.
     pub fn restrike_held(&mut self, out: &mut impl FnMut(MidiEvent)) {
+        self.restore_pedals(None, out);
         self.strike_held(self.pos, out);
     }
 
-    /// Umbruch an B: klingende Noten mit NoteOff loslassen (kein `Reset`, damit sie
-    /// ausklingen), Regler auf den Stand bei A, gehaltene Noten bei A neu anschlagen. Was genau
-    /// auf A beginnt, kommt regulär über den Cursor.
+    /// Umbruch an B: klingende Noten mit NoteOff loslassen und das Pedal lösen (kein `Reset`,
+    /// damit sie ausklingen), Regler auf den Stand bei A, Pedal wie bei A, gehaltene Noten bei A
+    /// neu anschlagen. Was genau auf A beginnt, kommt regulär über den Cursor.
     /// Mit Vorzähler (`l.count_in`) geht es an dessen Beginn weiter, scharf (stumm, Klicks).
     fn wrap(&mut self, l: LoopSpan, out: &mut impl FnMut(MidiEvent)) {
         self.release_all(out);
@@ -526,6 +626,7 @@ impl Sequencer {
             let (channel, kind) = self.restore[i];
             self.control(channel, kind, out);
         }
+        self.restore_pedals(None, out);
         let target = l.wrap_start();
         self.wraps += 1;
         self.arm(l.count_in, target);
@@ -632,16 +733,28 @@ impl Sequencer {
         self.arm(count_in, pos);
         out(MidiEvent::Reset);
         self.sounding.fill(false);
+        self.pedals = Pedals::default();
         if let Some(v) = self.volume.as_mut() {
             v.song_cc7 = [DEFAULT_VOLUME; 16];
             v.sent = 0;
         }
+        // Pro Regler nur der letzte Wert vor `pos` (in Slot-Reihenfolge: Bank vor Program).
+        // RPN/NRPN-Folgen zählen in ihrer Reihenfolge, die gehen vollständig vorab.
+        self.slot_before.fill(None);
         for i in 0..self.controls.len() {
             let (time, channel, kind) = self.controls[i];
             if time >= pos {
                 break;
             }
-            self.control(channel, kind, out);
+            match control_slot(channel, kind) {
+                Some(slot) if !is_parameter_kind(kind) => self.slot_before[slot] = Some(kind),
+                _ => self.control(channel, kind, out),
+            }
+        }
+        for slot in 0..CONTROL_SLOTS {
+            if let Some(kind) = self.slot_before[slot] {
+                self.control((slot / SLOTS_PER_CHANNEL) as u8, kind, out);
+            }
         }
         self.send_channel_volumes(out);
         if strike {
@@ -667,16 +780,21 @@ impl Sequencer {
         self.engaged = LoopSpan::engages_at(self.loop_span, pos).is_some();
     }
 
-    /// Lässt alle klingenden Noten los (mit Release), z. B. bei Pause. Auch den Klick.
+    /// Lässt alle klingenden Noten los (mit Release) und löst die haltenden Pedale, damit sie
+    /// auch wirklich ausklingen, z. B. bei Pause. Auch den Klick. Weiter geht es mit `seek`
+    /// (Play) oder [`Self::restrike_held`] (Warte-Modus), beide stellen das Pedal wieder her.
     pub fn release_all(&mut self, out: &mut impl FnMut(MidiEvent)) {
         self.release_click(out);
         for i in 0..self.notes.len() {
             self.note_off(i, out);
         }
+        self.lift_pedals(None, out);
     }
 
-    /// Lautstärke einer Stimme, 0 = stumm, 1 = original. Wirkt über die Velocity auf neue
-    /// Noten; bei 0 verstummen auch die gerade klingenden Noten der Stimme.
+    /// Lautstärke einer Stimme, 0 = stumm, 1 = original. Im CC7-Modus (jede Klangquelle der App)
+    /// über CC7 ihres Kanals, sonst über die Velocity neuer Noten. Bei 0 verstummen auch die
+    /// gerade klingenden Noten der Stimme; ist ihr Kanal dann ganz stumm, wird sein Pedal
+    /// gelöst (sonst hielte es die Töne) und beim Wiedereinschalten wiederhergestellt.
     pub fn set_voice_gain(&mut self, voice: usize, gain: f32, out: &mut impl FnMut(MidiEvent)) {
         let Some(g) = self.gains.get_mut(voice) else {
             return;
@@ -691,6 +809,17 @@ impl Sequencer {
                 if self.notes[i].voice == voice {
                     self.note_off(i, out);
                 }
+            }
+        }
+        if let Some(channel) = self
+            .volume
+            .as_ref()
+            .and_then(|v| v.voice_channel.get(voice).copied())
+        {
+            if self.channel_audible(channel) {
+                self.restore_pedals(Some(channel), out);
+            } else {
+                self.lift_pedals(Some(channel), out);
             }
         }
         if let Some(v) = &self.volume

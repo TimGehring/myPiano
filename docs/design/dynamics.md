@@ -1,6 +1,6 @@
 # Dynamik und Pedal
 
-> Stand 29.12.2026: Bestandsaufnahme und Plan, noch nichts umgesetzt außer den Belegtests in `crates/mypiano-core/src/playback/tests/dynamics.rs`. Bei der Umsetzung ein ADR schreiben (Normierung, Flach-Erkennung, Pedal beim Anhalten).
+> Stand 29.12.2026: Teil 1 (Wiedergabe) umgesetzt, siehe [[0027-pedal-beim-anhalten]]; Teil 2 und 3 (Testdatei, Anzeige) folgen. Tests: `crates/mypiano-core/src/playback/tests/dynamics.rs`, `src/adapters/tests.rs`.
 
 ## 1. Wiedergabe heute (geprüft)
 
@@ -19,16 +19,16 @@ Der Import übernimmt alle Controller 0–119, also auch CC64 (Haltepedal), CC66
 | Lage | Verhalten | Bewertung | Test |
 |---|---|---|---|
 | Abspielen | CC64/66/67 in Song-Reihenfolge an Synth und Ausgang | ✅ | `pedal_controllers_are_played` |
-| Sprung (spielend oder im Stand), Play | `Reset` löst das Pedal (rustysynth `Channel::reset`, am Gerät CC121 vor CC123), danach alle Regler bis zur Stelle nachgespielt: Das Pedal steht an der Zielstelle richtig | ✅, aber siehe P4 | `seek_restores_the_pedal_at_the_target` |
+| Sprung (spielend oder im Stand), Play | `Reset` löst das Pedal (rustysynth `Channel::reset`, am Gerät CC121 vor CC123), danach die Regler der Stelle hergestellt: Das Pedal steht an der Zielstelle richtig | ✅ | `seek_restores_the_pedal_at_the_target` |
 | Loop-Umbruch, Pedal ändert sich in [A, B) | Noten los, dann CC64 auf den Stand vor A | ✅ | `loop_wraps_cleanly_at_b` (bestehend) |
-| **P1** Pause, Haltepunkt im Warte-Modus | NoteOff + All Notes Off, **CC64 bleibt unten**. Getretene Noten klingen in der Pause weiter (rustysynth: `Voice::release_if_necessary` wartet auf `hold_pedal`; am Gerät gilt All Notes Off wie NoteOff, das Pedal hält auch dort). Beim Halten im Warte-Modus schlägt `restrike_held` die Töne außerdem neu an, während die alten noch klingen | ❌ | `pause_and_hold_leave_the_pedal_down_today` |
-| **P2** Loop-Umbruch, Pedal über den ganzen Loop unten | Kein CC64 beim Umbruch: Die an B losgelassenen Noten klingen in den Loop-Anfang hinein | ❌ | `wrap_keeps_a_held_pedal_down_today` |
-| **P3** Stimme stumm schalten | NoteOff, CC7 bleibt beim Wert des Songs (Kanal ohne hörbare Stimme), CC64 bleibt: Gehaltene Töne klingen aus, statt zu verstummen | ❌ (klein) | `muting_a_voice_under_the_pedal_lets_it_ring_today` |
-| **P4** Sprung | Schickt **jedes** Treten seit dem Anfang, nicht nur den letzten Wert. Bei Dateien mit vielen Reglern (Pedal, CC11-Kurven, Halbpedal) ist das ein Schwall an Nachrichten; am MIDI-Ausgang kann der Ring (16 384) überlaufen (`OutSink::dropped`) | ⚠️ | ebd. (`len() == 4`) |
-| **P5** CC66/CC67 mit SoundFont | rustysynth wertet nur CC64 aus, 66 und 67 ignoriert es (`synthesizer.rs`, `process_midi_message`). Am MIDI-Ausgang kommen sie an | ⚠️ | `pedal_controllers_are_played` (Ausgang) |
+| **P1** Pause, Haltepunkt im Warte-Modus | War: NoteOff + All Notes Off, CC64 blieb unten, getretene Töne klangen in der Pause weiter (rustysynth: `Voice::release_if_necessary` wartet auf `hold_pedal`; am Gerät gilt All Notes Off wie NoteOff). **Jetzt:** nach den NoteOffs Pedal 0, Play bzw. Weiterspielen stellt es vor dem Anschlag wieder her | ✅ | `pause_lifts_the_pedal_and_play_restores_it`, `hold_lifts_the_pedal_and_release_restores_it` |
+| **P2** Loop-Umbruch, Pedal über den ganzen Loop unten | War: kein CC64, die an B losgelassenen Töne klangen in den Loop-Anfang. **Jetzt:** lösen, dann Stand bei A. rustysynth sah „hoch, sofort runter“ nicht (Pedal erst beim nächsten Block geprüft): Der Adapter stellt das Treten um einen Block zurück (`PedalDefer`) | ✅ | `wrap_lifts_a_held_pedal_and_restores_it_at_a`, `real_soundfont_wrap_releases_pedalled_notes` (mit SoundFont) |
+| **P3** Stimme stumm schalten | War: CC64 blieb, gehaltene Töne klangen aus. **Jetzt:** Ist der Kanal ganz stumm, Pedal 0 und kein Treten mehr; beim Einschalten der Stand der Stelle | ✅ | `muting_a_voice_lifts_its_pedal_and_unmuting_restores_it` |
+| **P4** Sprung | Schickt **jedes** Treten seit dem Anfang, nicht nur den letzten Wert. Bei Dateien mit vielen Reglern (Pedal, CC11-Kurven, Halbpedal) ist das ein Schwall an Nachrichten; am MIDI-Ausgang kann der Ring (16 384) überlaufen (`OutSink::dropped`) | ✅ jetzt nur der letzte Wert pro Regler, RPN/NRPN-Folgen vollständig | `seek_restores_the_pedal_at_the_target`, `seek_keeps_parameter_sequences_whole` |
+| **P5** CC66/CC67 mit SoundFont | rustysynth wertet nur CC64 aus, 66 und 67 ignoriert es (`synthesizer.rs`, `process_midi_message`). Am MIDI-Ausgang kommen sie an. **Bleibt so** (Entscheidung 29.12.2026): Sostenuto und Leise-Pedal sind in Dateien selten; mit SoundFont klingen sie nicht | dokumentiert | `pedal_controllers_are_played` (Ausgang) |
 | Prüfläufe mit `MYPIANO_MIDI_SAFE=1` | Der Filter lässt nur CC 0/7/11/32/123 durch, das Pedal also nicht | Absicht? | – |
 
-Die Tests zu P1–P4 halten das **heutige** Verhalten fest; wer es behebt, dreht die Erwartung um.
+Das Keyboard-Pedal (CC64 vom MIDI-Keyboard) geht jetzt an den eigenen Synth, wenn „Meine Töne über die App spielen“ an ist (`keyboard_sustain_reaches_the_live_synth_only_when_wanted`, `keyboard_sustain_pedal_reaches_the_clock`).
 
 ### Testdateien: keine hat ein Pedal, keine hat echte Dynamik
 Ausgewertet mit dem Import der App (Velocity pro Stimme: p10–p90, Streuung):
@@ -55,19 +55,19 @@ Dazu rechnet rustysynth bei jeder Note die Lautstärke stufenlos: **Gain = 40·l
 Folgerungen:
 - Unterschiede unter etwa 3 dB (z. B. 114 gegen 123: 1,3 dB) hört man kaum. Für die Anzeige genügen **5 Stufen**; feiner würde Zufallsschwankungen („Humanize“) zeigen.
 - Mit Salamander klingt jede Stufe auch anders (eigene Aufnahme ungefähr alle 8 Werte), mit GeneralUser vor allem lauter/leiser und etwas dunkler/heller.
-- Externes Gerät (MB PRO.DX): Zonen unbekannt, beim Hörtest prüfen.
 
-## 3. Plan: Wiedergabe richtigstellen (Teil 1, zuerst)
+## 3. Wiedergabe richtigstellen (Teil 1, umgesetzt)
 Klein, alles im Kern (`playback::Sequencer`/`Transport`), echtzeitsicher (feste Arrays):
-1. **Pedal-Stand pro Kanal mitführen** (`[u8; 16]` für 64, 66, 67, gesetzt in `control`, bei `Reset` zurück).
+1. **Pedal-Stand pro Kanal mitführen** (CC64 und CC66, Song-Stand und Gesendetes, gesetzt in `control`, bei `Reset` zurück). CC67 hält nichts und läuft normal mit.
 2. **P1:** `release_all` in Pause und Haltepunkt schickt danach für jeden Kanal mit Pedal ≥ 64 (bzw. 66/67 ≠ 0) den Wert 0. Play macht ohnehin `seek` und stellt das Pedal wieder her. `restrike_held` schickt vor dem Anschlag den Pedal-Stand der Stelle.
 3. **P2:** Der Umbruch stellt das Haltepedal **immer** her: erst CC64 = 0 (Noten aus, wie ein Pianist, der beim Zurückspringen abhebt), dann der Wert bei A, dann der neue Anschlag.
 4. **P3:** Gain → 0: Hat der Kanal keine hörbare Stimme mehr, CC64 = 0; zurück auf > 0: Pedal-Stand der Stelle schicken.
-5. **P4 (danach, eigener Schritt):** Beim Sprung pro Regler-Slot nur den letzten Wert schicken (die Slot-Tabelle aus `set_loop` gibt es schon); RPN/NRPN-Folgen (`is_parameter_controller`) weiter vollständig in Reihenfolge.
-6. **P5 (optional):** Leise-Pedal im SoundFont-Adapter `RustySynth` nachbilden (Velocity neuer Noten des Kanals × 0,8, solange CC67 ≥ 64). Sostenuto bleibt aus (selten in Dateien).
-7. Den Filter von `MYPIANO_MIDI_SAFE` um CC64 erweitern (harmlos, sonst hört man das Pedal im Prüflauf nicht).
+5. **P4:** Beim Sprung pro Regler-Slot nur den letzten Wert schicken (die Slot-Tabelle aus `set_loop` gibt es schon); RPN/NRPN-Folgen (`is_parameter_controller`) weiter vollständig in Reihenfolge.
+6. **P5:** nicht umgesetzt, nur dokumentiert (siehe Tabelle).
+7. Offen: Den Filter von `MYPIANO_MIDI_SAFE` um CC64 erweitern (sonst hört man das Pedal im Prüflauf nicht).
+8. Dazu: CC64 vom MIDI-Keyboard an den eigenen Synth (siehe oben).
 
-Tests: die vier „…_today“-Tests umdrehen, dazu je ein Test mit echtem Ablauf (Play → Pause → Play, Halten → Weiter).
+Tests: die vier Befund-Tests umgedreht, dazu je ein Test mit echtem Ablauf (Play → Pause → Play, Halten → Weiter).
 
 ## 4. Plan: Anzeige (Teil 2)
 
@@ -97,11 +97,10 @@ Tests: die vier „…_today“-Tests umdrehen, dazu je ein Test mit echtem Abla
 - **Kosten:** Farben entstehen beim Bauen der Roll; die Spur sind wenige Elemente pro Fenster. Im Fenster mit `scripts/perf.sh` gegenmessen.
 
 ### Reihenfolge
-1. Teil 1 (P1–P3, Punkt 7), Tests, Hörtest mit SoundFont und MB PRO.DX.
+1. ~~Teil 1 (P1–P4), Tests~~ erledigt.
 2. Testdatei `test-dynamics.mid` erzeugen (Generator als Test oder Skript, eigene Noten), Kern `dynamics` + `pedal` mit Tests.
 3. Helligkeit, Menü, Texte, Bibliothek, Snapshots.
 4. Pedal-Spur und Pedal-Zeichen, Snapshots, Prüflauf im Fenster.
-5. P4, P5 nach Bedarf.
 
 ## 5. Ausblick: Rückmeldung zur Anschlagstärke (nur Skizze)
 - **Grundlage ist da:** `input::parse` liefert die Velocity des Keyboards schon (`NoteMsg { key, velocity }`), der Warte-Modus kennt die Zielnote. **CC64 vom Keyboard** wird heute nicht gelesen: Die eigenen Töne über die App klingen ohne Pedal. Erster Schritt also: CC64 vom Eingang parsen und an den eigenen Synth geben.

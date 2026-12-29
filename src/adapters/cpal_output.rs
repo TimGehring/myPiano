@@ -42,7 +42,7 @@ pub fn start(song: &Song, font: LoadedFont) -> Result<AudioOutput, String> {
         // Zweiter Synth für das Keyboard: dieselbe SoundFont (geteilt), Kanal 0 = Klavier.
         let live =
             Synthesizer::new(&font.font, &settings).map_err(|e| format!("Synthesizer: {e:?}"))?;
-        Ok((sequencer, RustySynth(synth), RustySynth(live)))
+        Ok((sequencer, RustySynth::new(synth), RustySynth::new(live)))
     })?;
     let description = format!("{}, {}", stream.description, font.name);
     let missing = crate::soundfonts::missing_instruments(

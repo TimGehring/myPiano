@@ -697,6 +697,31 @@ fn keyboard_notes_reach_the_live_synth_only_when_wanted() {
     assert_eq!(clock.side().sent, 0);
 }
 
+/// Haltepedal vom Keyboard: Treten nur mit „über die App spielen“, Lösen immer; nur auf dem
+/// eigenen Synth, nie auf dem Song-Synth.
+#[test]
+fn keyboard_sustain_reaches_the_live_synth_only_when_wanted() {
+    let (mut engine, clock, _now) = setup(2);
+    let mut data = vec![0.0; 64 * 2];
+    clock.sustain_input(127, true);
+    clock.sustain_input(100, false);
+    clock.sustain_input(0, false);
+    engine.process(&mut data, 0.0, 0.0);
+    let pedal = |value| MidiEvent::Control {
+        channel: 0,
+        kind: crate::song::ControlKind::Controller {
+            controller: 64,
+            value,
+        },
+    };
+    assert_eq!(engine.live.events, [pedal(127), pedal(0)]);
+    assert!(
+        !engine.synth.events.contains(&pedal(127)),
+        "nicht auf dem Song-Synth"
+    );
+    assert_eq!(clock.side().sent, 0, "ändert den Anker nicht");
+}
+
 /// Vorzähler über die Audio-Uhr: Vorhersage sofort im Negativen, bestätigt läuft es mit dem
 /// Ton weiter, Pause im Vorlauf steht an der Startstelle, Umbrüche kommen im Anker mit.
 #[test]
