@@ -10,7 +10,9 @@
 #   MYPIANO_PERF_BIN=target/perf-bin/mypiano-4434ae9 MYPIANO_PERF_RUNE=4434ae9 scripts/perf.sh vorher
 #
 # Der Bildschirm muss entsperrt sein (sonst zeichnet das Fenster nicht); `caffeinate` hält das
-# Display während der Messung wach. Die Wiedergabe ist hörbar (Bohemian Rhapsody, 2 × PLAY s pro
+# Display während der Messung wach. Während der Messung Maus und Tastatur nicht anfassen und kein
+# anderes Fenster nach vorn holen: Verdeckt zeichnet macOS nicht, Fokuswechsel und Hover zeichnen
+# Bilder in die Ruhephase. perf.py meldet beides (Fenster vorn, Bilder in der Ruhe, Abstände > 50 ms). Die Wiedergabe ist hörbar (Bohemian Rhapsody, 2 × PLAY s pro
 # Lauf). Standard: 3 Läufe, ~13 min.
 set -eu
 

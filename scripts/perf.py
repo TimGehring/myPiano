@@ -77,6 +77,25 @@ def cpu_seconds(pid):
     return secs
 
 
+def frontmost_pid():
+    """PID des vordersten Programms (System Events), None wenn unbekannt."""
+    out = subprocess.run(
+        ["osascript", "-e", 'tell application "System Events" to get unix id of first process whose frontmost is true'],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    return int(out) if out.isdigit() else None
+
+
+def bring_to_front(pid):
+    """Das Messfenster nach vorn holen (kein Maus- oder Tastaturereignis): Aus dem Hintergrund
+    gestartet kommt es sonst oft nicht nach vorn, verdeckt zeichnet macOS teils gar nicht."""
+    subprocess.run(
+        ["osascript", "-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {pid}) to true'],
+        capture_output=True, text=True,
+    )
+    time.sleep(0.5)
+
+
 def rss_mb(pid):
     out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return int(out) / 1024 if out else None
@@ -118,6 +137,7 @@ class App:
         self.err = []
         threading.Thread(target=lambda: self.err.extend(self.p.stderr), daemon=True).start()
         self.ids = iter(range(1, 1_000_000))
+        self.front = None
 
     def call(self, method, **params):
         i = next(self.ids)
@@ -240,14 +260,27 @@ def play_phase(app, seconds):
     """Spielt `seconds` (nach 2 s Anlauf), misst CPU des Prozesses; gibt (a, b, cpu%) in App-Zeit.
     Play/Pause per Leertaste (`input`): Während der Wiedergabe lehnt der Inspect-Socket `action`
     oft ab („stale tree revision … pending“), Tasten haben keinen Revisions-Zaun."""
+    bring_to_front(app.p.pid)
     app.space()
     time.sleep(2)
+    front0 = frontmost_pid()
     a, c0 = app.now_t(), cpu_seconds(app.p.pid)
     time.sleep(seconds)
     b, c1 = app.now_t(), cpu_seconds(app.p.pid)
+    app.front = front0 == app.p.pid and frontmost_pid() == app.p.pid
     app.space()
     time.sleep(1.2)  # nächster Sampler-Takt (1 Hz) nach b
     return a, b, 100 * (c1 - c0) / ((b - a) / 1000)
+
+
+def report_gaps(name, frames, a, front):
+    """Lange Bildabstände beim Abspielen melden (Ruckler, z. B. 159 ms mit Salamander am
+    29.12.2026, docs/performance.md): Zeit ab Phasenbeginn, Abstand, ob das Fenster vorn war."""
+    long = [(round(f1["t"] - a), round(f1["t"] - f0["t"])) for f0, f1 in zip(frames, frames[1:])
+            if f1["t"] - f0["t"] > 50]
+    if long or not front:
+        print(f"  {name}: Abstände > 50 ms (ab Beginn, Abstand): {long[:8]}; Fenster vorn: "
+              f"{'ja' if front else 'nein'}", flush=True)
 
 
 def run_main(out, i, opens, play_s, rest_s):
@@ -268,14 +301,29 @@ def run_main(out, i, opens, play_s, rest_s):
         time.sleep(3)
         r["mem_gu"], _ = footprint_mb(app.p.pid)
 
-        # Ruhe: pausiert, Fenster offen
+        # Ruhe: pausiert, Fenster offen. Erwartung: kein einziges gezeichnetes Bild. vmmap
+        # (eben) hält den Prozess ~0,7 s an (cpal meldet danach einen underrun): erst abklingen
+        # lassen, sonst zählt die Aufholarbeit zur Ruhe. Bilder in der Ruhe kamen bisher nur von
+        # außen (Fokuswechsel, z. B. der Editor kommt nach vorn; echte Mausbewegung über dem
+        # Fenster, Tooltip): deshalb mitschreiben, ob das Fenster vorn war, und jedes Bild melden.
+        bring_to_front(app.p.pid)
+        time.sleep(2)
+        front0 = frontmost_pid()
         a, c0 = app.now_t(), cpu_seconds(app.p.pid)
         time.sleep(rest_s)
         b, c1 = app.now_t(), cpu_seconds(app.p.pid)
+        front1 = frontmost_pid()
         r["rest_cpu"] = 100 * (c1 - c0) / ((b - a) / 1000)
         time.sleep(1.2)
         r["rest_dc_cpu"], _ = display_cpu(app.events(), a, b)
-        r["rest_frames"] = len(ev_between(app.events(), "frame", a, b))
+        rest_frames = ev_between(app.events(), "frame", a, b)
+        r["rest_frames"] = len(rest_frames)
+        r["rest_front"] = front0 == app.p.pid and front1 == app.p.pid
+        if rest_frames or not r["rest_front"]:
+            print(f"  Ruhe: {len(rest_frames)} Bilder (davon mit View-Neubau "
+                  f"{sum(1 for f in rest_frames if f.get('vb'))}), bei "
+                  f"{[round(f['t'] - a) for f in rest_frames[:8]]} ms; Fenster vorn: "
+                  f"{'ja' if r['rest_front'] else 'nein'}", flush=True)
 
         # Wiedergabe GeneralUser, alle Stimmen hörbar
         app.click("preset-all")
@@ -289,6 +337,8 @@ def run_main(out, i, opens, play_s, rest_s):
         # Frame-Pacing: Abstand aufeinanderfolgender gezeichneter Bilder (ms, `t` aus
         # `on_frame_encoded`, also CPU-Seite, nicht der Präsentationszeitpunkt)
         r["gaps_gu"] = [b2["t"] - a2["t"] for a2, b2 in zip(frames, frames[1:])]
+        r["front_gu"] = app.front
+        report_gaps("GeneralUser", frames, a, app.front)
         # Frames mit Ausschnittswechsel der Roll: `view` lief neu (Schritt 17 Teil 2, `vb`) bzw.
         # Rune hat die Items getauscht (Teil 3, `rw`)
         r["rebuild_frames_gu"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
@@ -350,6 +400,8 @@ def run_main(out, i, opens, play_s, rest_s):
         # Frame-Pacing: Abstand aufeinanderfolgender gezeichneter Bilder (ms, `t` aus
         # `on_frame_encoded`, also CPU-Seite, nicht der Präsentationszeitpunkt)
         r["gaps_sal"] = [b2["t"] - a2["t"] for a2, b2 in zip(frames, frames[1:])]
+        r["front_sal"] = app.front
+        report_gaps("Salamander", frames, a, app.front)
         r["rebuild_frames_sal"] = [f["upd"] + f["enc"] for f in frames if f.get("vb", 0) + f.get("rw", 0) > 0]
         r["audio_errors_sal"] = len(ev_between(ev, "audio_error", a, b))
     finally:
@@ -507,6 +559,11 @@ def collect(res):
     m["rest_cpu"] = summary([r["rest_cpu"] for r in mains])
     m["rest_dc_cpu"] = summary([r["rest_dc_cpu"] for r in mains])
     m["rest_frames"] = summary([r["rest_frames"] for r in mains])
+    m["rest_frames_runs"] = ", ".join(str(r["rest_frames"]) for r in mains)
+    for name in ("gu", "sal"):
+        m[f"front_{name}_runs"] = ", ".join({True: "ja", False: "nein"}.get(r.get(f"front_{name}"), "?") for r in mains)
+    # Ältere Läufe ohne diese Angabe: „?“.
+    m["rest_front_runs"] = ", ".join({True: "ja", False: "nein"}.get(r.get("rest_front"), "?") for r in mains)
     m["mem_start"] = summary([r["mem_start"] for r in res["start"]])
     m["mem_gu"] = summary([r["mem_gu"] for r in mains])
     m["mem_sal"] = summary([r["mem_sal"] for r in mains])
@@ -583,6 +640,8 @@ def rows(m):
                     f"{fmt(g['p50'] if g else None)} / {fmt(g['p95'] if g else None)} / {fmt(m.get(f'gaps_{name}_p99'))} / {fmt(g['max'] if g else None)}", None, None))
         out.append(("Frame-Pacing (Abstand gezeichneter Bilder, Wiedergabe 60 Hz)", f"{title}: Abstände > 25 ms (ausgelassenes Bild, %)",
                     fmt(m.get(f"gaps_{name}_late")), None, None))
+        out.append(("Frame-Pacing (Abstand gezeichneter Bilder, Wiedergabe 60 Hz)", f"{title}: Fenster vorn je Lauf (sonst zeichnet macOS teils nicht)",
+                    m[f"front_{name}_runs"], None, None))
     hl = (m["headless_mean"], m["headless_p50"], m["headless_p95"])
     out.append(("Frame-Zeit headless (wie bisher)", "`--scene playing --at 30`, 1440×900: Mittel / p50 / p95 (ms, Mittel über 3 Läufe)",
                 " / ".join(fmt(h["mean"] if h else None, 3) for h in hl), hl[2]["mean"] if hl[2] else None, "headless_p95"))
@@ -591,7 +650,7 @@ def rows(m):
         out.append(("CPU", f"Wiedergabe {title}, ganzer Prozess (% eines Kerns)", triple(m[f"play_{name}_cpu"], 1), m[f"play_{name}_cpu"]["p95"] if m[f"play_{name}_cpu"] else None, "play_cpu"))
         out.append(("CPU", f"Display-Clock-Thread, Wiedergabe {title} (% eines Kerns · Ticks/s)", f"{triple(m[f'play_{name}_dc_cpu'], 3)} · {fmt(m[f'play_{name}_dc_hz']['mean'] if m[f'play_{name}_dc_hz'] else None, 0)}", m[f"play_{name}_dc_cpu"]["p95"] if m[f"play_{name}_dc_cpu"] else None, "dc_cpu"))
     out.append(("CPU", "Ruhe: pausiert, Fenster offen, Ton an (%)", triple(m["rest_cpu"]), m["rest_cpu"]["p95"] if m["rest_cpu"] else None, "rest_cpu"))
-    out.append(("CPU", "Ruhe: Display-Clock (%) · gezeichnete Bilder", f"{triple(m['rest_dc_cpu'], 3)} · {fmt(m['rest_frames']['mean'] if m['rest_frames'] else None, 0)}", None, None))
+    out.append(("CPU", "Ruhe: Display-Clock (%) · gezeichnete Bilder je Lauf (Erwartung 0) · Fenster vorn", f"{triple(m['rest_dc_cpu'], 3)} · {m['rest_frames_runs']} · {m['rest_front_runs']}", None, None))
     out.append(("Speicher (Physical footprint, MB)", "nach Start (Startbildschirm, ohne SoundFont)", triple(m["mem_start"], 0), m["mem_start"]["p95"] if m["mem_start"] else None, "mem_start"))
     out.append(("Speicher (Physical footprint, MB)", "Bohemian + GeneralUser (32 MB Datei)", triple(m["mem_gu"], 0), m["mem_gu"]["p95"] if m["mem_gu"] else None, "mem_gu"))
     sal_file = os.path.getsize(os.path.join(SF_DIR, SAL)) / 2**20 if os.path.exists(os.path.join(SF_DIR, SAL)) else None

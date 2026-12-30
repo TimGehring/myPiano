@@ -767,7 +767,18 @@ Anzeige aus [[dynamics]] Teil 3: Dynamik-Stufen in OKLCH, Pedal-Spur, Zeichen �
 
 - **Kosten beim Öffnen:** `Dynamics::analyze` und `sustain_spans` heben die View-Daten um ~1,4 ms (5925 Noten), die Summe bleibt bei ~7 ms. Sie laufen auch beim Umschalten von Stimmen und Schaltern (`rebuild_view_data`), nie pro Frame.
 - **Wiedergabe unverändert:** Frames, Display-Clock (Live-Wert „Ped.“ kommt dazu: +0,004 %), CPU und Audio im Rauschen. Ein Ausreißer im Salamander-Lauf (ein Bild 159 ms, ein Frame 10 ms, ein verspäteter Callback) nur in einem von drei Läufen; im GeneralUser-Lauf nichts dergleichen.
-- **Ruhe-CPU p95 1,13 % ❌:** Grenzwert wie schon nach dem MIDI-Watcher (dort p95 1,00 %, Mittel 0,42 %). Die Display-Clock steht in der Ruhe (0,000 %), die Anzeige setzt dort nichts; 30 statt 20 gezeichnete Bilder in drei Läufen. Ich halte es für Rauschen, beim nächsten Lauf (Rune-Bump) wieder ansehen.
+- **Ruhe-CPU p95 1,13 % ❌: nachgeprüft, kein App-Problem.** Die Bilder in der Ruhe (vorher 59/0/0, nachher 0/89/1 je Lauf) kommen von außen, nicht aus der App:
+  - **Probe ohne Messwerkzeug drumherum** (Start wie `perf.py`, 30 s Ruhe, je 3 Läufe): alte und neue Binary 0 Bilder (einmal 2 einzelne Bilder ohne View-Neubau). Mit einem vorübergehenden Perf-Ereignis in `poll` (4 Läufe): `poll` meldet in der Ruhe keine Änderung, 0 Bilder.
+  - **Ursachen der Schübe:** Fokus- und Verdeckungswechsel (das aus dem Hintergrund gestartete Messfenster war oft nicht vorn, der Editor kam dazwischen nach vorn; Rune zeichnet dann neu, einmal mit 9 View-Neubauten in 1 s) und Hover über einem Element mit Tooltip (ein Bild, wenn der Tooltip erscheint, danach still; geprüft über den Inspect-Zeiger auf Loop, Aa, Roll und Tonart).
+  - **`vmmap` direkt vor der Ruhephase** hält den Prozess ~0,7 s an (daher der cpal-„underrun“ ~4,7 s nach dem Start in jedem Lauf); die Aufholarbeit zählte zur Ruhe.
+  - **Behoben in `perf.py`:** Nach `vmmap` 2 s warten; das Messfenster vor der Ruhephase und vor jedem Abspielen nach vorn holen (System Events, kein Eingabe-Ereignis); pro Lauf melden, ob es vorn war und wie viele Bilder in der Ruhe gezeichnet wurden (Tabelle: „gezeichnete Bilder je Lauf (Erwartung 0) · Fenster vorn“), dazu Bildabstände > 50 ms beim Abspielen mit Zeitpunkt.
+  - **Nachmessung** (`ruhe-pre-dyn-c3a8a1f` → `ruhe-dyn-bfb820c`, je 3 Läufe, 30 s Ruhe, Rest verkürzt): neue Binary 0 / 0 / 0 Bilder, Fenster vorn ja / ja / ja, Ruhe-CPU 0,17 / 0,17 / 0,17 % ✅. Alte Binary 2 / 0 / 0 Bilder, Fenster vorn nein / nein / nein (kam trotz Aufforderung nicht nach vorn), 0,29 / 0,27 / 0,40 % ✅.
+
+### Beobachtung: Ruckler 159 ms mit Salamander (offen)
+
+- Im dritten Hauptlauf von `dyn-nachher-bfb820c` ein Bildabstand von 159 ms beim Abspielen mit Salamander (170,2 s App-Zeit), dazu ein Frame mit 10 ms und ein verspäteter Callback. In den anderen fünf Wiedergaben (beide SoundFonts, alte und neue Binary) nicht.
+- Derselbe Lauf war gestört: Mit GeneralUser 90 s lang kein einziges Bild, mit Salamander nur 1668 statt ~3600 Bilder und 11 % CPU statt ~23 %. Das Fenster war also großteils verdeckt; der Ruckler liegt kurz nach dem Wiedereinsetzen des Zeichnens. Vermutlich ein Verdeckungswechsel, nicht belegt.
+- **Bei den nächsten Messungen gezielt darauf achten:** `perf.py` meldet jetzt Abstände > 50 ms mit Zeitpunkt und ob das Fenster vorn war (Zeilen „Fenster vorn je Lauf“). Tritt ein solcher Abstand mit Fenster vorn auf, ist es echt: dann Umfeld im Perf-Log (`target/perf/LABEL/lib-bN/perf-b.jsonl`) ansehen (View-Neubau `vb`, Ausschnittswechsel `rw`, Callback, Speicher).
 
 ## Weicher Clipper am Ausgang (2026-12-29)
 
